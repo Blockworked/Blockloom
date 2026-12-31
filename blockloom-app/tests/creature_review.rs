@@ -1,0 +1,108 @@
+//! End-to-end transactions through the same backend commands used in Studio.
+use blockloom_app::{AppHandle, Backend};
+use blockloom_core::{
+    creature_kit::family::{Action, Family, Role, Socket},
+    project,
+};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+fn run(b: &Backend, cmd: &str, v: Value) -> Value {
+    b.dispatch(cmd, v).unwrap_or_else(|e| panic!("{cmd} {e}"))
+}
+
+#[test]
+fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
+    let data = tempfile::tempdir().unwrap();
+    // Only test in this process. Set before any threads.
+    unsafe {
+        std::env::set_var("BLOCKLOOM_DATA_DIR", data.path());
+    }
+    let new_backend = || Backend::start(AppHandle::new(|_| {}));
+    let b = new_backend();
+    let fresh = run(&b, "creature_status", json!({"expectedProject":""}));
+    let mut f: Family = serde_json::from_value(fresh["family"].clone()).unwrap();
+    assert!(f.parts.is_empty());
+    f.name = "Fern".into();
+    f.action = Action::Store;
+    let preview = |b: &Backend, r: &Value, f: &Family| {
+        b.dispatch("creature_preview", json!({"review":r["review"],"family":f}))
+    };
+    let apply = |b: &Backend, r: &Value, p: &Value, f: &Family| {
+        b.dispatch(
+            "creature_apply",
+            json!({"review":r["review"],"token":p["token"],"family":f}),
+        )
+    };
+    let a = f.add(None, Role::Anchor, Socket::Top).unwrap();
+    let body = f.add(Some(a), Role::Plate, Socket::Top).unwrap();
+    assert!(preview(&b, &fresh, &f).unwrap_err().contains("eye"));
+    f.parts[0].lock_mark = true;
+    f.add(Some(body), Role::Eye, Socket::Front).unwrap();
+    f.add(Some(body), Role::Grip, Socket::Top).unwrap();
+    let p = preview(&b, &fresh, &f).unwrap();
+    let mut changed = f.clone();
+    changed.parts[0].lock_mark = false;
+    assert!(apply(&b, &fresh, &p, &changed).is_err());
+    assert!(apply(&b, &fresh, &p, &f).is_err());
+    let p = preview(&b, &fresh, &f).unwrap();
+    let dest = Path::new(p["path"].as_str().unwrap());
+    fs::create_dir_all(dest).unwrap();
+    fs::write(dest.join("mine"), "unrelated").unwrap();
+    assert!(apply(&b, &fresh, &p, &f).is_err());
+    assert_eq!(fs::read(dest.join("mine")).unwrap(), b"unrelated");
+    let fresh = run(&b, "creature_status", json!({}));
+    f.key = fresh["family"]["key"].as_str().unwrap().into();
+    let p = preview(&b, &fresh, &f).unwrap();
+    let published = apply(&b, &fresh, &p, &f).unwrap();
+    let dir = Path::new(published["path"].as_str().unwrap());
+    assert_eq!(dir, project::default_projects_dir().join("Fern 2"));
+    assert!(apply(&b, &fresh, &p, &f).is_err());
+    run(&b, "close_project", json!({}));
+    drop(b);
+    let b = new_backend();
+    run(&b, "open_project", json!({"path":dir}));
+    let status = || run(&b, "creature_status", json!({"expectedProject":dir}));
+    let reload = status();
+    assert_eq!(reload["family"], json!(f));
+    let original = project::read_project_dir(dir).unwrap();
+    let recipe = dir.join("recipe.json");
+    let bytes = fs::read(&recipe).unwrap();
+    let p = preview(&b, &reload, &f).unwrap();
+    fs::write(&recipe, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(apply(&b, &reload, &p, &f).is_err());
+    assert!(!Path::new(p["path"].as_str().unwrap()).exists());
+    fs::write(&recipe, &bytes).unwrap();
+    let r = status();
+    let p = preview(&b, &r, &f).unwrap();
+    let scene = dir.join(original.active_scene().asset_path());
+    let file = fs::read(&scene).unwrap();
+    let mut modified = original.clone();
+    modified.world.camera.zoom = 2.;
+    project::save_scene_file(dir, modified.active_scene()).unwrap();
+    assert!(apply(&b, &r, &p, &f).is_err());
+    fs::write(&scene, file).unwrap();
+    let r = status();
+    let p = preview(&b, &r, &f).unwrap();
+    run(&b, "creature_cancel", json!({"review":r["review"]}));
+    assert!(apply(&b, &r, &p, &f).is_err());
+    let r = status();
+    f.action = Action::Lift;
+    let p = preview(&b, &r, &f).unwrap();
+    let published = apply(&b, &r, &p, &f).unwrap();
+    let copy = project::read_project_dir(Path::new(published["path"].as_str().unwrap())).unwrap();
+    assert_ne!(copy.id, original.id);
+    assert!(project::read_project_dir(dir).unwrap().scenes == original.scenes);
+    assert_eq!(fs::read(&recipe).unwrap(), bytes);
+    run(&b, "close_project", json!({}));
+    run(
+        &b,
+        "create_project",
+        json!({"name":"No recipe","mode":"TwoD"}),
+    );
+    assert!(b.dispatch("creature_status", json!({})).is_err());
+    run(&b, "close_project", json!({}));
+    let plain = project::default_projects_dir().join("No recipe");
+    assert!(project::read_project_dir(&plain).is_ok());
+    assert!(!plain.join("recipe.json").exists());
+}

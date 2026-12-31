@@ -137,6 +137,69 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "creature-status",
+        cmd: "creature_status",
+        aliases: &["creature_status"],
+        summary: "Open a family recipe or start a blank graph from Projects. Returns a review ID.",
+        args: &[ArgSpec {
+            name: "expectedProject",
+            ty: "string",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "creature-preview",
+        cmd: "creature_preview",
+        aliases: &["creature_preview"],
+        summary: "Check the edited recipe and freeze the new project for this review.",
+        args: &[
+            ArgSpec {
+                name: "review",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "family",
+                ty: "object",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "creature-cancel",
+        cmd: "creature_cancel",
+        aliases: &["creature_cancel"],
+        summary: "Discard this family review and its preview.",
+        args: &[ArgSpec {
+            name: "review",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "creature-apply",
+        cmd: "creature_apply",
+        aliases: &["creature_apply"],
+        summary: "Create and open a new project for the exact reviewed recipe.",
+        args: &[
+            ArgSpec {
+                name: "review",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "token",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "family",
+                ty: "object",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "layout-status",
         cmd: "layout_status",
         aliases: &["layout_status"],

@@ -85,6 +85,14 @@ impl Backend {
                     arg(&args, "path")?,
                 )?);
             }
+            "creature_status" | "creature_preview" | "creature_cancel" | "creature_apply" => {
+                if cmd == "creature_apply"
+                    && (self.builds.running()? || self.runtime_builds.running()?)
+                {
+                    return Err("Build in progress: wait before opening a new family".into());
+                }
+                return commands::creatures::dispatch(&self.state, &self.app, cmd, args);
+            }
             "layout_status" => return commands::layout::status(&self.state, args),
             "layout_analyze" => return commands::layout::analyze(&self.state, args),
             "layout_preview" => return commands::layout::preview(&self.state, args),
