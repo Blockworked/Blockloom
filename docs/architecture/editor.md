@@ -799,3 +799,20 @@ edit or a live owner blocks recovery. Normal undo history remains
 session-local and ordinary saves retain their existing behavior.
 
 See [Room layouts](../room-layouts.md) for scope and reproduction.
+
+## Skill Lab
+
+Tools > Skill Lab and the command palette open a native GPUI dialog for
+the selected worker. The private backend channel takes a single-owner
+snapshot and applies one undoable edit to three actors only after comparing
+the complete snapshot, selection, revision and saved file digests. This
+operation is not an agent or multiplayer command. A local receipt binds
+the previous actors to the saved result for rollback across Studio restarts.
+
+The Studio adapter in `blockloom-gpui/src/skill_lab/engine.rs` projects
+selected stock scenes into disposable native Play tests. Both this adapter
+and the separate workshop example use `blockloom-core/editor/skill.rs` for
+finite choices, offline fitting and paired admission. The example owns its
+parcel and switch content. Studio binds real station actors and compiles
+a service effect and a test strand. The player only runs ordinary blocks.
+See [Skill Lab](../skill-lab.md) for scope and reproduction.

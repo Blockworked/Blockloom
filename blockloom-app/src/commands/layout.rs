@@ -151,7 +151,7 @@ fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
     Ok(())
 }
 
-fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
+pub(super) fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
     check_access(s, open)?;
     if open.dirty.load(Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
         return Err("There are unsaved changes: save them before reviewing the layout".into());

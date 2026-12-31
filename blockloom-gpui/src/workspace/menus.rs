@@ -195,6 +195,7 @@ impl Editor {
                     "editor.lighting",
                     "editor.simulation",
                     "editor.roomLayout",
+                    "editor.skillLab",
                 ]);
                 group(&["editor.plugins", "editor.ai"]);
                 group(&["editor.blockRun", "run_tests", "close_runtime"]);

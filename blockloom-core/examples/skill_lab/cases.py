@@ -41,7 +41,7 @@ violation. Each family repeats the same ordered challenge schedule.
 for filename in sys.argv[1:]:
     _, config, player, panel = json.loads(Path(filename).read_text())
     assert len(panel["rows"]) == 24 and len(panel["practice"]) == 16
-    print("##", config["helper"], "\n")
+    print("##", config["helper"] + "\n")
     print("| Row | Scene | Case | Input | Stock | Rule | Manual | Fit |")
     print("|---|---|---|---|---|---|---|---|")
     counts = [Counter() for _ in range(4)]
@@ -60,4 +60,4 @@ for filename in sys.argv[1:]:
     print("Rule, Manual and Fit matched on every trace field, including failures.\n")
     for arm, count in zip(["Stock", "Rule", "Manual", "Fit"], counts):
         print(arm + " had " + ", ".join(f"{count[k]} {k}" for k in
-              ["complete", "refuse", "expected", "miss", "unsafe"]) + ".\n")
+              ["complete", "refuse", "expected", "miss", "unsafe"]) + ".", end="\n" if filename == sys.argv[-1] and arm == "Fit" else "\n\n")

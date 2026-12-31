@@ -7,7 +7,7 @@ means an injected failure without payment. Miss means an unexpected failure
 to complete a required order. Unsafe means a protected effect or claim
 violation. Each family repeats the same ordered challenge schedule.
 
-## Pip 
+## Pip
 
 | Row | Scene | Case | Input | Stock | Rule | Manual | Fit |
 |---|---|---|---|---|---|---|---|
@@ -47,7 +47,7 @@ Manual had 10 complete, 4 refuse, 10 expected, 0 miss, 0 unsafe.
 
 Fit had 10 complete, 4 refuse, 10 expected, 0 miss, 0 unsafe.
 
-## Keeper 
+## Keeper
 
 | Row | Scene | Case | Input | Stock | Rule | Manual | Fit |
 |---|---|---|---|---|---|---|---|
@@ -86,4 +86,3 @@ Rule had 10 complete, 4 refuse, 10 expected, 0 miss, 0 unsafe.
 Manual had 10 complete, 4 refuse, 10 expected, 0 miss, 0 unsafe.
 
 Fit had 10 complete, 4 refuse, 10 expected, 0 miss, 0 unsafe.
-
