@@ -130,3 +130,33 @@ fn centred_pins_do_not_excuse_a_patch_that_tears_during_motion() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn grid_faces_do_not_share_planes_across_the_cheek_and_crest() -> Result<()> {
+    let (game, rig, _) = flight(Cubic, false, false)?;
+    let phase = |key: &str| {
+        let actor = game.actor(&rig.roles[key].actor).unwrap();
+        actor.placement().position.map(|m| m * 32.)
+    };
+    for (a, b) in [
+        ("breast", "head"),
+        ("breast", "tail"),
+        ("head", "crest"),
+        ("head", "jaw"),
+        ("head", "eye"),
+        ("head", "far.eye"),
+        ("breast", "eye"),
+        ("breast", "far.eye"),
+    ] {
+        for (x, y) in phase(a).into_iter().zip(phase(b)) {
+            let gap = x - y;
+            assert!(
+                (gap - gap.round()).abs() > 0.025,
+                "{a} and {b} share a face plane"
+            );
+        }
+    }
+    assert_eq!(phase("eye")[2], -phase("far.eye")[2]);
+    assert_eq!(phase("iris")[2], -phase("far.iris")[2]);
+    Ok(())
+}

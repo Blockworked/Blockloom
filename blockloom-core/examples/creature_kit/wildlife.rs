@@ -99,6 +99,20 @@ fn flight(profile: Profile, original: bool, blocked: bool) -> Result<(Project, R
                     }
                 }
             }
+            if profile == Cubic {
+                // Seat intersecting grids on distinct planes. Move the rigid actors, including collision.
+                for p in parts.iter_mut() {
+                    let step = match p.key.as_str() {
+                        "breast" => -1.,
+                        "tail" => -2.,
+                        "head" => 1.,
+                        "crest" => 2.,
+                        "eye" | "iris" => 3.,
+                        _ => continue,
+                    };
+                    p.at += glam::Vec3::splat(step / 64.);
+                }
+            }
             if profile != Planar {
                 for key in ["eye", "iris"] {
                     let mut other = parts.iter().find(|p| p.key == key).unwrap().clone();
@@ -115,7 +129,12 @@ fn flight(profile: Profile, original: bool, blocked: bool) -> Result<(Project, R
         // The stencil is intrinsic to the painted wing. Leave no free-floating badge.
         let old = rig.roles.remove("badge").unwrap();
         game.actors.retain(|a| a.id != old.actor);
-        rig.motion = "hinged-flight.v1".into();
+        rig.motion = if profile == Cubic {
+            "hinged-grid.v2"
+        } else {
+            "hinged-flight.v1"
+        }
+        .into();
         for role in rig.roles.values_mut() {
             if role.function != Function::Cargo {
                 role.cells = None
