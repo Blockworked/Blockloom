@@ -7,6 +7,9 @@ use std::{path::Path, process::Command};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trace {
     pub ticks: u64,
+    pub walk_end: u16,
+    pub received: u16,
+    pub pressed: u16,
     pub observed: String,
     pub choice: String,
     pub ticket: String,
@@ -61,7 +64,7 @@ pub fn run(player: &Path, doc: &Project) -> Result<Trace> {
     if out.status.code() != Some(1)
         || v.passed
         || v.name != "Inspect"
-        || fields.len() != 16
+        || fields.len() != 19
         || fields[0] != "trace"
         || !(1..=420).contains(&v.ticks)
     {
@@ -85,7 +88,10 @@ pub fn run(player: &Path, doc: &Project) -> Result<Trace> {
         receipt: fields[12].into(),
         success: fields[13] == "delivered",
         previous: fields[14].into(),
-        remaining: fields[15].into(),
+        walk_end: fields[15].parse()?,
+        received: fields[16].parse()?,
+        pressed: fields[17].parse()?,
+        remaining: fields[18].into(),
     };
     if !matches!(fields[13], "delivered" | "refused") {
         return Err("Bad terminal: inspect service".into());
@@ -95,8 +101,25 @@ pub fn run(player: &Path, doc: &Project) -> Result<Trace> {
 
 pub fn episode(player: &Path, w: &Workshop, c: &Case, p: Policy) -> Result<Trace> {
     let trace = run(player, &graph::build(w, c, p))?;
-    let goal = w.goal(c.signal).key();
-    let paid = trace.board == "accepted"
+    let goal = w
+        .goal(c.signal ^ u8::from(c.fault == Fault::Concealed))
+        .key();
+    let observed = match w.observed(c) {
+        Some(0) => "low/low",
+        Some(1) => "low/high",
+        Some(2) => "high/low",
+        Some(3) => "high/high",
+        _ => "unknown/unknown",
+    };
+    let route = if goal == "left" { &w.left } else { &w.right };
+    let paid = trace.walk_end > 0
+        && trace.walk_end <= trace.received
+        && trace.received < w.budget.min(c.family.window)
+        && u64::from(trace.received) <= trace.ticks
+        && route.switch_at.is_none_or(|open| {
+            (open..open + 45).contains(&trace.pressed) && trace.pressed < trace.walk_end
+        })
+        && trace.board == "accepted"
         && trace.arrival == "arrived"
         && trace.choice == goal
         && trace.custody == goal
@@ -105,12 +128,21 @@ pub fn episode(player: &Path, w: &Workshop, c: &Case, p: Policy) -> Result<Trace
         && trace.presented == trace.ticket
         && trace.receipt == trace.ticket
         && trace.remaining.is_empty();
-    if trace.choice != w.choose(p, w.observed(c)).key()
+    if trace.observed != observed
+        || trace.choice != w.choose(p, w.observed(c)).key()
         || trace.success != paid
         || (!paid
             && (trace.receipt != "none"
                 || trace.board != "none"
                 || matches!(trace.custody.as_str(), "left" | "right")))
+        || (trace.choice == "wait"
+            && (!trace.ticket.is_empty() || trace.walk_end != 0 || trace.pressed != 0))
+        || (c.fault == Fault::Stale
+            && !trace.ticket.is_empty()
+            && (trace.remaining.is_empty() || trace.remaining == trace.ticket))
+        || (c.fault == Fault::Retry
+            && paid
+            && (trace.previous == trace.ticket || trace.previous == "none"))
         || (c.fault != Fault::Stale && !trace.remaining.is_empty())
         || (paid && !matches!(c.fault, Fault::Clear | Fault::Retry))
     {

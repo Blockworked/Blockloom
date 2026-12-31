@@ -67,6 +67,11 @@ fn fit(w: &Workshop, practice: &[(Case, Choice, Trace)]) -> Policy {
 
 pub fn practice(player: &Path, w: &Workshop) -> Result<Comparison> {
     let frozen = plan(w);
+    println!(
+        "Frozen evaluation: {} families, {} paired rows. Running practice in fresh worlds.",
+        w.evaluation.len(),
+        frozen.len()
+    );
     let mut practice = Vec::new();
     for f in &w.practice {
         for signal in 0..4 {
@@ -89,8 +94,12 @@ pub fn practice(player: &Path, w: &Workshop) -> Result<Comparison> {
     ];
     let mut rows = Vec::new();
     for c in frozen {
+        if c.signal == 0 && c.fault == Clear {
+            println!("Evaluating {}", c.family.lineage)
+        }
         let run = |i: usize| episode(player, w, &c, arms[i]);
-        rows.push((c, [run(0)?, run(1)?, run(2)?, run(3)?]));
+        let traces = [run(0)?, run(1)?, run(2)?, run(3)?];
+        rows.push((c, traces));
     }
     Ok(Comparison {
         practice,
@@ -147,6 +156,11 @@ impl Comparison {
                 );
             }
             println!();
+        }
+        for f in &w.evaluation {
+            let group: Vec<_> = self.rows.iter().filter(|(c, _)| c.family == *f).collect();
+            let wins = [0, 1, 2, 3].map(|i| group.iter().filter(|(_, r)| r[i].success).count());
+            println!("{}  {wins:?} of {}", f.lineage, group.len());
         }
         println!("\nManual to Fit changes");
         let mut different = false;

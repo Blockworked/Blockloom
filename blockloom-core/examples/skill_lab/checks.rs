@@ -67,6 +67,14 @@ pub fn check(player: &Path) -> Result<()> {
         let mut short = w.clone();
         short.budget = 30;
         assert!(!runner::episode(player, &short, &c, Policy::Rule)?.success);
+        if w.right.switch_at.is_some() {
+            let mut missed = w.clone();
+            missed.right.switch_at = Some(0);
+            missed.right.speed = 80;
+            let t = runner::episode(player, &missed, &c, Policy::Rule)?;
+            assert_eq!(t.switch, "arrived/none");
+            assert!(!t.success);
+        }
         let mut malformed = graph::build(&w, &c, Policy::Rule);
         malformed
             .globals

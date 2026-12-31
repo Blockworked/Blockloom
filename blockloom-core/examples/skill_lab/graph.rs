@@ -57,8 +57,11 @@ fn clock() -> V {
 fn seconds(t: u16) -> V {
     V::number(t as f64 / 60.)
 }
+fn tick() -> V {
+    V::op(Op::Round, vec![V::op(Op::Mul, vec![clock(), n(60)])])
+}
 fn before(t: u16) -> V {
-    V::op(Op::Lt, vec![clock(), seconds(t)])
+    V::op(Op::Lt, vec![tick(), n(t)])
 }
 fn body(v: Vec<K>) -> Body {
     v.into_iter().map(Instruction::new).collect()
@@ -139,7 +142,10 @@ fn routine(w: &Workshop, c: &Case, r: &Routine, id: &str, first: bool) -> Vec<K>
                 K::WaitUntil {
                     condition: not(before(open.min(limit))),
                 },
-                when(before(limit.min(open + 45)), vec![set("switch", text(id))]),
+                when(
+                    before(limit.min(open + 45)),
+                    vec![set("switch", text(id)), set("pressed", tick())],
+                ),
             ],
         ));
     } else {
@@ -150,6 +156,7 @@ fn routine(w: &Workshop, c: &Case, r: &Routine, id: &str, first: bool) -> Vec<K>
         vec![
             approach(id, r.speed, limit),
             set("arrival", read("approach_result", vec![])),
+            set("walk end", tick()),
         ],
     ));
     // Deliberate disturbances are only compiled into disposable worlds.
@@ -159,7 +166,9 @@ fn routine(w: &Workshop, c: &Case, r: &Routine, id: &str, first: bool) -> Vec<K>
             walk.push(verb("claim_job", vec![text(&r.job), n(0), n(0)]));
         }
         Fault::Interrupt => walk.push(set("custody", text("withdrawn"))),
-        Fault::Retry if first => walk.push(set("switch", text("cancelled"))),
+        Fault::Retry if first => {
+            walk = vec![set("switch", text("cancelled"))];
+        }
         _ => {}
     }
     let admissible = all(vec![
@@ -244,6 +253,9 @@ pub fn build(w: &Workshop, c: &Case, p: Policy) -> Project {
         ("terminal", "running"),
         ("Skill Choice v1", "wait"),
         ("previous", "none"),
+        ("walk end", "0"),
+        ("received", "0"),
+        ("pressed", "0"),
     ] {
         global(&mut doc, name, value)
     }
@@ -313,6 +325,7 @@ pub fn build(w: &Workshop, c: &Case, p: Policy) -> Project {
                     vec![
                         set("custody", text(id)),
                         set("receipt", var("presented")),
+                        set("received", tick()),
                         K::Say { text: var("cargo") },
                     ],
                 ),
@@ -413,6 +426,9 @@ pub fn inspect(doc: &mut Project) {
         "receipt",
         "terminal",
         "previous",
+        "walk end",
+        "received",
+        "pressed",
     ] {
         parts.extend([text("|"), var(key)]);
     }

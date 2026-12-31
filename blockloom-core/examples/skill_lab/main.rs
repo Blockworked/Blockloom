@@ -53,7 +53,7 @@ fn edit(root: &Path, mut w: Workshop) -> Result<()> {
 fn review(root: &Path, player: &Path, train: bool) -> Result<bool> {
     let base = current(root)?;
     let w = read(root)?;
-    let digest = hash(&fs::read(player)?);
+    let digest = revisions::file_hash(player)?;
     let panel = if train {
         Some(compare::practice(player, &w)?)
     } else {
@@ -121,7 +121,7 @@ fn review(root: &Path, player: &Path, train: bool) -> Result<bool> {
             }
             _ => continue,
         };
-        if read(root)? != w || hash(&fs::read(player)?) != digest {
+        if read(root)? != w || revisions::file_hash(player)? != digest {
             return Err("Workshop or runtime changed: run a new review".into());
         }
         revisions::accept(root, &base, player, &w, p, &evidence)?;

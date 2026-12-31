@@ -23,6 +23,21 @@ pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub fn file_hash(path: &Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut sha = Sha256::new();
+    let mut chunk = [0; 65536];
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&chunk[..n]);
+    }
+    Ok(format!("{:x}", sha.finalize()))
+}
+
 fn tree(path: &Path) -> Result<String> {
     let mut parts = vec![];
     let mut paths = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -32,7 +47,7 @@ fn tree(path: &Path) -> Result<String> {
         let digest = if t.is_dir() {
             tree(&entry.path())?
         } else if t.is_file() {
-            hash(&fs::read(entry.path())?)
+            file_hash(&entry.path())?
         } else {
             return Err("Unexpected link: use an intact generation".into());
         };
