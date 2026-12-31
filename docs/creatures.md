@@ -116,7 +116,8 @@ Under World, Living world:
 - **nearest (kind) within (distance) of (actor)**
 - **(name) of the part (actor) is**
 
-The other living world blocks work on creatures too.
+The other living world blocks work on creatures too. Name somebody by id, or by the
+actor **nearest** answers with.
 
 ## Multiplayer
 

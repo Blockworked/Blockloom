@@ -69,7 +69,8 @@ fn with_world<R>(f: impl FnOnce(&World) -> Result<R, String>) -> Result<R, Strin
     })
 }
 
-/// A region or somebody, by id. `me` is who the asking actor stands in for.
+/// A region or somebody, by id or by the actor that stands in for them. `me`
+/// is who the asking actor stands in for.
 fn holder(world: &World, me: &str, text: &str) -> Result<Holder, String> {
     let s = world.state();
     let text = text.trim();
@@ -77,6 +78,8 @@ fn holder(world: &World, me: &str, text: &str) -> Result<Holder, String> {
         standing(me)
             .ok_or("This actor doesn't stand in for anybody: name a region or somebody")?
             .who
+    } else if let Some(standing) = standing(text) {
+        standing.who
     } else {
         Id::parse(text)?
     };

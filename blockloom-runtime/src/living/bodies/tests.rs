@@ -4,6 +4,7 @@ use blockloom_core::creature::kits::{Kit, Stuff};
 use blockloom_core::creature::recipe::{BodyNeed, CreatureSpec, Family, Founders};
 use blockloom_core::living::spec::LivingSpec;
 use blockloom_core::project::Project;
+use blockloom_core::value::Evaluated;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -192,6 +193,13 @@ fn a_leg_that_is_hit_falls_off_and_another_grows_back() {
         actor_of(&before, "leg.0l"),
         actor_of(&before, "leg.0l/foot.0"),
     );
+    // Blocks may ask about somebody by the actor they see.
+    let asks = |what: &str| {
+        let words = [what, &before.actors[0].1].map(|t| Evaluated::Text(t.into()));
+        sense::read_field("", &words).unwrap()
+    };
+    assert_eq!(asks("grown"), Evaluated::Number(100.0));
+    assert_eq!(asks("parts"), Evaluated::Number(before.actors.len() as f64));
     // By the actor that was hit, as a block would.
     app.world_mut()
         .resource_mut::<PendingEffects>()

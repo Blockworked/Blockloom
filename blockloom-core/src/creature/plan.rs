@@ -243,7 +243,14 @@ impl Plan {
             let by = if link { &slot.bend } else { &slot.turn };
             *turn = recipe.number(&by[axis], genes);
         }
-        if side == Side::Right {
+        // What grows on the right is the left one in a mirror, all the way out.
+        let mut flip = side == Side::Right;
+        let mut up = Some(parent);
+        while let Some(one) = up {
+            flip ^= all[one].grown.side == Side::Right;
+            up = all[one].grown.parent;
+        }
+        if flip {
             at[0] = -at[0];
             turn[1] = -turn[1];
             turn[2] = -turn[2];

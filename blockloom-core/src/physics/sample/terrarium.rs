@@ -8,6 +8,7 @@ use super::super::genres::{body, finish, num, op, strand};
 use super::living::{act, join, key, label, read, write};
 use super::ways::{begin, solid};
 use crate::blocks::InstructionKind as K;
+use crate::components::ActorComponent;
 use crate::creature::kits::{Kit, Stuff};
 use crate::creature::recipe::{BodyNeed, Founders};
 use crate::creature::settle::settle;
@@ -159,8 +160,8 @@ fn board() -> Vec<crate::blocks::Strand> {
                         Value::text(": "),
                         of_near("living_field", "grown"),
                         Value::text(" percent grown, "),
-                        of_near("living_field", "limbs"),
-                        Value::text(" limbs, generation "),
+                        of_near("living_field", "parts"),
+                        Value::text(" parts, generation "),
                         of_near("living_field", "generation"),
                     ]),
                 )]),
@@ -223,7 +224,7 @@ fn board() -> Vec<crate::blocks::Strand> {
                 ),
                 then_body: light(
                     70.0,
-                    "The hollow is lit: spikes, plumes and stalks grow there now.",
+                    "The hollow is lit. Spikes and leaves grow there.",
                 ),
                 else_body: light(8.0, "The hollow is dark again. What grew stays."),
             }],
@@ -232,7 +233,7 @@ fn board() -> Vec<crate::blocks::Strand> {
 }
 
 pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
-    let (mut project, library) = begin(name, mode, "terrarium", [0.0, 1.0, 9.0])?;
+    let (mut project, library) = begin(name, mode, "terrarium", [-5.0, 1.0, 7.5])?;
     let scene = project.active_scene_mut();
     let library = &library;
     let mut put = |name: &str, color: &str, lo: [f32; 3], hi: [f32; 3]| {
@@ -278,6 +279,9 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
         )?;
     }
     if let Some(player) = scene.actors.iter_mut().find(|a| a.name == "Player") {
+        if let Some(ActorComponent::Camera { camera }) = player.components.get_mut("Camera") {
+            (camera.distance, camera.pitch) = (7.0, 26.0);
+        }
         player
             .graph
             .strands

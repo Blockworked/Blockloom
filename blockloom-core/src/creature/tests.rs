@@ -931,3 +931,24 @@ fn a_chain_goes_on_from_its_far_end() {
         .fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(*y), hi.max(*y)));
     assert!(hi - lo < 0.08, "{feet:?}");
 }
+
+#[test]
+fn both_sides_are_each_other_in_a_mirror() {
+    for kit in Kit::ALL {
+        let recipe = kit.family("one", "one", &Stuff::default()).recipe;
+        let plan = Plan::grown(&recipe, &recipe.genes()).unwrap();
+        let poses = plan.poses();
+        let mut pairs = 0;
+        for (part, left) in plan.parts.iter().zip(&poses) {
+            if !part.path.contains(".0l") && !part.path.contains(".1l") {
+                continue;
+            }
+            let other = part.path.replace(".0l", ".0r").replace(".1l", ".1r");
+            let right = &poses[plan.find(&other).unwrap()];
+            let mirror = left.at * glam::Vec3::new(-1.0, 1.0, 1.0);
+            assert!((right.at - mirror).length() < 1e-3, "{kit:?} {other}");
+            pairs += 1;
+        }
+        assert!(pairs > 1);
+    }
+}
