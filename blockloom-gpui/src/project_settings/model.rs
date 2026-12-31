@@ -633,6 +633,9 @@ pub(super) fn pages(project: &Value) -> Vec<Page> {
             ],
         ),
     ];
+    if project["world"]["mode"] == "TwoD" {
+        pages.insert(1, checkpoint::enable_page(project));
+    }
     let mut basics = Vec::new();
     let mut world = Vec::new();
     let schema = json!(registry::world_fields());
@@ -848,7 +851,9 @@ pub(super) fn commands(
         group
     };
     let command = match page.group {
-        "checkpoint" | "checkpoint_script" => checkpoint::command(page, project, changes, folder)?,
+        "checkpoint_enable" | "checkpoint" | "checkpoint_script" => {
+            checkpoint::command(page, project, changes, folder)?
+        }
         "project" => {
             let scene = &changes["default_scene"];
             if !project["scenes"]

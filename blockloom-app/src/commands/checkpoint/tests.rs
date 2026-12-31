@@ -203,6 +203,168 @@ fn offline_authoring_and_play_preflight() {
     let ordinary = run("get_state", json!({}));
     let edit = json!({"path":ordinary["project_path"],"expected":start,"spec":options});
     assert!(backend.dispatch("set_checkpoint_room", edit).is_err());
+    enable_saved_scene(&backend, &ordinary);
     backend.shutdown();
     fs::write(root.join("passed"), []).unwrap();
+}
+
+fn enable_saved_scene(backend: &Backend, ordinary: &Value) {
+    let run = |cmd: &str, args: Value| backend.dispatch(cmd, args).unwrap();
+    let path = PathBuf::from(ordinary["project_path"].as_str().unwrap());
+    let saved = || project::read_project_dir(&path).unwrap();
+    let id = &ordinary["project"]["id"];
+    let args = json!({"path":path,"projectId":id});
+    let enable = || backend.dispatch("enable_checkpoint_scene", args.clone());
+    let before = saved();
+    let spec = Spec {
+        scenario: Scenario::Scene,
+        archive: true,
+        import: true,
+        ..Default::default()
+    };
+    assert!(
+        backend
+            .dispatch(
+                "create_checkpoint_project",
+                json!({"name":"Denied","spec":spec})
+            )
+            .is_err()
+    );
+    assert!(enable().is_err());
+    assert_eq!(saved(), before);
+    backend.state.lock().unwrap().save_delay = Some(std::time::Duration::from_secs(60));
+    for actor in &before.actors {
+        run("remove_actor", json!({"actorId":actor.id}));
+    }
+    assert!(enable().unwrap_err().contains("Unsaved"));
+    assert_eq!(saved(), before);
+    run("save_project", json!({}));
+    backend.state.lock().unwrap().save_delay = None;
+    let empty = saved();
+    assert!(empty.actors.is_empty());
+    let scene = path.join(&empty.scenes[0].path);
+    let bytes = fs::read(&scene).unwrap();
+    let stale = |path: &Path, project_id: &Value| {
+        assert!(
+            backend
+                .dispatch(
+                    "enable_checkpoint_scene",
+                    json!({"path":path,"projectId":project_id})
+                )
+                .is_err()
+        );
+    };
+    stale(&path, &json!("previous-project"));
+    stale(&path.join("other"), id);
+    stale(Path::new("Ordinary"), id);
+    backend.state.lock().unwrap().running = true;
+    assert!(enable().is_err());
+    backend.state.lock().unwrap().running = false;
+    backend
+        .state
+        .lock()
+        .unwrap()
+        .open
+        .as_mut()
+        .unwrap()
+        .attached = true;
+    assert!(enable().is_err());
+    backend
+        .state
+        .lock()
+        .unwrap()
+        .open
+        .as_mut()
+        .unwrap()
+        .attached = false;
+    let mut other = sync::read_lock(&path).unwrap();
+    let ours = other.clone();
+    other.session = sync::new_session();
+    sync::write_lock(&path, &other).unwrap();
+    assert!(enable().is_err());
+    sync::write_lock(&path, &ours).unwrap();
+    let revision = sync::bump_revision(&path);
+    assert!(enable().is_err());
+    assert_eq!(saved(), empty);
+    assert_eq!(sync::read_revision(&path), revision);
+    run("reload_project", json!({}));
+    let result = shell::run(backend, &format!("enable-checkpoint-scene {args}"), true);
+    assert_eq!(result["ok"], true, "{}", result["error"]);
+    assert_eq!(
+        result["state"]["project"]["systems"]["checkpoint"],
+        json!(spec)
+    );
+    assert_eq!(result["state"]["can_undo"], false);
+    assert_eq!(result["state"]["can_redo"], false);
+    assert_eq!(sync::read_revision(&path), revision + 1);
+    assert_eq!(fs::read(&scene).unwrap(), bytes);
+    assert!(enable().is_err());
+    run("undo", json!({}));
+    run("redo", json!({}));
+    let mut expected = empty;
+    expected.checkpoint = Some(spec);
+    assert_eq!(saved(), expected);
+
+    let actor = run("add_actor", json!({"shape":"Rect","name":"Post"}));
+    assert_eq!(run("get_state", json!({}))["selected_actor"], actor);
+    run("rename_actor", json!({"actorId":actor,"name":"Mast"}));
+    let field = |part: &str, path: &str, value: Value| {
+        let target = format!("actor:{}/{part}", actor.as_str().unwrap());
+        json!({"target":target,"path":path,"value":value})
+    };
+    run(
+        "set_property",
+        field("Look", "visual.color", json!("#FFAA44")),
+    );
+    run(
+        "set_property",
+        field("Place", "placement.position.0", json!(-64)),
+    );
+    run("set_property", field("Render", "visible", json!(false)));
+    let copy = run("duplicate_actor", json!({"actorId":actor}));
+    run(
+        "move_actor",
+        json!({"actorId":copy,"parent":"","before":actor}),
+    );
+    assert!(
+        backend
+            .dispatch("move_actor", json!({"actorId":copy,"parent":actor}))
+            .is_err()
+    );
+    run("remove_actor", json!({"actorId":copy}));
+    let edited = saved();
+    assert_eq!(edited.actors.len(), 1);
+    assert_eq!(edited.actors[0].name, "Mast");
+    assert_eq!(edited.actors[0].placement().position[0], -64.);
+    assert!(!edited.actors[0].visible());
+    assert!(edited.actors[0].graph.strands.is_empty());
+    let revision = sync::read_revision(&path);
+    for (cmd, args) in [
+        ("add_actor", json!({"shape":"Cuboid"})),
+        (
+            "set_property",
+            field("Place", "placement.position.2", json!(5)),
+        ),
+        (
+            "remove_actor_component",
+            json!({"actorId":actor,"name":"Look"}),
+        ),
+        ("create_system", json!({})),
+    ] {
+        assert!(backend.dispatch(cmd, args).is_err(), "{cmd}");
+    }
+    backend.state.lock().unwrap().running = true;
+    assert!(
+        backend
+            .dispatch("remove_actor", json!({"actorId":actor}))
+            .is_err()
+    );
+    backend.state.lock().unwrap().running = false;
+    assert_eq!(sync::read_revision(&path), revision);
+    assert_eq!(backend.state.lock().unwrap().project(), Some(&edited));
+    save_for_play(&mut backend.state.lock().unwrap()).unwrap();
+    run("close_project", json!({}));
+    run("open_project", json!({"path":path}));
+    assert_eq!(saved(), edited);
+    assert_eq!(run("get_state", json!({}))["selected_actor"], actor);
 }

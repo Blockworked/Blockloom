@@ -165,6 +165,24 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "enable-checkpoint-scene",
+        cmd: "enable_checkpoint_scene",
+        aliases: &["enable_checkpoint_scene"],
+        summary: "Enable offline checkpoints on the owner's saved ordinary 2D scene. Supply the absolute project path and id. Keeps the scene and clears edit undo.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "folder path",
+                required: true,
+            },
+            ArgSpec {
+                name: "projectId",
+                ty: "string",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "set-checkpoint-room",
         cmd: "set_checkpoint_room",
         aliases: &["set_checkpoint_room"],

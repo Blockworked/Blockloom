@@ -3422,6 +3422,57 @@ pub fn save_project(project: &Project, dir: &Path) -> Result<u64, String> {
     save_project_parts(project, dir, true, |_| true).map(|r| r.unwrap_or_default())
 }
 
+/// Opt the owner's saved 2D scene into checkpoint play without replacing any asset.
+pub fn enable_checkpoint_scene(
+    project: &Project,
+    dir: &Path,
+    revision: u64,
+    check_owner: impl FnOnce() -> Result<(), String>,
+) -> Result<(Project, u64), String> {
+    use crate::checkpoint_room::{self, Scenario, Spec};
+
+    if project.checkpoint.is_some() || !project.systems.is_empty() {
+        return Err("Incompatible systems: choose an ordinary 2D project without scripts".into());
+    }
+    let mut next = project.clone();
+    next.checkpoint = Some(Spec {
+        scenario: Scenario::Scene,
+        archive: true,
+        import: true,
+        export_archive: false,
+        travel: false,
+    });
+    next.check_systems()?;
+    checkpoint_room::validate(&next)?;
+
+    // An ordinary load can normalize older files. Require lossless input before changing readers.
+    let index = project_file(dir);
+    let counter = crate::sync::revision_path(dir);
+    if revision == 0
+        || !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+        || !dir
+            .join(crate::sync::SYNC_DIR)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+        || !counter.symlink_metadata().is_ok_and(|m| m.is_file())
+        || !index.symlink_metadata().is_ok_and(|m| m.is_file())
+    {
+        return Err("Unverified project: restore a saved folder and revision without links".into());
+    }
+    let read =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    check_room_json(&read(&counter)?, &serde_json::json!({"revision":revision}))?;
+    check_room_json(&read(&index)?, &project_to_file(project))?;
+    let scene = &project.scenes[0];
+    check_room_json(&read(&room_asset(dir, &scene.path)?)?, &scene.to_file())?;
+    let json = serde_json::to_vec_pretty(&project_to_file(&next)).map_err(|e| e.to_string())?;
+    check_owner()?;
+    // The index is the commit point. An interruption can leave a newer ordinary revision.
+    let revision = crate::sync::advance_revision(dir, revision)?;
+    crate::files::write_atomic(&index, json)?;
+    Ok((next, revision))
+}
+
 /// Never replace an unreadable file or silently take over another room.
 fn room_destination(project: &Project, dir: &Path) -> Result<u64, String> {
     let error = "Checkpoint project changed: restore its index and matching scene before saving";
@@ -3460,6 +3511,33 @@ fn room_destination(project: &Project, dir: &Path) -> Result<u64, String> {
     Ok(revision)
 }
 
+/// A stale ordinary editor must not undo another owner's opt-in, even on a scene-only save.
+fn ordinary_destination(dir: &Path) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Capabilities {
+        #[serde(default)]
+        systems: StoredSystems,
+        checkpoint: Option<serde::de::IgnoredAny>,
+    }
+    let path = project_file(dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "Cannot read {} ({e}): check the project folder",
+                path.display()
+            ));
+        }
+    };
+    let saved = serde_json::from_slice::<Capabilities>(&bytes)
+        .map_err(|e| format!("Cannot check project capabilities ({e}): restore the saved index"))?;
+    if saved.checkpoint.is_some() || matches!(saved.systems, StoredSystems::WithCheckpoint { .. }) {
+        return Err("Checkpoints enabled on disk: reopen the project before editing".into());
+    }
+    Ok(())
+}
+
 /// [`save_project`] for only the index (when `index`) and the scenes
 /// `scene` picks: what an edit that touched one actor writes. Answers the
 /// new revision, or `None` when there was nothing to write.
@@ -3477,11 +3555,12 @@ pub fn save_project_parts(
     if !index && scenes.is_empty() {
         return Ok(None);
     }
-    let room_revision = project
-        .checkpoint
-        .as_ref()
-        .map(|_| room_destination(project, dir))
-        .transpose()?;
+    let room_revision = if project.checkpoint.is_some() {
+        Some(room_destination(project, dir)?)
+    } else {
+        ordinary_destination(dir)?;
+        None
+    };
     std::fs::create_dir_all(assets_dir(dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::create_dir_all(scenes_dir(dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
     if room_revision.is_none() {
@@ -4227,6 +4306,95 @@ mod tests {
             assert_eq!(opened.id, project.id);
             assert_eq!(opened.active_scene, project.active_scene);
         }
+    }
+
+    #[test]
+    fn checkpoint_scene_opt_in_requires_exact_ordinary_files_and_keeps_the_scene() {
+        use crate::checkpoint_room::{Scenario, Spec};
+        use crate::sync::{read_revision, revision_path};
+        use std::fs;
+
+        let tmp = TempDir::new();
+        let mut ordinary = Project::starter("Harbour", Mode::TwoD);
+        let dir = create_project(&ordinary, &tmp.0).unwrap();
+        let initial = read_revision(&dir);
+        assert!(enable_checkpoint_scene(&ordinary, &dir, initial, || Ok(())).is_err());
+        assert_eq!(read_project_dir(&dir).unwrap(), ordinary);
+        assert_eq!(read_revision(&dir), initial);
+
+        ordinary.actors = vec![Actor::blank("Mast", Mode::TwoD)];
+        let revision = save_project(&ordinary, &dir).unwrap();
+        let index = project_file(&dir);
+        let scene = dir.join(&ordinary.scenes[0].path);
+        let counter = revision_path(&dir);
+        let original_scene = fs::read(&scene).unwrap();
+        let original_index = fs::read(&index).unwrap();
+        let enable = || enable_checkpoint_scene(&ordinary, &dir, revision, || Ok(()));
+        assert!(enable_checkpoint_scene(&ordinary, &dir, initial, || Ok(())).is_err());
+        assert!(
+            enable_checkpoint_scene(&ordinary, &dir, revision, || Err("lost lock".into())).is_err()
+        );
+        let mut stale = ordinary.clone();
+        stale.actors[0].name = "Unsaved".into();
+        assert!(enable_checkpoint_scene(&stale, &dir, revision, || Ok(())).is_err());
+        assert_eq!(fs::read(&index).unwrap(), original_index);
+        assert_eq!(fs::read(&scene).unwrap(), original_scene);
+        assert_eq!(read_revision(&dir), revision);
+
+        for path in [&index, &scene, &counter] {
+            let original = fs::read_to_string(path).unwrap();
+            for bad in [
+                "{".into(),
+                original.replacen('{', r#"{"unknown":true,"#, 1),
+                original.replacen('{', r#"{"unknown":true,"unknown":false,"#, 1),
+            ] {
+                fs::write(path, &bad).unwrap();
+                assert!(enable().is_err());
+                assert_eq!(fs::read_to_string(path).unwrap(), bad);
+                fs::write(path, &original).unwrap();
+            }
+            assert_eq!(read_revision(&dir), revision);
+        }
+        let duplicate = format!(r#"{{"revision":{revision},"revision":{revision}}}"#);
+        let original = fs::read(&counter).unwrap();
+        fs::write(&counter, &duplicate).unwrap();
+        assert!(enable().is_err());
+        assert_eq!(fs::read_to_string(&counter).unwrap(), duplicate);
+        fs::write(&counter, original).unwrap();
+        #[cfg(unix)]
+        {
+            let linked = tmp.0.join("linked.blockscene");
+            fs::rename(&scene, &linked).unwrap();
+            std::os::unix::fs::symlink(&linked, &scene).unwrap();
+            assert!(enable().is_err());
+            assert!(scene.is_symlink());
+            fs::remove_file(&scene).unwrap();
+            fs::rename(linked, &scene).unwrap();
+        }
+        let mut expected = ordinary.clone();
+        expected.checkpoint = Some(Spec {
+            scenario: Scenario::Scene,
+            archive: true,
+            import: true,
+            ..Default::default()
+        });
+        assert!(save_project(&expected, &dir).is_err());
+        // Simulate interruption after the revision write but before index replacement.
+        let fenced = crate::sync::advance_revision(&dir, revision).unwrap();
+        assert!(enable().is_err());
+        let reopened = read_project_dir(&dir).unwrap();
+        assert_eq!(reopened, ordinary);
+        let (changed, current) =
+            enable_checkpoint_scene(&reopened, &dir, fenced, || Ok(())).unwrap();
+        assert_eq!(current, fenced + 1);
+        assert_eq!(changed, expected);
+        assert_eq!(read_project_dir(&dir).unwrap(), expected);
+        assert_eq!(fs::read(&scene).unwrap(), original_scene);
+        assert!(enable_checkpoint_scene(&ordinary, &dir, current, || Ok(())).is_err());
+        assert!(save_project(&stale, &dir).is_err());
+        assert!(save_project_parts(&stale, &dir, false, |_| true).is_err());
+        assert_eq!(read_project_dir(&dir).unwrap(), expected);
+        assert_eq!(read_revision(&dir), current);
     }
 
     #[test]

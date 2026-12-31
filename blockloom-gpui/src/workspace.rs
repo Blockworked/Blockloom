@@ -676,7 +676,10 @@ impl Editor {
                 ),
             )
             .child(self.menu_button(Menu::Project, cx))
-            .when(!checkpoint, |r| r.child(self.menu_button(Menu::Create, cx)))
+            .when(
+                !checkpoint || (!running && crate::sidebar::checkpoint_scene(&self.state)),
+                |r| r.child(self.menu_button(Menu::Create, cx)),
+            )
             .child(self.search_commands(room, cx))
             .child(divider(kit));
 
@@ -904,7 +907,9 @@ impl Editor {
                     width >= 1020.,
                 ),
             ] {
-                if checkpoint && matches!(id, "editor.actors" | "editor.inspector") {
+                if crate::sidebar::fixed_room(&self.state)
+                    && matches!(id, "editor.actors" | "editor.inspector")
+                {
                     continue;
                 }
                 if id == "editor.blocks" && (!self.workspace.code_shown() || self.editor.is_none())
@@ -1251,10 +1256,13 @@ impl Editor {
             .bg(kit.c("canvas"))
             .relative();
         let Some((_, editor)) = &self.editor else {
-            if !self.state["project"]["checkpoint"].is_null() {
+            if crate::sidebar::fixed_room(&self.state) {
                 return pane.p_4().child(
                     "Controls are unavailable: reopen the room or undo the last actor change.",
                 );
+            }
+            if crate::sidebar::checkpoint_scene(&self.state) && self.state["running"] == true {
+                return pane.p_4().child("Stop Play to add an actor.");
             }
             if let Some(preview) = self.arena_preview(layout.code as f32, cx) {
                 return pane.child(preview);

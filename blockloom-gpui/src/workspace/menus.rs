@@ -172,13 +172,14 @@ impl Editor {
                 group(&["close_project"]);
             }
             Menu::Actor | Menu::Create => {
-                if menu == Menu::Create {
+                if menu == Menu::Create && !checkpoint {
                     group(&["editor.newImage", "editor.newModel"]);
                     group(&["editor.new2DScene", "editor.new3DScene"]);
                     rows.push((Choice::Divider, MenuItem::separator()));
                 }
                 let three = self.state["project"]["world"]["mode"] == "ThreeD";
-                for &(name, shape) in sidebar::shapes(three) {
+                for &(name, shape) in sidebar::shapes(three, sidebar::checkpoint_scene(&self.state))
+                {
                     let icon = match shape {
                         "Rect" => "square",
                         "Cuboid" => "box",
@@ -299,7 +300,11 @@ impl Editor {
                         Choice::Page(next) => this.toolbar_menu(kind, at, *next, window, cx),
                         Choice::Shape(shape) => {
                             let three = this.state["project"]["world"]["mode"] == "ThreeD";
-                            if sidebar::shapes(three)
+                            if crate::commands::enabled(
+                                "editor.addActor",
+                                &this.state,
+                                this.game.is_some(),
+                            ) && sidebar::shapes(three, sidebar::checkpoint_scene(&this.state))
                                 .iter()
                                 .any(|(_, current)| current == shape)
                             {

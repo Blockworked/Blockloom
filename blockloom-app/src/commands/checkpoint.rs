@@ -10,7 +10,7 @@ use blockloom_core::{
     project,
     systems::{self, GameSystem},
 };
-use std::{io::Write, path::Path};
+use std::{io::Write, path::Path, sync::atomic::Ordering};
 
 pub(crate) fn spec(value: &serde_json::Value) -> Result<Spec, String> {
     let invalid =
@@ -35,6 +35,44 @@ pub(crate) fn create(
     }
     let project = checkpoint_room::create(name.trim(), spec)?;
     create_folder(state, app, project, location, None, discard)
+}
+
+pub(crate) fn enable_scene(
+    state: &SharedState,
+    app: &AppHandle,
+    path: String,
+    project_id: String,
+) -> Result<(), String> {
+    let mut s = lock(state)?;
+    let open = owner(&s)?;
+    if !Path::new(&path).is_absolute()
+        || open.dir.to_str() != Some(path.as_str())
+        || open.project.id != project_id
+        || open.saved_room.is_some()
+        || open.project.checkpoint.is_some()
+    {
+        return Err("Different project: select the current ordinary 2D project".into());
+    }
+    if open.dirty.load(Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
+        return Err("Unsaved changes: save the project before enabling checkpoints".into());
+    }
+    let (project, revision) =
+        project::enable_checkpoint_scene(&open.project, &open.dir, open.loaded_revision(), || {
+            owner(&s).map(drop)
+        })?;
+    let open = s.open.as_mut().unwrap();
+    open.project = project;
+    open.revision.store(revision, Ordering::SeqCst);
+    open.save_due = None;
+    super::loaded_from_disk(&mut s);
+    s.interface_layout = None;
+    s.interface_design = None;
+    s.preview_port = None;
+    s.selected_actor = s
+        .actor_id()
+        .or_else(|| s.project()?.actors.first().map(|a| a.id.clone()));
+    emit(app, &mut s);
+    Ok(())
 }
 
 pub(crate) fn edit(
@@ -74,6 +112,35 @@ pub(super) fn require_world(s: &AppState) -> Result<(), String> {
         return Err("Checkpoint room: use a regular project for these world controls".into());
     }
     Ok(())
+}
+
+// A block handler can be incomplete between drops. Validate its actor independently.
+pub(super) fn check_scene<R>(
+    s: &AppState,
+    change: impl FnOnce(&mut project::Project) -> Result<R, String>,
+) -> Result<(), String> {
+    if s.project()
+        .and_then(|p| p.checkpoint.as_ref())
+        .is_none_or(|spec| spec.scenario != checkpoint_room::Scenario::Scene)
+    {
+        return Ok(());
+    }
+    let mut next = owner(s)?.project.clone();
+    change(&mut next)?;
+    checkpoint_room::scene::validate_actors(&next)
+}
+
+pub(super) fn check_components<R>(
+    s: &AppState,
+    id: &str,
+    change: impl FnOnce(&mut blockloom_core::components::Components) -> Result<R, String>,
+) -> Result<(), String> {
+    check_scene(s, |project| {
+        let actor = project
+            .actor_mut(id)
+            .ok_or("Missing actor: select a current scene actor")?;
+        change(&mut actor.components)
+    })
 }
 
 pub(super) fn check_folder(dir: &Path) -> Result<(), String> {

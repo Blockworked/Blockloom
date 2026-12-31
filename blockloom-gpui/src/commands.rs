@@ -146,14 +146,21 @@ fn rename_target(state: &Value) -> Option<(&str, &str)> {
 fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
     let running = state["running"] == true;
     Some(match id {
-        "editor.addActor" | "editor.actors" | "editor.inspector" | "editor.assets"
-        | "editor.newImage" | "editor.newModel" | "editor.scripts" | "editor.material"
-        | "editor.terrain" | "editor.lighting" | "editor.new2DScene" | "editor.new3DScene"
-        | "editor.simulation" | "editor.roomLayout" | "editor.plugins" | "editor.cutscenes"
-        | "editor.living" | "editor.machines"
-            if !state["project"]["checkpoint"].is_null() =>
+        "editor.addActor" | "editor.actors" | "editor.inspector"
+            if crate::sidebar::fixed_room(state) =>
         {
             "Fixed room: edit key bindings in Code or Checkpoints"
+        }
+        "editor.addActor" if crate::sidebar::checkpoint_scene(state) && running => {
+            "Stop Play first"
+        }
+        "editor.assets" | "editor.newImage" | "editor.newModel" | "editor.scripts"
+        | "editor.material" | "editor.terrain" | "editor.lighting" | "editor.new2DScene"
+        | "editor.new3DScene" | "editor.simulation" | "editor.roomLayout" | "editor.plugins"
+        | "editor.cutscenes" | "editor.living" | "editor.machines"
+            if !state["project"]["checkpoint"].is_null() =>
+        {
+            "Checkpoint room: use Code or Checkpoints"
         }
         "editor.publish"
         | "editor.shareEdit"
@@ -927,6 +934,24 @@ mod tests {
                 action.id
             );
         }
+    }
+
+    #[test]
+    fn checkpoint_scene_keeps_actor_authoring_in_an_empty_room() {
+        let mut state = json!({"project":{"checkpoint":{"scenario":"Scene"},"actors":[]}});
+        for id in ["editor.addActor", "editor.actors", "editor.inspector"] {
+            assert!(enabled(id, &state, false), "{id}");
+        }
+        for id in [
+            "editor.assets",
+            "editor.scripts",
+            "editor.new2DScene",
+            "editor.shareEdit",
+        ] {
+            assert!(!enabled(id, &state, false), "{id}");
+        }
+        state["running"] = json!(true);
+        assert!(!enabled("editor.addActor", &state, false));
     }
 
     #[test]

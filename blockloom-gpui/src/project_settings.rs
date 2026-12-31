@@ -499,8 +499,10 @@ impl Settings {
             };
             match result {
                 Ok(cmds)
-                    if matches!(group, "checkpoint" | "checkpoint_script")
-                        && !cmds.is_empty()
+                    if matches!(
+                        group,
+                        "checkpoint_enable" | "checkpoint" | "checkpoint_script"
+                    ) && !cmds.is_empty()
                         && editor.state["running"] == true =>
                 {
                     self.error =
@@ -536,6 +538,16 @@ impl Settings {
                     return None;
                 }
             }
+        }
+        if commands.len() > 1
+            && commands
+                .iter()
+                .any(|(name, _)| *name == "enable_checkpoint_scene")
+        {
+            self.error =
+                "Other settings changed: apply and save them before enabling checkpoints.".into();
+            cx.notify();
+            return None;
         }
         if let Err(error) = model::multiplayer::check_batch(
             project,

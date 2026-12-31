@@ -95,6 +95,21 @@ impl Backend {
                 }
                 return commands::layout::apply(&self.state, &self.app, args);
             }
+            // Check the saved copy the author reviewed before any live reload.
+            "enable_checkpoint_scene" => {
+                if self.builds.running()? || self.runtime_builds.running()? {
+                    return Err("Build in progress: wait before enabling checkpoints".into());
+                }
+                if args.as_object().is_none_or(|fields| fields.len() != 2) {
+                    return Err("Invalid project selection: supply only path and projectId".into());
+                }
+                return to_json(commands::checkpoint::enable_scene(
+                    &self.state,
+                    &self.app,
+                    arg(&args, "path")?,
+                    arg(&args, "projectId")?,
+                )?);
+            }
             "project_git" => {
                 if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
                     && (self.builds.running()? || self.runtime_builds.running()?)

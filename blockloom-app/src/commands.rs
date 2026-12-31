@@ -168,6 +168,12 @@ fn loaded_from_disk(s: &mut AppState) {
     s.layout.clear();
     commit(s);
     if let Some(open) = &mut s.open {
+        // An ordinary edit must never undo a reader guard, including after a live reload.
+        if open.saved_room.as_ref().map(|spec| spec.scenario)
+            != open.project.checkpoint.as_ref().map(|spec| spec.scenario)
+        {
+            open.tracker.reset(&open.project);
+        }
         open.saved_room = open.project.checkpoint.clone();
         open.tracker.portal_revision = portals::new_revision();
         open.tracker.unsaved = Default::default();
@@ -2893,13 +2899,15 @@ pub(crate) fn add_actor(
     name: Option<String>,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
-    push_undo(&mut s);
-    let Some(project) = s.project_mut() else {
-        return Err("No project is open: open or create one on the Dashboard".to_string());
-    };
     let visual = default_visual(&shape).ok_or_else(|| format!("Unknown shape \"{shape}\""))?;
     let name = name.unwrap_or_else(|| shape_label(&shape).to_string());
-    let id = project.add_actor(Actor::new(name, visual));
+    let actor = Actor::new(name, visual);
+    checkpoint::check_scene(&s, |p| Ok(p.add_actor(actor.clone())))?;
+    push_undo(&mut s);
+    let id = s
+        .project_mut()
+        .ok_or("No project is open: open or create one on the Dashboard")?
+        .add_actor(actor);
     s.selected_actor = Some(id.clone());
     auto_save(&mut s);
     sync_runtime(&mut s);
@@ -2938,6 +2946,7 @@ pub(crate) fn duplicate_actor(
     copy.refresh_physics_ids();
     copy.refresh_zone_ids();
     cloth::guard_duplicate(&s, &copy)?;
+    checkpoint::check_scene(&s, |p| Ok(p.add_actor(copy.clone())))?;
     push_undo(&mut s);
     let id = s.project_mut().unwrap().add_actor(copy);
     s.selected_actor = Some(id.clone());
@@ -2955,6 +2964,7 @@ pub(crate) fn remove_actor(
     let mut s = lock(state)?;
     portals::guard_endpoint(&s, &actor_id)?;
     cloth::guard_delete(&s, &actor_id)?;
+    checkpoint::check_scene(&s, |p| Ok(p.remove_actor(&actor_id)))?;
     push_undo(&mut s);
     if let Some(project) = s.project_mut() {
         project.remove_actor(&actor_id);
@@ -2984,6 +2994,7 @@ pub(crate) fn move_actor(
         portals::guard_endpoint(&s, &actor_id)?;
         cloth::guard_pose(&s, &actor_id, None)?;
     }
+    checkpoint::check_scene(&s, |p| p.move_actor(&actor_id, &parent, &before))?;
     push_undo(&mut s);
     let moved = match s.project_mut() {
         Some(project) => project.move_actor(&actor_id, &parent, &before)?,
@@ -3002,6 +3013,7 @@ pub(crate) fn rename_actor(
     name: String,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::check_scene(&s, |p| p.rename_actor(&actor_id, &name))?;
     push_undo_for(
         &mut s,
         Some(EditSession::Comment {
@@ -3025,6 +3037,10 @@ pub(crate) fn set_actor_visual(
     visual: Visual,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::check_components(&s, &actor_id, |c| {
+        c.set_visual(visual.clone());
+        Ok(())
+    })?;
     push_undo(&mut s);
     if let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) {
         actor.components.set_visual(visual);
@@ -3044,6 +3060,10 @@ pub(crate) fn set_actor_placement(
     let mut s = lock(state)?;
     portals::guard_endpoint(&s, &actor_id)?;
     cloth::guard_pose(&s, &actor_id, Some(placement))?;
+    checkpoint::check_components(&s, &actor_id, |c| {
+        c.set_placement(placement);
+        Ok(())
+    })?;
     push_undo_for(
         &mut s,
         Some(EditSession::Comment {
@@ -3066,6 +3086,7 @@ pub(crate) fn set_actor_physics(
     physics: Physics,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     portals::guard_endpoint(&s, &actor_id)?;
     cloth::check_component(
         &s,
@@ -3091,6 +3112,10 @@ pub(crate) fn set_actor_visible(
     visible: bool,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::check_components(&s, &actor_id, |c| {
+        c.set_visible(visible);
+        Ok(())
+    })?;
     push_undo(&mut s);
     if let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) {
         actor.components.set_visible(visible);
@@ -3120,6 +3145,7 @@ pub(crate) fn add_actor_component(
     check_parent(s.project(), &actor_id, &component)?;
     cloth::check_component(&s, &actor_id, component.name(), &component, None)?;
     portals::check_component(&s, &actor_id, component.name(), &component, None)?;
+    checkpoint::check_components(&s, &actor_id, |c| Ok(c.insert(component.clone())))?;
     push_undo(&mut s);
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
@@ -3377,6 +3403,9 @@ pub(crate) fn set_actor_component(
     // Inspector actions commit complete edits. Typing into a live field still coalesces.
     cloth::check_component(&s, &actor_id, &name, &component, portal_revision.as_deref())?;
     portals::check_component(&s, &actor_id, &name, &component, portal_revision.as_deref())?;
+    checkpoint::check_components(&s, &actor_id, |c| {
+        rename_or_replace(c, &name, component.clone())
+    })?;
     let session = if separate_undo || portal_revision.is_some() {
         None
     } else {
@@ -3510,6 +3539,7 @@ pub(crate) fn remove_actor_component(
 ) -> Result<(), String> {
     let mut s = lock(state)?;
     cloth::check_remove(&s, &actor_id, &name, portal_revision.as_deref())?;
+    checkpoint::check_components(&s, &actor_id, |c| Ok(c.remove(&name)))?;
     if matches!(name.as_str(), "Room" | "Place" | "Parent" | "Body") {
         portals::guard_endpoint(&s, &actor_id)?;
     }

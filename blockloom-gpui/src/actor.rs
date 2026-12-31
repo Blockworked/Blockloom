@@ -125,7 +125,9 @@ pub(crate) fn slot(field: &str, key: &str, boolean: bool, index: Option<usize>) 
     }
 }
 
-fn verb_row(spec: &verbs::VerbSpec, bridge: bool) -> Option<Row> {
+fn verb_row(spec: &verbs::VerbSpec, inputs: &crate::palette::Inputs) -> Option<Row> {
+    let bridge = inputs.checkpoint_bridge();
+    let scene = inputs.checkpoint_scene() && spec.name == "checkpoint_command";
     let checkpoint = spec.name.starts_with("checkpoint_");
     let mut row = Row {
         icon: Some(spec.icon.into()),
@@ -148,6 +150,9 @@ fn verb_row(spec: &verbs::VerbSpec, bridge: bool) -> Option<Row> {
                     .iter()
                     .copied()
                     .filter(|s| !bridge || !checkpoint || !matches!(*s, "depot_full" | "advance"))
+                    .filter(|s| {
+                        !scene || blockloom_core::checkpoint_room::scene::COMMANDS.contains(s)
+                    })
                     .map(|s| Choice {
                         value: s.into(),
                         label: if checkpoint {
@@ -223,7 +228,7 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
         let name = crate::palette::verb_name(spec);
         match spec.shape {
             verbs::Shape::Statement | verbs::Shape::Waits { .. } => {
-                if let Some(row) = verb_row(spec, inputs.checkpoint_bridge()) {
+                if let Some(row) = verb_row(spec, &inputs) {
                     registry.rows.insert(name, row);
                 }
             }
@@ -242,7 +247,7 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
         if let Some(name) = ty.strip_prefix("Verb:")
             && name.starts_with("checkpoint_")
         {
-            return verb_row(verbs::find(name)?, inputs.checkpoint_bridge());
+            return verb_row(verbs::find(name)?, &inputs);
         }
         if let Some(row) = crate::palette::resolve(ty, ins, &inputs) {
             return Some(row);
@@ -255,7 +260,7 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
         if ty == "Verb"
             && let Some(spec) = verbs::find(name)
         {
-            return verb_row(spec, inputs.checkpoint_bridge());
+            return verb_row(spec, &inputs);
         }
         row.head.push(label(name.replace('_', " ")));
         for i in 0..ins["args"].as_array()?.len() {

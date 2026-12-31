@@ -62,6 +62,15 @@ live and retired ancestry and pinned recordings on read and again before
 publication. A fresh ticket fences every change. Only the last exact
 request can be retried for its old result, with current permission.
 
+The opted-in 2D scene uses `blockloom/authored/1`. Each full copy owns
+every actor's visible flag and color, the selected dialogue key and the
+scene version. The project supplies fixed shapes and key rules. The
+version covers the project and scene IDs, ordered actor IDs, components
+and per-key actions. Editing a label, moving blocks on the canvas or
+changing permissions keeps the same family. Changing the shape layout or
+rules selects a separate version directory and leaves old families alone.
+The selection of a reply never grants permission to read it.
+
 ## Checking a checkout
 
 `blockloom_core::checkout::validate` reads the saved folder without calling

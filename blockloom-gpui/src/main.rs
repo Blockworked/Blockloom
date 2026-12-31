@@ -1095,6 +1095,14 @@ impl Render for Editor {
         let open = !self.state["project"].is_null();
         if open {
             self.restore_layout(window, cx);
+            if !self.state["project"]["checkpoint"].is_null() {
+                if self.game.is_some() {
+                    self.close_game(window, cx);
+                }
+                if matches!(self.workspace.tab, Tab::Interface | Tab::Devices) {
+                    self.select_tab(Tab::Code, window, cx);
+                }
+            }
         }
         self.sync_devices(open && self.workspace.tab == Tab::Devices, window, cx);
         let sync_canvas = open && self.workspace.code_shown() && self.dirty.canvas;
