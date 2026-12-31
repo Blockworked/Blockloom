@@ -63,11 +63,18 @@ pub fn create(name: &str, spec: Spec) -> Result<Project, String> {
     let mut project = Project::starter(name, Mode::TwoD);
     let mut actor = Actor::blank("Controls", Mode::TwoD);
     for (key, command) in [("q", "save"), ("w", "fork"), ("e", "switch")] {
-        bind(&mut actor, key, "checkpoint_command", &[command]);
+        bind(
+            &mut actor,
+            "checkpoint",
+            key,
+            "checkpoint_command",
+            &[command],
+        );
     }
     if spec.scenario == Scenario::Supply {
         bind(
             &mut actor,
+            "checkpoint",
             "v",
             "checkpoint_decision",
             &["bridge_intact", "advance", "left"],
@@ -79,7 +86,7 @@ pub fn create(name: &str, spec: Spec) -> Result<Project, String> {
     Ok(project)
 }
 
-fn bind(actor: &mut Actor, key: &str, verb: &str, args: &[&str]) {
+fn bind(actor: &mut Actor, namespace: &str, key: &str, verb: &str, args: &[&str]) {
     let y = 24 + 150 * actor.graph.strands.len() as i32;
     let mut strand = Strand::with_instructions(
         24,
@@ -92,9 +99,9 @@ fn bind(actor: &mut Actor, key: &str, verb: &str, args: &[&str]) {
             }),
         ],
     );
-    strand.id = format!("checkpoint-{key}");
+    strand.id = format!("{namespace}-{key}");
     for (i, instruction) in strand.instructions.iter_mut().enumerate() {
-        instruction.id = format!("checkpoint-{key}-{i}");
+        instruction.id = format!("{}-{i}", strand.id);
     }
     actor.push_strand(strand);
 }
@@ -289,7 +296,14 @@ pub fn prepare(project: &Project, dir: &Path) -> Result<Project, String> {
                 .ok_or(invalid)?;
             let (verb, values) = call.split_once(r#"(""#).ok_or(invalid)?;
             let args = values.split(r#"", ""#).collect::<Vec<_>>();
-            bind(&mut prepared.actors[0], key, verb, &args);
+            // A remapped starter keeps its block IDs even when the script takes its old key.
+            bind(
+                &mut prepared.actors[0],
+                "checkpoint-script",
+                key,
+                verb,
+                &args,
+            );
         }
         validate(&prepared)?;
     }
@@ -322,7 +336,13 @@ mod tests {
             ["bridge_intact", "advance", "right"],
         ] {
             let mut room = create("Post", Spec::default()).unwrap();
-            bind(&mut room.actors[0], "v", "checkpoint_decision", &args);
+            bind(
+                &mut room.actors[0],
+                "checkpoint",
+                "v",
+                "checkpoint_decision",
+                &args,
+            );
             assert!(validate(&room).is_err(), "{args:?}");
         }
     }
@@ -361,6 +381,17 @@ blockloom::export_system!(event = event);"#;
             .replace("; }", ";\n        }");
         std::fs::write(temp.path().join(file), &multiline).unwrap();
         assert_eq!(prepare(&p, temp.path()).unwrap(), ready);
+        let mut remapped = p.clone();
+        let strand = std::sync::Arc::make_mut(&mut remapped.actors[0].graph.strands[1]);
+        strand.instructions[0].kind = K::WhenKeyPressed { key: "b".into() };
+        std::fs::write(temp.path().join(file), source.replace("\"j\"", "\"w\"")).unwrap();
+        assert!(prepare(&p, temp.path()).is_err());
+        let lowered = prepare(&remapped, temp.path()).unwrap();
+        assert_eq!(lowered, prepare(&remapped, temp.path()).unwrap());
+        let inputs = bindings(&lowered).unwrap();
+        assert_eq!(inputs["b"].command(), Some("fork"));
+        assert_eq!(inputs["w"].command(), Some("save"));
+        assert_eq!(remapped.actors[0].graph.strands[1].id, "checkpoint-w");
         for bad in [
             source.replace("\"j\"", "\"s\""),
             source.replace("\"j\"", "\"q\""),
