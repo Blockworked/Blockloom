@@ -92,7 +92,7 @@ two from before, the panel asks which.
 
 Keep a shot or two in ten to check with. Nothing is made from those, so they say
 how good the rest is. The Check page holds each against what came out, tries
-every opening with a body, and names what looks wrong. **Walk through it with
+every opening with a body the size of your player, and names what looks wrong. **Walk through it with
 real physics** does it with the game's own bodies once it is adopted, in the captured
 place alone.
 

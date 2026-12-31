@@ -126,7 +126,9 @@ nothing where nobody saw it. Working out rules from it is
 
 `try-capture` starts the runtime with `--try-walk`, which loads the scene
 without a window and walks a body through each opening
-(`blockloom-runtime/src/walkthrough.rs`).
+(`blockloom-runtime/src/walkthrough.rs`). The body is the scene's own player, or
+a stock one, and `Engine::cooks` lets a trial make collision shapes that no
+editor has made yet.
 
 The Captures panel is `blockloom-gpui/src/captures.rs`. `form.rs` holds every
 field and the changes they make, without drawing. `stage.rs` is the picture and

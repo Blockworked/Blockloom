@@ -17,6 +17,7 @@ use crate::machine::spec::{Does, Term, Want};
 use crate::nav::agent::PathfinderSpec;
 use crate::project::{Project, Scene};
 use crate::scene::{Mode, Visual};
+use crate::sky::SkyKind;
 use crate::ui::UiAnchor;
 use crate::value::{Op, Value};
 use glam::Vec3;
@@ -182,6 +183,8 @@ fn spot(scene: &mut Scene, name: &str, at: [f32; 3]) {
     scene.add_actor(spot);
 }
 
+const FENCE: &str = "fence";
+
 /// Stakes to find, and the height of the ground under each in the photos.
 const STAKES: [(&str, [f32; 3]); 3] = [
     ("Stake by the path", [5.6, 0.0, 3.2]),
@@ -195,19 +198,32 @@ pub(super) fn outcrop(name: &str, mode: Mode) -> Result<Project, String> {
     global(&mut project, "stakes", 0.0);
     let scene = project.active_scene_mut();
     let library = &library;
+    scene.world.sky.kind = SkyKind::Gradient;
+    // The photos are brighter than paint, so the sun is softer.
+    scene.world.lighting.illuminance = 5500.0;
     // Nobody took photos past these, so nobody gets there.
-    let edge = 7.4;
-    for (name, lo, hi) in [
-        (
-            "North fence",
-            [-edge, -1.0, -edge],
-            [edge, 4.4, -edge + 0.1],
-        ),
-        ("South fence", [-edge, -1.0, edge - 0.1], [edge, 2.0, edge]),
-        ("West fence", [-edge, -1.0, -edge], [-edge + 0.1, 4.0, edge]),
-        ("East fence", [edge - 0.1, -1.0, -edge], [edge, 2.0, edge]),
-    ] {
-        solid(scene, library, name, "#6E5A45", lo, hi)?;
+    let (edge, wide) = (7.3, 14.6 / 8.0);
+    for n in 0..8 {
+        let along = (n as f32 + 0.5) * wide - edge;
+        for (side, at, size) in [
+            ("North", [along, -edge], [wide, 0.08]),
+            ("South", [along, edge], [wide, 0.08]),
+            ("West", [-edge, along], [0.08, wide]),
+            ("East", [edge, along], [0.08, wide]),
+        ] {
+            let half = [size[0] / 2.0, size[1] / 2.0];
+            // Down into the ground, which slopes along it.
+            let lo = [at[0] - half[0], -0.9, at[1] - half[1]];
+            let hi = [at[0] + half[0], 1.5, at[1] + half[1]];
+            solid(
+                scene,
+                library,
+                &format!("{side} {FENCE} {n}"),
+                "#8A6F52",
+                lo,
+                hi,
+            )?;
+        }
     }
     for (name, at) in STAKES {
         let look = Visual::Cuboid {
@@ -287,7 +303,7 @@ pub fn on_ground(scene: &mut Scene, under: impl Fn(f32, f32) -> f32) {
         .chain(["West end", "East end", "Surveyor", "Player"])
         .collect();
     for actor in &mut scene.actors {
-        if named.contains(&actor.name.as_str()) {
+        if named.contains(&actor.name.as_str()) || actor.name.contains(FENCE) {
             let at = &mut actor.components.placement_mut().position;
             at[1] += under(at[0], at[2]);
         }

@@ -238,15 +238,15 @@ fn begin(sample: &str, folder: &Path, capture: &mut Capture) -> Result<Vec<Said>
         said([0.0, 0.0, 0.0], json!({})),
         said(
             boulder(4.3, 0.9, 0.2),
-            json!({"name": "Small boulder", "role": "Loose", "mass": 45.0, "solid": "Hull"}),
+            json!({"name": "Small boulder", "role": "Loose", "mass": 45.0, "solid": "Hull", "fill": true}),
         ),
         said(
             boulder(-4.6, 1.2, 0.2),
-            json!({"name": "Boulder", "role": "Fixture"}),
+            json!({"name": "Boulder", "role": "Fixture", "fill": true}),
         ),
         said(
             boulder(-0.5, -1.5, 1.4),
-            json!({"name": "Ledge", "role": "Fixture"}),
+            json!({"name": "Ledge", "role": "Fixture", "fill": true}),
         ),
     ])
 }

@@ -151,20 +151,41 @@ pub fn split(mesh: &Mesh, views: &[&View], cell: f32) -> Result<(Land, Vec<Segme
     }
     // An island of high ground with a cliff all round is a rock's top.
     drop_tops(&mut ground, size, step);
-    let known: Vec<bool> = ground.iter().map(|h| h.is_finite()).collect();
-    if known.iter().filter(|k| **k).count() * 5 < count {
-        return Err(
-            "There is hardly any ground in there: turn Open land off, or work on a smaller part"
-                .into(),
-        );
+    let too_little = |ground: &[f32]| ground.iter().filter(|h| h.is_finite()).count() * 5 < count;
+    let little =
+        "There is hardly any ground in there: turn Open land off, or work on a smaller part";
+    if too_little(&ground) {
+        return Err(little.into());
     }
-    let mut land = Land {
+    let laid = |ground: &[f32]| Land {
         lo,
         step,
         size,
-        heights: lay(&ground, size),
-        known,
+        heights: lay(ground, size),
+        known: ground.iter().map(|h| h.is_finite()).collect(),
     };
+    // The foot of a rock is no steeper than a hill. What a rock rests on was
+    // never seen, so the ground there goes by what is round it.
+    let first = laid(&ground);
+    for t in 0..mesh.triangles.len() {
+        let p = mesh.middle(t);
+        let Some(h) = first.at(p.x, p.z) else {
+            continue;
+        };
+        if (cell * 1.6..cell * 5.0).contains(&(p.y - h)) {
+            let at = ((Vec2::new(p.x, p.z) - lo) / step).round();
+            let (i, j) = (at.x as usize, at.y as usize);
+            for y in j.saturating_sub(1)..(j + 2).min(size[1]) {
+                for x in i.saturating_sub(1)..(i + 2).min(size[0]) {
+                    ground[y * size[0] + x] = f32::INFINITY;
+                }
+            }
+        }
+    }
+    if too_little(&ground) {
+        return Err(little.into());
+    }
+    let mut land = laid(&ground);
     look_under(&mut land, views, cell);
     // What is clear of the ground is something on it.
     let above: Vec<u32> = (0..mesh.triangles.len())
