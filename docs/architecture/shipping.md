@@ -149,6 +149,24 @@ A build folder is named for the project and the platform - `Pond Game (Linux
 x64)` - because one output folder holds a build per platform, and three folders
 called the same thing would be three chances to ship the wrong one.
 
+## Offline checkpoint builds
+
+A room uses its own pack version 12. Existing packs keep their versions.
+The desktop builder only admits the host target, without dedicated mode,
+native block compilation, project plugins or streamed scenes. It lowers
+the input script into checked bindings. Builds include the room recipe
+and assets built into the player. No player history or loose project files
+are copied. Archive reading and observation import stay off in the build
+unless the creator separately allows the archive in builds.
+
+The builder stages a new folder, runs that player with `--checkpoint-check`
+on that exact pack in an empty profile and verifies its version and file
+digest. It rechecks the saved project, lowered bindings, ownership and
+revision before renaming the generation containing the folder and ZIP.
+A failed build leaves prior generations alone. The receipt qualifies
+pack recognition on the local desktop. Run a real Play and reopen test
+separately. Web, Android, server and foreign desktop targets are refused.
+
 ## Building for another desktop
 
 Windows, Linux and macOS games can each be built from any of the three. What
