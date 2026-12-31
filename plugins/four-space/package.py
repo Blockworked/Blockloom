@@ -1,0 +1,126 @@
+"""Stage the host library and generate the editor and block schemas from one catalog."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ID = "com.blockworked.fourspace"
+ROOT = Path(__file__).resolve().parents[2]
+TARGET = ROOT / "target"
+SHELL = TARGET / "debug" / ("blockloom-shell.exe" if sys.platform == "win32" else "blockloom-shell")
+PACKAGE = TARGET / "plugins" / ID
+
+
+def field(name, default="", **limits):
+    kind = {bool: "bool", str: "text", int: "number"}[type(default)]
+    if "options" in limits:
+        kind = "choice"
+    if name == "color":
+        kind = "color"
+    return dict(name=name, type=kind, default=default, **limits)
+
+
+def schema():
+    scene = dict(nodes=[], selected="", revision=0, slice=0, hints=False)
+    component = dict(type_id="Space", display_name="Four space", fields=[
+        dict(name="scene", type="opaque", default=scene)])
+    commands, blocks, items = [], [], [
+        dict(kind="text", text="In a 3D scene add Four space to one actor at the origin. Use centimetres. Leave object blank for the selection. Blue wire outlines are projections.")]
+    obj = [field("object")]
+    parent = field("parent")
+    xyz = [field(k, 0) for k in "xyzw"]
+    half = [field("h"+k, 25, min=1, max=10000) for k in "xyzw"]
+    planes = ["XY", "XZ", "XW", "YZ", "YW", "ZW"]
+    angle = [field("plane", "XW", options=planes), field("angle", 15),
+             field("second", "YZ", options=planes), field("degrees", 0),
+             field("frame", "World", options=["World", "Local"])]
+    props = [parent, field("role", "Fixed", options=["Fixed", "Moving", "Sensor"]),
+             field("color", "#58B8DA")]
+    pair = obj + xyz + [field("other")] + [field("d"+k, 0) for k in "xyzw"]
+    axes = list("XYZW")
+    axis = field("axis", "W", options=axes)
+
+    def command(name, title, args, panel=False, returns=None, editor_only=False):
+        if panel or editor_only:
+            commands.append(dict(name=name, summary=title, args=args,
+                                 action={"do": "edit_scene_component", "component": "Space", "op": "edit."+name}))
+            if panel:
+                items.append(dict(kind="command", command=name, label=title))
+        if editor_only:
+            return
+        op = ("read." if returns else "run.") + name
+        commands.append(dict(name="game_"+name, summary=title, args=args,
+                             action={"do": "module", "op": op}))
+        label = title + "".join(" "+f["name"]+" {"+f["name"]+"}" for f in args)
+        block = dict(type_id=name, kind="reporter" if returns else "statement",
+                     label=label, category="Four space", slots=args, command="game_"+name)
+        if returns:
+            block["returns"] = {"type": returns}
+        blocks.append(block)
+
+    command("inspect", "List objects and W ranges", [], True, editor_only=True)
+    command("view", "Set W slice", [field("slice", 0), field("hints", True)], True)
+    command("select", "Select by ID", obj, True)
+    command("focus", "Center slice on object", obj, True)
+    command("place", "Set local position", obj+xyz, True)
+    command("turn", "Rotate in degrees", obj+angle, True)
+    command("size", "Set half sizes or ball radius (hx)", obj+half, True)
+    command("duplicate", "Copy primitive with offset", obj+[field("copy", "Twin")]+xyz, True)
+    command("parent", "Change parent and keep world pose", obj+[parent], True)
+    command("box4", "Add box", [field("id", "Box")]+xyz+half+props, True)
+    command("ball", "Add ball", [field("id", "Ball")]+xyz+[field("radius", 25)]+props, True)
+    command("remove", "Remove primitive", obj, True)
+    hit = ["object", "owner", "revision", "ray"]
+    command("pick", "Pick section", [field(k) for k in hit], editor_only=True)
+    command("slide", "Move by", obj+xyz)
+    command("pair", "Move together", pair)
+    command("reset", "Restore scene", [])
+    command("compare", "Restart in other dimension", [])
+    command("test_slide", "Sweep by", obj+xyz, returns="text")
+    command("test_pair", "Sweep together", pair, returns="text")
+    command("test_turn", "Sweep turn", obj+angle, returns="text")
+    command("last", "Last motion", [], returns="text")
+    command("coordinate", "World position", obj+[axis], returns="number")
+    command("basis", "World basis", obj+[field("from","X",options=axes),axis], returns="number")
+    command("extent", "World half extent", obj+[axis], returns="number")
+    command("slice", "Slice W", [], returns="number")
+    command("selected", "Selection", [], returns="text")
+    command("visible", "Has section", obj, returns="bool")
+    command("contact", "Physical contact", obj+[field("other")], returns="text")
+    command("contains", "Contains point", obj+xyz, returns="bool")
+    command("ray", "Pick section (metres)", xyz[:3]+[field("dx",0),field("dy",0),field("dz",-1),
+                                                   field("reach",64)], returns="text")
+    return dict(components=[component], commands=commands, blocks=blocks,
+                panels=[dict(name="space", title="Four space", items=items)],
+                tools=[dict(name="pick", title="Pick 4D section", cast="cast", command="pick",
+                            args={k:"$hit."+k for k in hit})])
+
+
+def package():
+    host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+    lib = {"win32": "blockloom_four_space.dll", "darwin": "libblockloom_four_space.dylib"}.get(
+        sys.platform, "libblockloom_four_space.so")
+    manifest = dict(format=1, id=ID, name="Four space", version="0.1.0",
+                    description="Bounded XYZW scenes with sections and swept motion.",
+                    license="AGPL-3.0-or-later", engine=">=0.0.1", tier="native", abi=1, sdk="^0.0",
+                    capabilities=["native-execution"], editor=dict(preview=True),
+                    runtime=dict(native={host: dict(library="native/"+lib)}), contributions=["schemas/space.json"])
+    PACKAGE.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PACKAGE.parent) as td:
+        stage = Path(td)
+        (stage / "schemas").mkdir()
+        (stage / "native").mkdir()
+        shutil.copy2(TARGET / "release" / lib, stage / "native" / lib)
+        (stage / "plugin.json").write_text(json.dumps(manifest, indent=2))
+        (stage / "schemas/space.json").write_text(json.dumps(schema(), indent=2))
+        subprocess.run([SHELL, "--no-state", "--eval", "plugin-seal path="+json.dumps(str(stage))], check=True)
+        if PACKAGE.exists():
+            shutil.rmtree(PACKAGE)
+        stage.rename(PACKAGE)
+    print(PACKAGE)
+
+
+if __name__ == "__main__":
+    package()

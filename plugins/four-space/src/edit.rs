@@ -1,0 +1,193 @@
+use crate::space::{Node, Pose, Result, Role, Shape, Space, Turn};
+use glam::DVec4;
+use serde_json::{Value, json};
+
+pub fn text<'a>(a: &'a Value, key: &str) -> Result<&'a str> {
+    a[key]
+        .as_str()
+        .ok_or_else(|| format!("Missing {key}: enter text"))
+}
+
+pub fn number(a: &Value, key: &str) -> Result<f64> {
+    a[key]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| format!("Missing {key}: enter a finite number"))
+}
+
+pub fn vector(a: &Value, prefix: &str) -> Result<DVec4> {
+    let mut v = DVec4::ZERO;
+    for (i, suffix) in ["x", "y", "z", "w"].iter().enumerate() {
+        v[i] = number(a, &format!("{prefix}{suffix}"))?;
+    }
+    Ok(v)
+}
+
+pub fn turn(a: &Value) -> Result<(Turn, bool)> {
+    let turn = Turn::new(
+        text(a, "plane")?,
+        number(a, "angle")?,
+        text(a, "second")?,
+        number(a, "degrees")?,
+    )?;
+    let local = match text(a, "frame")? {
+        "Local" => true,
+        "World" => false,
+        _ => return Err("Unknown frame: choose Local or World".into()),
+    };
+    Ok((turn, local))
+}
+
+pub fn decode(source: &Value) -> Result<Space> {
+    if source["schema_version"] != 1 {
+        return Err("Unknown 4D schema: install the matching plugin".into());
+    }
+    let space: Space = serde_json::from_value(source["payload"]["scene"].clone()).map_err(|e| {
+        format!("Unsupported 4D data ({e}): use Box or Ball with a unit rigid pose")
+    })?;
+    space.leaves()?;
+    Ok(space)
+}
+
+impl Space {
+    pub fn inspect(&self) -> Result<Value> {
+        let rows: Vec<_> = self
+            .leaves()?
+            .into_iter()
+            .map(|l| {
+                let p = l.solid.pose;
+                let r = l.solid.support(DVec4::W);
+                json!({"id":l.node.id,"root":l.root.id,"world":p,"shape":l.node.shape,
+                "range":[p.at.w-r,p.at.w+r],"visible":l.solid.cut(self.slice).visible()})
+            })
+            .collect();
+        Ok(json!({"slice":self.slice,"selected":self.selected,"objects":rows}))
+    }
+
+    pub fn edited(&self, op: &str, a: &Value) -> Result<Self> {
+        let mut next = self.clone();
+        next.change(op, a)?;
+        next.revision = next
+            .revision
+            .checked_add(1)
+            .ok_or("Revision limit: create another scene")?;
+        next.leaves()?;
+        Ok(next)
+    }
+
+    fn change(&mut self, op: &str, a: &Value) -> Result<()> {
+        let find = || self.find(text(a, "object")?);
+        match op {
+            "box4" | "ball" => {
+                let id = text(a, "id")?.to_owned();
+                let shape = if op == "box4" {
+                    Shape::Box {
+                        half: vector(a, "h")?,
+                    }
+                } else {
+                    Shape::Ball {
+                        radius: number(a, "radius")?,
+                    }
+                };
+                let role: Role = serde_json::from_value(a["role"].clone())
+                    .map_err(|_| "Invalid role: choose Fixed, Moving or Sensor")?;
+                self.nodes.push(Node {
+                    id: id.clone(),
+                    parent: text(a, "parent")?.into(),
+                    local: Pose {
+                        at: vector(a, "")?,
+                        ..Pose::IDENTITY
+                    },
+                    shape,
+                    role,
+                    color: text(a, "color")?.into(),
+                });
+                self.selected = id;
+            }
+            "select" => self.selected = self.nodes[find()?].id.clone(),
+            "duplicate" => {
+                let mut node = self.nodes[find()?].clone();
+                node.id = text(a, "copy")?.into();
+                node.local.at += vector(a, "")?;
+                self.selected = node.id.clone();
+                self.nodes.push(node);
+            }
+            "remove" => {
+                let i = find()?;
+                if self.selected == self.nodes[i].id {
+                    self.selected.clear();
+                }
+                self.nodes.remove(i);
+            }
+            "place" => {
+                let i = find()?;
+                self.nodes[i].local.at = vector(a, "")?;
+            }
+            "size" => {
+                let i = find()?;
+                self.nodes[i].shape = match self.nodes[i].shape {
+                    Shape::Box { .. } => Shape::Box {
+                        half: vector(a, "h")?,
+                    },
+                    Shape::Ball { .. } => Shape::Ball {
+                        radius: number(a, "hx")?,
+                    },
+                };
+            }
+            "parent" => {
+                let i = find()?;
+                let id = text(a, "parent")?;
+                let world = self.leaves()?;
+                let parent = if id.is_empty() {
+                    Pose::IDENTITY
+                } else {
+                    world[self.find(id)?].solid.pose
+                };
+                let local = parent.inverse().compose(world[i].solid.pose);
+                self.nodes[i].local = local;
+                self.nodes[i].parent = id.into();
+            }
+            "turn" => {
+                let i = find()?;
+                let (t, local) = turn(a)?;
+                let r = t.at(1.);
+                let p = &self.nodes[i];
+                let parent = if p.parent.is_empty() {
+                    Pose::IDENTITY
+                } else {
+                    self.leaves()?[self.find(&p.parent)?].solid.pose
+                };
+                self.nodes[i].local.basis = if local {
+                    p.local.basis * r
+                } else {
+                    parent.basis.transpose() * r * parent.basis * p.local.basis
+                };
+            }
+            "view" => {
+                self.slice = number(a, "slice")?;
+                self.hints = a["hints"]
+                    .as_bool()
+                    .ok_or("Missing hints: choose on or off")?;
+            }
+            "focus" => self.slice = self.leaves()?[find()?].solid.pose.at.w,
+            "pick" => {
+                let ray: [f64; 7] = serde_json::from_str(text(a, "ray")?)
+                    .map_err(|_| "Invalid pick: click the slice again")?;
+                let id = text(a, "object")?;
+                if text(a, "owner")? != a["$source"]["actor"]
+                    || text(a, "revision")? != self.revision.to_string()
+                    || self.pick(ray)?.as_deref() != Some(id)
+                {
+                    return Err("Stale pick: click the current slice again".into());
+                }
+                self.selected = id.into();
+            }
+            _ => {
+                return Err(format!(
+                    "Unknown operation {op}: choose a Four space command"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
