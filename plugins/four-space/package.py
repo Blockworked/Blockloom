@@ -312,7 +312,9 @@ def package():
             content.update((stage / file).read_bytes())
         if "--local" in sys.argv:
             manifest["version"] += "-local.g" + content.hexdigest()[:16]
-        (stage / "plugin.json").write_text(json.dumps(manifest, indent=2))
+        # Keep the sealed bytes stable with or without serde_json's preserve_order.
+        manifest["files"] = {}
+        (stage / "plugin.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))
         (stage / "schemas/space.json").write_text(catalog)
         result = json.loads(
             subprocess.check_output(
