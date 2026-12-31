@@ -95,3 +95,38 @@ fn every_reference_plays_with_its_real_contacts_and_rejects_interruptions() -> R
     }
     Ok(())
 }
+
+#[test]
+fn centred_pins_do_not_excuse_a_patch_that_tears_during_motion() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut book: Book = serde_json::from_slice(&fs::read(source("keywing-smooth"))?)?;
+    for (child, anchor, error) in [
+        (
+            "crest",
+            [-12., -21., 0.],
+            "Open seam crest to head at key 136:",
+        ),
+        ("wing", [6., 10., 0.], "Open seam wing to breast at key 14:"),
+    ] {
+        assert!(book.seams.iter().filter(|pin| pin.child == child).count() >= 5);
+        book.seams.push(surface::Seam {
+            child: child.into(),
+            anchor,
+            other: None,
+        });
+        let input = dir.path().join("source.json");
+        fs::write(&input, serde_json::to_vec(&book)?)?;
+        let out = dir.path().join(child);
+        let why = run(&[
+            input.to_str().unwrap().into(),
+            out.to_str().unwrap().into(),
+            "play".into(),
+            "bare".into(),
+        ])
+        .unwrap_err();
+        assert!(why.to_string().starts_with(error), "{why}");
+        assert!(!out.join("game.pack").exists());
+        book.seams.pop();
+    }
+    Ok(())
+}
