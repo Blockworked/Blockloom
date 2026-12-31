@@ -1,4 +1,6 @@
 //! Offline authoring shared by native primitive rigs. No runtime registration.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod history;
 use crate::{project::Project, scene::Visual};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
