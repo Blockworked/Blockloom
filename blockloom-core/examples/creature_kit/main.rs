@@ -7,6 +7,7 @@ mod play;
 mod recipe;
 mod rig;
 mod studio;
+mod wildlife;
 mod witness;
 use blockloom_core::{
     creature_kit::history::{self, Base, accept},
@@ -106,9 +107,10 @@ fn propose(args: &[String]) -> Result<Pair> {
 fn main() -> Result<()> {
     blockloom_core::init();
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let usage = "Choose template, witness, family, review, dam, bird, compare, undo, accept, reject, reimport, export or sweep: see examples/creature_kit/README.md";
+    let usage = "Choose wildlife, template, witness, family, review, dam, bird, compare, undo, accept, reject, reimport, export or sweep: see examples/creature_kit/README.md";
     match args.as_slice() {
         [cmd, source, dir] if cmd == "template" => interop::part(source.as_ref(), dir.as_ref()),
+        [cmd, rest @ ..] if cmd == "wildlife" => wildlife::run(rest),
         [cmd, rest @ ..] if cmd == "witness" => witness::run(rest),
         [cmd, source, out] if cmd == "family" => studio::family(source.as_ref(), out.as_ref()),
         [cmd, dir, out] if cmd == "reimport" => studio::reimport(dir.as_ref(), out.as_ref()),

@@ -1,4 +1,5 @@
 //! One authority moves the load: the ordinary actor hierarchy.
+mod response;
 use super::{
     keywing::*,
     play::{body, install, n, near, op, sensor, strand},
@@ -10,7 +11,7 @@ use blockloom_core::{
         Rig,
     },
     project::{Actor, Project},
-    scene::{Mode, Visual},
+    scene::{Axis, Mode, Visual},
     value::{Evaluated, Op, Value},
 };
 use glam::Vec3;
@@ -108,7 +109,7 @@ fn pos(id: &str, axis: &str) -> Value {
 }
 
 // The load itself checks the current grip and owns both parent changes.
-fn pickup(profile: Profile, rig: &Rig, clip: &Clip) -> Vec<K> {
+fn pickup(profile: Profile, rig: &Rig, clip: &Clip, channel: Option<&response::Channel>) -> Vec<K> {
     let jaw = &rig.roles["jaw"].actor;
     let mut eligible = op(Op::And, var("In range"), eq(parent(), Value::text("")));
     for part in &clip[GRAB] {
@@ -131,6 +132,9 @@ fn pickup(profile: Profile, rig: &Rig, clip: &Clip) -> Vec<K> {
             let close = op(Op::Lt, op(Op::Math, Value::text("Abs"), delta), n(0.0002));
             eligible = op(Op::And, eligible, close);
         }
+    }
+    if let Some(channel) = channel {
+        eligible = channel.guard(op(Op::And, eligible, var("Pads touching")));
     }
     let owns = eq(parent(), Value::text(jaw));
     vec![
@@ -176,7 +180,17 @@ fn pickup(profile: Profile, rig: &Rig, clip: &Clip) -> Vec<K> {
     ]
 }
 
-fn track(a: &mut Actor, profile: Profile, rig: &Rig, clip: &Clip, i: usize) {
+pub type Angles = std::collections::BTreeMap<String, (Axis, Vec<f32>)>;
+
+fn track(
+    a: &mut Actor,
+    profile: Profile,
+    rig: &Rig,
+    clip: &Clip,
+    i: usize,
+    angles: &Angles,
+    channel: Option<&response::Channel>,
+) {
     let name = &clip[0][i].key;
     local(a, "Tick");
     local(a, "Verify");
@@ -231,8 +245,52 @@ fn track(a: &mut Actor, profile: Profile, rig: &Rig, clip: &Clip, i: usize) {
             )],
         ));
     }
+    let pads = !angles.is_empty();
+    if name == "handle" && pads {
+        let touches = |role: &str| sensor("Touching", vec![Value::text(&rig.roles[role].actor)]);
+        let held = op(Op::And, touches("upper.tip"), touches("lower.tip"));
+        actions.push(when(
+            on(GRAB - 2),
+            vec![when(
+                held.clone(),
+                vec![K::Broadcast {
+                    name: "Both pads touching".into(),
+                }],
+            )],
+        ));
+        let carrying = op(
+            Op::And,
+            op(Op::Gt, tick(), n((GRAB - 4) as f64)),
+            op(Op::Lt, tick(), n(RELEASE as f64)),
+        );
+        actions.push(when(
+            op(Op::And, carrying.clone(), Value::op(Op::Not, vec![held])),
+            vec![K::Broadcast {
+                name: response::SLIPPED.into(),
+            }],
+        ));
+        actions.push(when(
+            op(Op::And, var("Verify"), carrying),
+            vec![
+                expect(touches("upper.tip"), "Upper pad lost contact"),
+                expect(touches("lower.tip"), "Lower pad lost contact"),
+            ],
+        ));
+    }
     if name == "key" {
         local(a, "In range");
+        if pads {
+            local(a, "Pads touching");
+            strand(
+                a,
+                vec![
+                    K::WhenMessage {
+                        name: "Both pads touching".into(),
+                    },
+                    set("Pads touching", n(1.)),
+                ],
+            );
+        }
         strand(
             a,
             vec![
@@ -242,15 +300,25 @@ fn track(a: &mut Actor, profile: Profile, rig: &Rig, clip: &Clip, i: usize) {
                 set("In range", n(1.)),
             ],
         );
-        actions.extend(pickup(profile, rig, clip))
+        actions.extend(pickup(profile, rig, clip, channel))
     }
     if name == "crest" {
+        if angles.contains_key(name) {
+            local(a, "Call pose");
+        }
         for (time, color) in [(CALL, FLASH), (QUIET, REST)] {
             actions.push(when(
                 on(time - 1),
                 vec![
-                    K::SetColor {
-                        color: Value::text(color),
+                    if angles.contains_key(name) {
+                        K::SetVariable {
+                            name: "Call pose".into(),
+                            value: n(if time == CALL { 1. } else { 0. }),
+                        }
+                    } else {
+                        K::SetColor {
+                            color: Value::text(color),
+                        }
                     },
                     K::Broadcast {
                         name: if time == CALL {
@@ -264,12 +332,52 @@ fn track(a: &mut Actor, profile: Profile, rig: &Rig, clip: &Clip, i: usize) {
             ));
         }
     }
+    // Parenting runs after the physics step. Clamp the pads in the same frame as the load.
+    let pad = pads && matches!(name.as_str(), "upper.tip" | "lower.tip");
+    if pad {
+        for (time, id) in [(GRAB, rig.roles["jaw"].actor.as_str()), (RELEASE, "")] {
+            actions.push(when(
+                on(time),
+                vec![K::SetParent {
+                    parent: Value::text(id),
+                }],
+            ));
+        }
+    }
     actions.push(K::ChangeVariable {
         name: "Tick".into(),
         value: n(1.),
     });
-    if name != "key" && name != "handle" {
+    if pad {
+        let open = op(
+            Op::Or,
+            op(Op::Lt, tick(), n((GRAB + 1) as f64)),
+            op(Op::Gt, tick(), n(RELEASE as f64)),
+        );
+        actions.push(when(open, vec![K::GoTo { x, y, z }]));
+    } else if name != "key" && name != "handle" {
         actions.push(K::GoTo { x, y, z });
+    }
+    if let Some((axis, values)) = angles.get(name) {
+        let key = match axis {
+            Axis::X => "Pitch",
+            Axis::Y => "Yaw",
+            Axis::Z => "Roll",
+        };
+        a.graph.lists.push(ListDef {
+            name: key.into(),
+            items: values.iter().map(|&v| ListItem::Number(v.into())).collect(),
+            editor_visible: false,
+            editor_x: 0,
+            editor_y: 0,
+        });
+        actions.push(K::SetRotation {
+            axis: *axis,
+            degrees: sensor(
+                "ListItem",
+                vec![op(Op::Add, tick(), n(1.)), Value::text(key)],
+            ),
+        });
     }
     strand(
         a,
@@ -284,6 +392,21 @@ fn track(a: &mut Actor, profile: Profile, rig: &Rig, clip: &Clip, i: usize) {
 }
 
 pub fn bake(b: &Bird, clip: &Clip, port: &Port, far: bool) -> Result<(Project, Rig), String> {
+    articulated(b, clip, port, far, &Angles::new())
+}
+pub fn articulated(
+    b: &Bird,
+    clip: &Clip,
+    port: &Port,
+    far: bool,
+    angles: &Angles,
+) -> Result<(Project, Rig), String> {
+    if angles
+        .values()
+        .any(|(_, v)| v.len() != clip.len() || v.iter().any(|x| !x.is_finite()))
+    {
+        return Err("Incomplete articulation: restore one angle per tick".into());
+    }
     clearance(clip, port, b.profile)?;
     let profile = b.profile;
     let mode = if profile == Planar {
@@ -328,13 +451,7 @@ pub fn bake(b: &Bird, clip: &Clip, port: &Port, far: bool) -> Result<(Project, R
         }
         pieces.push(a);
     }
-    for (i, mut a) in pieces.into_iter().enumerate() {
-        if a.name == "handle" {
-            a.components.set_parent(&rig.roles["key"].actor);
-        }
-        track(&mut a, profile, &rig, clip, i);
-        install(&mut game, a, true)?;
-    }
+    let mut walls = vec![];
     for (i, (centre, size)) in port.blocks().into_iter().enumerate() {
         let color = "#528890".into();
         let mut a = Actor::new(
@@ -352,7 +469,25 @@ pub fn bake(b: &Bird, clip: &Clip, port: &Port, far: bool) -> Result<(Project, R
             },
         );
         a.components.placement_mut().position = at(profile, centre).to_array();
-        install(&mut game, a, false)?;
+        walls.push(a);
+    }
+    let channel = (!angles.is_empty()).then(|| response::Channel::new(b, &rig, clip, &walls[0]));
+    for (i, mut a) in pieces.into_iter().enumerate() {
+        if a.name == "handle" {
+            a.components.set_parent(&rig.roles["key"].actor);
+        }
+        if let Some((axis, values)) = angles.get(&a.name) {
+            a.components.placement_mut().rotation[axis.index()] = values[0];
+        }
+        track(&mut a, profile, &rig, clip, i, angles, channel.as_ref());
+        install(&mut game, a, true)?;
+    }
+    let lower = walls[0].id.clone();
+    for (i, wall) in walls.into_iter().enumerate() {
+        install(&mut game, wall, i == 0 && channel.is_some())?;
+    }
+    if let Some(channel) = channel {
+        channel.install(&mut game, &rig, &lower);
     }
     let mut witness = Actor::blank("Receiver", mode);
     witness.components.remove("Look");

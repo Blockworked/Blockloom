@@ -1,0 +1,829 @@
+{
+  "version": 1,
+  "family": "shore.scarlet-keywing",
+  "profile": "Cubic",
+  "obstacles": [
+    "Port 0",
+    "Port 1"
+  ],
+  "seams": [
+    {
+      "child": "head",
+      "anchor": [-14, 0, 0]
+    },
+    {
+      "child": "tail",
+      "anchor": [14, 1, 0]
+    },
+    {
+      "child": "crest",
+      "anchor": [0, -21, 0]
+    },
+    {
+      "child": "eye",
+      "anchor": [-2, 0, -2]
+    },
+    {
+      "child": "far.eye",
+      "anchor": [-2, 0, 2]
+    },
+    {
+      "child": "jaw",
+      "anchor": [4, 0, 0]
+    },
+    {
+      "child": "wing",
+      "anchor": [6, 0, 0]
+    },
+    {
+      "child": "far.wing",
+      "anchor": [6, 0, 0]
+    },
+    {
+      "child": "upper.tip",
+      "anchor": [-125, 0, 0]
+    },
+    {
+      "child": "lower.tip",
+      "anchor": [-125, 0, 0]
+    },
+    {
+      "child": "iris",
+      "anchor": [-1, 0, -2.1]
+    },
+    {
+      "child": "far.iris",
+      "anchor": [-1, 0, 2.1]
+    },
+    {
+      "child": "iris",
+      "anchor": [-1, 0, 0]
+    },
+    {
+      "child": "far.iris",
+      "anchor": [-1, 0, 0]
+    }
+  ],
+  "parts": {
+    "breast": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Barrel",
+          "region": 0,
+          "rings": [
+            [-63, 4, 0, 4, 7],
+            [-43, 0, 0, 29, 32],
+            [-1, -4, 0, 40, 38],
+            [31, -1, 0, 37, 34],
+            [51, 9, 0, 22, 22],
+            [57, 11, 0, 6, 9]
+          ]
+        },
+        {
+          "name": "Apron",
+          "region": 1,
+          "rings": [
+            [0, -32, 0, 2, 6],
+            [27, -25, 0, 15, 30],
+            [43, -13, 0, 19, 25],
+            [55, -2, 0, 8, 20]
+          ]
+        },
+        {
+          "name": "Haunch",
+          "region": 2,
+          "rings": [
+            [-59, -9, 0, 5, 16],
+            [-31, -22, 0, 11, 22],
+            [4, -30, 0, 14, 26],
+            [14, -32, 0, 4, 15]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Vermilion",
+          "base": [206, 40, 50],
+          "edge": [255, 136, 81],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Straw",
+          "base": [255, 222, 176],
+          "edge": [255, 245, 206],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Claret",
+          "base": [113, 32, 57],
+          "edge": [209, 75, 62],
+          "grain": "Vane",
+          "roughness": 64
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 47,
+      "protect_size": true
+    },
+    "head": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Brow",
+          "region": 0,
+          "rings": [
+            [-33, 3, 0, 9, 13],
+            [-21, 4, 0, 25, 24],
+            [5, 3, 0, 28, 28],
+            [21, 0, 0, 24, 24],
+            [30, -1, 0, 13, 17]
+          ]
+        },
+        {
+          "name": "Cheek",
+          "region": 2,
+          "rings": [
+            [-16, -14, 0, 5, 10],
+            [2, -18, 0, 9, 19],
+            [23, -18, 0, 5, 16]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Sunlit coverts",
+          "base": [237, 60, 56],
+          "edge": [255, 175, 98],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Vermilion",
+          "base": [206, 40, 50],
+          "edge": [255, 136, 81],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Straw",
+          "base": [255, 222, 176],
+          "edge": [255, 245, 206],
+          "grain": "Vane",
+          "roughness": 64
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 53,
+      "protect_size": true
+    },
+    "eye": {
+      "mate": "far.eye",
+      "layers": [
+        {
+          "name": "Slash",
+          "region": 0,
+          "rings": [
+            [-29, -7, -8, 3, 5],
+            [-9, -2, -1, 10, 6],
+            [4, 0, 0, 13, 7],
+            [17, 1, -6, 5, 6]
+          ]
+        },
+        {
+          "name": "Stripe",
+          "region": 1,
+          "rings": [
+            [-18, 6, -3, 2, 4],
+            [-4, 12, 0, 3, 5],
+            [11, 12, -2, 3, 3]
+          ]
+        },
+        {
+          "name": "Iris",
+          "region": 2,
+          "rings": [
+            [-6, 0, 5, 0.36, 0.2],
+            [-5.1, 0, 5, 3.87, 2.15],
+            [-1.77, 0, 5, 7.65, 4.25],
+            [3, 0, 5, 9, 5],
+            [7.77, 0, 5, 7.65, 4.25],
+            [11.1, 0, 5, 3.87, 2.15],
+            [12, 0, 5, 0.36, 0.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Ink",
+          "base": [41, 24, 46],
+          "edge": [99, 49, 71],
+          "grain": "Satin",
+          "roughness": 64
+        },
+        {
+          "name": "Straw",
+          "base": [255, 222, 176],
+          "edge": [255, 245, 206],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Marigold",
+          "base": [245, 153, 38],
+          "edge": [255, 220, 98],
+          "grain": "Keratin",
+          "roughness": 39
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 39,
+      "protect_size": true
+    },
+    "iris": {
+      "mate": "far.iris",
+      "layers": [
+        {
+          "name": "Pupil",
+          "region": 0,
+          "rings": [
+            [-7.5, 0, 1, 0.28, 0.16],
+            [-6.9, 0, 1, 3.01, 1.72],
+            [-4.68, 0, 1, 5.95, 3.4],
+            [-1.5, 0, 1, 7, 4],
+            [1.68, 0, 1, 5.95, 3.4],
+            [3.9, 0, 1, 3.01, 1.72],
+            [4.5, 0, 1, 0.28, 0.16]
+          ]
+        },
+        {
+          "name": "Glint",
+          "region": 1,
+          "rings": [
+            [-1.2, 2, 4, 0.092, 0.06],
+            [-1.0, 2, 4, 0.989, 0.645],
+            [-0.26, 2, 4, 1.955, 1.275],
+            [0.8, 2, 4, 2.3, 1.5],
+            [1.86, 2, 4, 1.955, 1.275],
+            [2.6, 2, 4, 0.989, 0.645],
+            [2.8, 2, 4, 0.092, 0.06]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Blue black",
+          "base": [25, 27, 52],
+          "edge": [92, 71, 106],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Catchlight",
+          "base": [255, 244, 208],
+          "edge": [255, 254, 227],
+          "grain": "Satin",
+          "roughness": 17
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 38,
+      "protect_size": true
+    },
+    "jaw": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Pin",
+          "region": 0,
+          "rings": [
+            [-10, 0, 0, 14, 12],
+            [3, 0, 0, 23, 22],
+            [15, -2, 0, 14, 16]
+          ]
+        },
+        {
+          "name": "Groove",
+          "region": 1,
+          "rings": [
+            [-11, 0, 0, 0.16, 0.96],
+            [-9.4, 0, 0, 1.72, 10.32],
+            [-3.48, 0, 0, 3.4, 20.4],
+            [5, 0, 0, 4, 24],
+            [13.48, 0, 0, 3.4, 20.4],
+            [19.4, 0, 0, 1.72, 10.32],
+            [21, 0, 0, 0.16, 0.96]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Weathered horn",
+          "base": [219, 87, 26],
+          "edge": [255, 211, 117],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Ink",
+          "base": [41, 24, 46],
+          "edge": [99, 49, 71],
+          "grain": "Satin",
+          "roughness": 64
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 47,
+      "protect_size": true
+    },
+    "upper.tip": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Arch",
+          "region": 0,
+          "rings": [
+            [-135, 1, 0, 9, 14],
+            [-117, 2, 0, 13, 22],
+            [-90, 6, 0, 15, 19],
+            [-45, 17, 0, 14.5, 15],
+            [-21, 22, 0, 14, 13],
+            [-7, 15, 0, 10, 11],
+            [3, 6, 0, 6, 7]
+          ]
+        },
+        {
+          "name": "Cut",
+          "region": 1,
+          "rings": [
+            [-122, -5, 0, 6, 19],
+            [-65, 1, 0, 5, 17],
+            [-43, 6, 0, 4, 13],
+            [-14, 12, 0, 4, 11]
+          ]
+        },
+        {
+          "name": "Ivory",
+          "region": 2,
+          "rings": [
+            [-112, -9, 0, 2, 17],
+            [-49, 0.5, 0, 1.9, 12],
+            [-21, 8, 0, 2.8, 9],
+            [-6, 5, 0, 2, 8]
+          ]
+        },
+        {
+          "name": "Hook",
+          "region": 3,
+          "rings": [
+            [-19, 28, 0, 7, 10],
+            [-6, 17, 0, 15, 11],
+            [0, 11, 0, 17.25, 9],
+            [4, 8, 0, 14.25, 9],
+            [9.1, -2.25, 0, 4, 6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Marigold",
+          "base": [245, 153, 38],
+          "edge": [255, 220, 98],
+          "grain": "Keratin",
+          "roughness": 39
+        },
+        {
+          "name": "Weathered horn",
+          "base": [219, 87, 26],
+          "edge": [255, 211, 117],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Polished edge",
+          "base": [255, 179, 56],
+          "edge": [255, 242, 182],
+          "grain": "Keratin",
+          "roughness": 38
+        },
+        {
+          "name": "Smoky tip",
+          "base": [66, 35, 53],
+          "edge": [152, 100, 81],
+          "grain": "Keratin",
+          "roughness": 37
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 52,
+      "protect_size": true
+    },
+    "lower.tip": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Spoon",
+          "region": 0,
+          "rings": [
+            [-134, -1, 0, 7, 12],
+            [-115, 0, 0, 10, 18],
+            [-61, 0, 0, 7, 14],
+            [-12, 0, 0, 6, 8],
+            [3, 2.25, 0, 4, 5]
+          ]
+        },
+        {
+          "name": "Line",
+          "region": 1,
+          "rings": [
+            [-111, 6, 0, 2, 17],
+            [-30, 4, 0, 2, 11],
+            [-6, 4, 0, 2, 7]
+          ]
+        },
+        {
+          "name": "Tip",
+          "region": 2,
+          "rings": [
+            [-14, -1, 0, 5, 8],
+            [0, 0, 0, 6.25, 7],
+            [5, 3.25, 0, 3, 6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Weathered horn",
+          "base": [219, 87, 26],
+          "edge": [255, 211, 117],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Polished edge",
+          "base": [255, 179, 56],
+          "edge": [255, 242, 182],
+          "grain": "Keratin",
+          "roughness": 38
+        },
+        {
+          "name": "Smoky tip",
+          "base": [66, 35, 53],
+          "edge": [152, 100, 81],
+          "grain": "Keratin",
+          "roughness": 37
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 45,
+      "protect_size": true
+    },
+    "crest": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Seat",
+          "region": 3,
+          "rings": [
+            [-28, -5, 0, 5, 8],
+            [-9, -8, 0, 18, 16],
+            [9, -11, 0, 13, 15],
+            [16, -14, 0, 4, 7]
+          ]
+        },
+        {
+          "name": "Pennon",
+          "region": 0,
+          "rings": [
+            [-87, 10, 0, 3, 5],
+            [-52, 9, 0, 7, 9],
+            [-19, 2, 0, 10, 10],
+            [3, -11, 0, 9, 10]
+          ]
+        },
+        {
+          "name": "Signal",
+          "region": 1,
+          "rings": [
+            [-73, 35, 0, 3, 5],
+            [-55, 23, 0, 8, 8],
+            [-21, 15, 0, 9, 12],
+            [10, -6, 0, 9, 10]
+          ]
+        },
+        {
+          "name": "Tip",
+          "region": 2,
+          "rings": [
+            [-45, 18, 0, 3, 12],
+            [-19, 10, 0, 3, 13],
+            [-2, -2, 0, 3, 12]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Covert shadow",
+          "base": [172, 23, 46],
+          "edge": [245, 97, 59],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Sunlit coverts",
+          "base": [237, 60, 56],
+          "edge": [255, 175, 98],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Marigold",
+          "base": [245, 153, 38],
+          "edge": [255, 220, 98],
+          "grain": "Keratin",
+          "roughness": 39
+        },
+        {
+          "name": "Vermilion",
+          "base": [206, 40, 50],
+          "edge": [255, 136, 81],
+          "grain": "Vane",
+          "roughness": 64
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 44,
+      "protect_size": true
+    },
+    "tail": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Fork one",
+          "region": 2,
+          "rings": [
+            [-136, -84, 0, 3, 5],
+            [-63, -38, 0, 8, 15],
+            [9, -3, 0, 12, 20],
+            [33, 9, 0, 8, 15]
+          ]
+        },
+        {
+          "name": "Fork two",
+          "region": 0,
+          "rings": [
+            [-162, -57, 0, 3, 8],
+            [-70, -25, 0, 8, 18],
+            [-12, 1, 0, 9, 24],
+            [30, 6, 0, 7, 19]
+          ]
+        },
+        {
+          "name": "Inlay",
+          "region": 1,
+          "rings": [
+            [-121, -58, 0, 3, 11],
+            [-55, -22, 0, 11, 18],
+            [24, 4, 0, 10, 27]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Aubergine flight tips",
+          "base": [45, 32, 60],
+          "edge": [147, 43, 69],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Covert shadow",
+          "base": [172, 23, 46],
+          "edge": [245, 97, 59],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Blue black",
+          "base": [25, 27, 52],
+          "edge": [92, 71, 106],
+          "grain": "Vane",
+          "roughness": 64
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 56,
+      "protect_size": true
+    },
+    "wing": {
+      "mate": "far.wing",
+      "layers": [
+        {
+          "name": "Leading plane",
+          "region": 3,
+          "rings": [
+            [-70, 8, 28, 6, 9],
+            [-36, 5, 20, 20, 17],
+            [1, 4, 6, 27, 22],
+            [21, 4, 3, 21, 18],
+            [37, 8, 0, 7, 12]
+          ]
+        },
+        {
+          "name": "Primary one",
+          "region": 1,
+          "rings": [
+            [-119, -10, 44, 3, 5],
+            [-83, -7, 40, 6, 7],
+            [-37, 2, 25, 10, 9],
+            [12, 8, 8, 9, 8]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 64,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Primary two",
+          "region": 0,
+          "rings": [
+            [-106, -32, 44, 3, 5],
+            [-69, -18, 38, 9, 11],
+            [-13, 2, 21, 16, 11],
+            [12, 3, 13, 8, 9]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 64,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Primary three",
+          "region": 2,
+          "rings": [
+            [-77, -43, 36, 3, 5],
+            [-45, -28, 31, 10, 11],
+            [-9, -10, 25, 14, 10],
+            [18, 3, 11, 6, 8]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 64,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Cuff",
+          "region": 3,
+          "rings": [
+            [-89, 4, 41, 3, 6],
+            [-39, 5, 35, 12, 14],
+            [7, 8, 26, 19, 13],
+            [33, 6, 8, 5, 11]
+          ]
+        },
+        {
+          "name": "Fan",
+          "region": 5,
+          "rings": [
+            [-62, -31, 36, 3, 6],
+            [-33, -15, 36, 10, 10],
+            [-2, 0, 30, 17, 12],
+            [23, 8, 14, 6, 12]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 39,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Leading row",
+          "region": 4,
+          "rings": [
+            [-64, 14, 38, 4, 6],
+            [-19, 17, 32, 12, 13],
+            [17, 15, 23, 13, 10],
+            [33, 10, 8, 4, 8]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Aubergine flight tips",
+          "base": [45, 32, 60],
+          "edge": [147, 43, 69],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Blue black",
+          "base": [25, 27, 52],
+          "edge": [92, 71, 106],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Claret",
+          "base": [113, 32, 57],
+          "edge": [209, 75, 62],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Covert shadow",
+          "base": [172, 23, 46],
+          "edge": [245, 97, 59],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Sunlit coverts",
+          "base": [237, 60, 56],
+          "edge": [255, 175, 98],
+          "grain": "Vane",
+          "roughness": 64
+        },
+        {
+          "name": "Vermilion",
+          "base": [206, 40, 50],
+          "edge": [255, 136, 81],
+          "grain": "Vane",
+          "roughness": 64
+        }
+      ],
+      "stencil": {
+        "points": [
+          [-66, 3],
+          [-28, 9],
+          [-7, 22],
+          [-9, 9],
+          [8, 9],
+          [-21, -11],
+          [-23, -1],
+          [-61, -6]
+        ],
+        "ink": [255, 240, 185],
+        "locked": true
+      },
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 55,
+      "protect_size": false
+    }
+  },
+  "contacts": [
+    {
+      "part": "upper.tip",
+      "point": [0, -6.25, 0],
+      "target": "handle",
+      "face": [0, 6.25, 0],
+      "first": 70,
+      "last": 238
+    },
+    {
+      "part": "lower.tip",
+      "point": [0, 6.25, 0],
+      "target": "handle",
+      "face": [0, -6.25, 0],
+      "first": 70,
+      "last": 238
+    }
+  ]
+}

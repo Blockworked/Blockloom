@@ -4,7 +4,7 @@ use blockloom_core::{
     blocks::{Body, Instruction, InstructionKind as K, ListDef, ListItem, Strand, VariableDef},
     physics::{BodyType, ColliderSpec, Interpolation, RigidbodySpec},
     project::{Actor, Project},
-    scene::{Mode, Visual},
+    scene::{Axis, Mode, Visual},
     value::{Evaluated, Op, Value},
 };
 
@@ -73,7 +73,63 @@ pub(super) fn near(actual: Value, expected: Value, why: &str) -> K {
     }
 }
 
-fn animate(a: &mut Actor, walk: &Walk, i: usize, gate: Option<(&str, usize)>) {
+// Author a pair of ordinary angle tracks looking along the segment's local X.
+fn aim(a: &mut Actor, walk: &Walk, i: usize, end: usize, checks: &mut Vec<K>) -> Vec<K> {
+    let mut result = vec![];
+    let turns = walk
+        .iter()
+        .map(|pose| {
+            let d = (pose[end].at - pose[i].at).normalize();
+            [
+                (-d.z).atan2(d.x).to_degrees(),
+                d.y.clamp(-1., 1.).asin().to_degrees(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    // The sensor reports XYZ Euler angles. Past 90 degrees yaw it flips both other axes.
+    let angle = |key: &str| sensor("MyRotation", vec![Value::text(key)]);
+    let trig = |f: &str, v| op(Op::Math, Value::text(f), v);
+    checks.push(near(
+        trig("Sin", angle("X")),
+        n(0.),
+        &format!("{} left its joint plane", a.name),
+    ));
+    for (axis, label, key, j) in [(Axis::Y, "Yaw", "Y", 0), (Axis::Z, "Roll", "Z", 1)] {
+        let initial = turns[0][j];
+        a.components.placement_mut().rotation[axis.index()] = initial;
+        a.graph.lists.push(ListDef {
+            name: label.into(),
+            items: turns
+                .iter()
+                .map(|v| ListItem::Number(v[j].into()))
+                .collect(),
+            editor_visible: false,
+            editor_x: 0,
+            editor_y: 0,
+        });
+        let expected = sensor("ListItem", vec![frame(), Value::text(label)]);
+        for f in ["Sin", "Cos"] {
+            let x = trig(f, angle(key));
+            let measured = if j == 0 && f == "Sin" {
+                x
+            } else {
+                op(Op::Mul, x, trig("Cos", angle("X")))
+            };
+            checks.push(near(
+                measured,
+                trig(f, expected.clone()),
+                &format!("{} {label} {f} left its joint track", a.name),
+            ));
+        }
+        result.push(K::SetRotation {
+            axis,
+            degrees: expected,
+        });
+    }
+    result
+}
+
+fn animate(a: &mut Actor, walk: &Walk, i: usize, gate: Option<(&str, usize)>, end: Option<usize>) {
     a.graph.variables.push(VariableDef {
         name: "Frame".into(),
         value: Evaluated::Number(1.),
@@ -104,6 +160,9 @@ fn animate(a: &mut Actor, walk: &Walk, i: usize, gate: Option<(&str, usize)>) {
         ));
         v
     });
+    let facing = end
+        .map(|j| aim(a, walk, i, j, &mut checks))
+        .unwrap_or_default();
     // Compare the previous applied pose before issuing this tick's motion.
     let mut can_step = op(Op::Lt, frame(), n(walk.len() as f64));
     if let Some((name, last)) = gate {
@@ -148,19 +207,24 @@ fn animate(a: &mut Actor, walk: &Walk, i: usize, gate: Option<(&str, usize)>) {
         vec![
             K::WhenStarted,
             K::Forever {
-                body: body(vec![
-                    K::If {
-                        condition: Value::Var {
-                            name: "Verify".into(),
+                body: body(
+                    vec![
+                        K::If {
+                            condition: Value::Var {
+                                name: "Verify".into(),
+                            },
+                            body: body(checks),
                         },
-                        body: body(checks),
-                    },
-                    K::If {
-                        condition: Value::op(Op::Not, vec![key("space")]),
-                        body: body(vec![travel]),
-                    },
-                    K::GoTo { x, y, z },
-                ]),
+                        K::If {
+                            condition: Value::op(Op::Not, vec![key("space")]),
+                            body: body(vec![travel]),
+                        },
+                        K::GoTo { x, y, z },
+                    ]
+                    .into_iter()
+                    .chain(facing)
+                    .collect(),
+                ),
             },
         ],
     );
@@ -186,6 +250,15 @@ pub(super) fn install(project: &mut Project, a: Actor, moving: bool) -> Result<(
 }
 
 pub fn project(walks: &[(Plan, Walk)], stage: &Pose, blocked: bool) -> Result<Project, String> {
+    directed(walks, stage, blocked, &Default::default())
+}
+
+pub fn directed(
+    walks: &[(Plan, Walk)],
+    stage: &Pose,
+    blocked: bool,
+    joints: &std::collections::BTreeMap<String, String>,
+) -> Result<Project, String> {
     let mut project = Project::starter("Tide pools", Mode::ThreeD);
     project.physics.stamp();
     let scene = project.active_scene_mut();
@@ -233,7 +306,15 @@ pub fn project(walks: &[(Plan, Walk)], stage: &Pose, blocked: bool) -> Result<Pr
         for (i, p) in walk[0].iter().enumerate() {
             let mut a = actor(p);
             a.name = format!("{} {}", plan.name(), p.role);
-            animate(&mut a, walk, i, gate);
+            let to = joints
+                .get(&p.role)
+                .map(|key| {
+                    walk[0].iter().position(|p| &p.role == key).ok_or_else(|| {
+                        format!("Missing socket {key}: bind the other end of {}", p.role)
+                    })
+                })
+                .transpose()?;
+            animate(&mut a, walk, i, gate, to);
             verdict.push(near(
                 sensor(
                     "ActorPosition",
@@ -296,6 +377,9 @@ pub fn bindings(project: &Project) -> Result<Vec<blockloom_core::creature_kit::R
                 _ => Some("Hull"),
             };
             rig.bind(role, class, socket, a.id.clone())?;
+        }
+        if rig.roles.is_empty() {
+            continue;
         }
         rig.verify(project, &[("Hull", Body)])?;
         rigs.push(rig);
