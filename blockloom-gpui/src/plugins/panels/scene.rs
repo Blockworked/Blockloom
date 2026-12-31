@@ -13,7 +13,8 @@ pub(super) struct Inspector {
     expanded: bool,
     slider: Option<Entity<StitchControl>>,
     queued: Option<Task<()>>,
-    scrub_to: Option<f64>,
+    drag: Option<u64>,
+    scrub_to: Option<(f64, Option<u64>)>,
 }
 
 pub(super) fn inspector(panel: &Value) -> Option<(usize, &str)> {
@@ -179,7 +180,7 @@ impl Plugins {
                 if let ControlEvent::Moved(value) = event
                     && scene.slider.as_ref() == Some(&source)
                 {
-                    scene.scrub_to = Some(*value);
+                    scene.scrub_to = Some((*value, scene.drag));
                     if scene.queued.is_some() {
                         return;
                     }
@@ -194,8 +195,8 @@ impl Plugins {
                                     if this.action_pending() {
                                         return false;
                                     }
-                                    if let Some(value) = this.panels.scene.scrub_to.take() {
-                                        this.scrub(value, cx);
+                                    if let Some((value, drag)) = this.panels.scene.scrub_to.take() {
+                                        this.scrub(value, drag, cx);
                                     }
                                     true
                                 })
@@ -223,7 +224,7 @@ impl Plugins {
         }
     }
 
-    fn scrub(&mut self, value: f64, cx: &mut Context<Self>) {
+    fn scrub(&mut self, value: f64, drag: Option<u64>, cx: &mut Context<Self>) {
         self.panels.scene.queued = None;
         let Some(panel) = self.panels.definitions.get(self.panels.selected) else {
             return;
@@ -236,6 +237,7 @@ impl Plugins {
             && s["value"].as_f64() != Some(value)
         {
             call.args[field] = json!(value);
+            call.scene_drag = drag;
             self.start(Request::Panel(call), cx);
         }
     }
@@ -259,7 +261,25 @@ impl Plugins {
             .flex_col()
             .gap_1()
             .child(heading(text(&sheet["title"]).to_owned()))
-            .children(scene.slider.clone());
+            .when_some(scene.slider.clone(), |group, slider| {
+                group.child(
+                    div()
+                        .capture_any_mouse_down(cx.listener(
+                            |this, event: &MouseDownEvent, _, _| {
+                                if event.button == MouseButton::Left {
+                                    use std::sync::atomic::{AtomicU64, Ordering};
+                                    static NEXT: AtomicU64 = AtomicU64::new(1);
+                                    this.panels.scene.drag =
+                                        Some(NEXT.fetch_add(1, Ordering::Relaxed));
+                                }
+                            },
+                        ))
+                        .capture_key_down(cx.listener(|this, _, _, _| {
+                            this.panels.scene.drag = None;
+                        }))
+                        .child(slider),
+                )
+            });
         let buttons = |name: &str| {
             let mut row = div().flex().flex_wrap().gap_1();
             for (i, item) in rows(&sheet[name]).iter().take(256).enumerate() {
@@ -392,7 +412,12 @@ mod tests {
     fn sheet_actions_only_call_own_declared_buttons() {
         assert!(binding(&panel(), &json!({"command":"project/delete","args":{}})).is_none());
         assert!(binding(&panel(), &json!({"command":"place","args":[]})).is_none());
-        let call = binding(&panel(), &json!({"command":"place","args":{"name":"B"}})).unwrap();
+        let mut call = binding(&panel(), &json!({"command":"place","args":{"name":"B"}})).unwrap();
         assert_eq!(call.command().1["command"], "org.example.space/place");
+        assert!(call.command().1.get("_scene_drag").is_none());
+        call.scene_drag = Some(17);
+        let (_, request) = call.command();
+        assert_eq!(request["_scene_drag"], 17);
+        assert_eq!(request["args"], json!({"name":"B"}));
     }
 }

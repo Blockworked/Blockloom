@@ -121,6 +121,7 @@ pub(super) struct Call {
     panel: Value,
     index: usize,
     args: Value,
+    scene_drag: Option<u64>,
     pub(super) apply: Option<Value>,
     /// Another command of the same plugin, run for this item's board.
     command: Option<String>,
@@ -134,6 +135,7 @@ impl Call {
             panel: panel.clone(),
             index,
             args,
+            scene_drag: None,
             apply: None,
             command: None,
             scope: None,
@@ -218,7 +220,11 @@ impl Call {
                 json!({"command":name,"args":self.args,"expected":expected}),
             );
         }
-        ("plugin_call", json!({"command": name, "args": self.args}))
+        let mut request = json!({"command": name, "args": self.args});
+        if let Some(drag) = self.scene_drag {
+            request["_scene_drag"] = drag.into();
+        }
+        ("plugin_call", request)
     }
 }
 

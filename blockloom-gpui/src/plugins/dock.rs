@@ -157,7 +157,8 @@ impl Plugins {
     pub(super) fn assets_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         if (!self.is_panel_host() && self.page != Page::Data)
             || self.review.is_some()
-            || !self.pending.is_empty()
+            // Keep the slider under the pointer while scene edits are in flight.
+            || self.pending.values().any(|r| !matches!(r, Request::Panel(call) if call.is_scene()))
             || (self.assets.is_none()
                 && !self
                     .records

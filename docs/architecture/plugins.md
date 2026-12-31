@@ -1530,6 +1530,8 @@ form command `initial`, optional per-form notes in `details` and argument
 of commands, `actions` and selectable `rows`. Buttons use `label`, `command`,
 `args` and optional `active`. They must match the same panel's declared
 commands. An optional `slider` names a numeric `field` on one such command
-and carries its `min`, `max` and `value`. Studio coalesces changes while
-dragging, drops out-of-date responses and refreshes on undo and redo.
+and carries its `min`, `max` and `value`. Studio coalesces pointer samples
+while dragging, drops out-of-date responses and refreshes on undo and redo.
+Consecutive scene edits from the same slider drag share one undo step.
+The gesture ID stays outside the module's arguments.
 See [Four space](../../plugins/four-space) for a running example.

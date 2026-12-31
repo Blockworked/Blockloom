@@ -54,6 +54,7 @@ pub(super) fn apply(
     component: &str,
     op: &str,
     mut args: Value,
+    drag: Option<u64>,
 ) -> Result<Value, String> {
     let name = id::qualified(plugin, component);
     let before = {
@@ -85,7 +86,13 @@ pub(super) fn apply(
         }
         let record = make_record(active(&s)?, &name, Some(payload), false)?;
         if record != before.record {
-            push_undo(&mut s);
+            let session = drag.map(|id| EditSession::Comment {
+                comment_id: format!(
+                    "plugin-drag:{}:{}:{name}:{op}:{id}",
+                    before.scene, before.actor
+                ),
+            });
+            push_undo_for(&mut s, session);
             let actor = s
                 .project_mut()
                 .and_then(|p| p.actor_mut(&before.actor))

@@ -1802,6 +1802,7 @@ pub(crate) fn plugin_call(
     app: &AppHandle,
     command: String,
     args: Value,
+    scene_drag: Option<u64>,
 ) -> Result<Value, String> {
     let (plugin, name) = id::split_qualified(&command)
         .ok_or("Invalid plugin command: supply a plugin ID and command name")?;
@@ -1901,7 +1902,7 @@ pub(crate) fn plugin_call(
             Ok(json!({ "resource": name, "field": field }))
         }
         CommandAction::EditSceneComponent { component, op } => {
-            scene_edit::apply(state, app, &plugin, &component, &op, args)
+            scene_edit::apply(state, app, &plugin, &component, &op, args, scene_drag)
         }
         CommandAction::Module { op } => {
             // A module has no running world in the editor, so it also sees
@@ -2027,6 +2028,7 @@ pub(crate) fn run_block(
         app,
         command,
         Value::Object(std::mem::take(&mut object)),
+        None,
     )
 }
 
@@ -2066,7 +2068,7 @@ pub(crate) fn run_tool(
     };
     match calls.len() {
         0 => Ok(json!({ "applied": 0 })),
-        1 => plugin_call(state, app, command, calls.remove(0)),
+        1 => plugin_call(state, app, command, calls.remove(0), None),
         count => {
             let checked = {
                 let s = lock(state)?;
@@ -2113,7 +2115,7 @@ pub(crate) fn run_tool(
                 return Ok(json!({ "resource": name, "field": field, "applied": count }));
             }
             for args in calls {
-                plugin_call(state, app, command.clone(), args)?;
+                plugin_call(state, app, command.clone(), args, None)?;
             }
             Ok(json!({ "applied": count }))
         }
