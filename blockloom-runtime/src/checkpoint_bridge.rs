@@ -1,6 +1,13 @@
 //! A stopped, turn-based native room. Only Room is authoritative. No Play world runs alongside it.
 
 mod art;
+mod controls;
+pub(crate) mod launch;
+use blockloom_core::checkpoint::{
+    Access, Event as Accepted, Record,
+    custody::{Phase, Transfer},
+    living::LivingRoom,
+};
 #[cfg(test)]
 mod tests;
 mod view;
@@ -9,18 +16,20 @@ use crate::engine::{ActorId, PendingEffects};
 use bevy::prelude::*;
 use blockloom_core::checkpoint::{BranchId, Change, Origin, Point, Session, Snapshot};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Route {
     Waiting,
-    Diverted(Point),
-    Delivered(Point),
+    Diverted(Accepted),
+    Delivered(Accepted),
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Room {
+    project: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supply: Option<LivingRoom>,
     player: i8,
     broken: bool,
     cart: i8,
@@ -33,11 +42,14 @@ enum Action {
     Left,
     Right,
     Break,
+    Advance,
 }
 
 impl Room {
     fn start() -> Self {
         Self {
+            project: String::new(),
+            supply: None,
             player: -2,
             broken: false,
             cart: -3,
@@ -55,8 +67,8 @@ impl Snapshot for Room {
         let invalid = "Inconsistent bridge save: restore a verified copy";
         let (receipt, broken, cart, coins) = match self.route {
             Route::Waiting if self.player < 2 => (None, false, -3, 0),
-            Route::Diverted(p) if self.player <= -2 => (Some(p), true, -5, 1),
-            Route::Delivered(p) => (Some(p), false, 4, 3),
+            Route::Diverted(p) if self.player <= -2 => (Some(p.point), true, -5, 1),
+            Route::Delivered(p) => (Some(p.point), false, 4, 3),
             _ => return Err(invalid.into()),
         };
         if !(-5..=5).contains(&self.player)
@@ -73,14 +85,102 @@ impl Snapshot for Room {
         {
             return Err(invalid.into());
         }
-        if inherited.is_none() && at.turn == 0 && self != &Self::start() {
+        if let Some(supply) = &self.supply {
+            supply.validate()?;
+            let start = inherited
+                .and_then(|s| s.supply.as_ref())
+                .map_or(0, LivingRoom::tick);
+            if supply.tick() < start || u64::from(supply.tick() - start) > at.turn {
+                return Err(invalid.into());
+            }
+        }
+        if inherited.is_some_and(|s| {
+            s.project != self.project || s.supply.is_some() != self.supply.is_some()
+        }) {
+            return Err(invalid.into());
+        }
+        if inherited.is_none()
+            && at.turn == 0
+            && (self.player != -2 || self.route != Route::Waiting)
+        {
             return Err(invalid.into());
         }
         Ok(())
     }
 
-    fn advance(&mut self, action: Action, at: Point) -> Result<(), String> {
+    fn follows(
+        &self,
+        earlier: Option<&Self>,
+        from: u64,
+        to: u64,
+        import: Option<u64>,
+    ) -> Result<(), String> {
+        let bad = "Unreachable bridge history: restore the last verified copy";
+        let start = Self::start();
+        let last = earlier.unwrap_or(&start);
+        let tick = |room: &Room| room.supply.as_ref().map_or(0, LivingRoom::tick);
+        let elapsed = tick(self).checked_sub(tick(last)).ok_or(bad)?;
+        let moves = (to - from)
+            .checked_sub(u64::from(elapsed) + u64::from(import.is_some()))
+            .ok_or(bad)?;
+        let distance = |a: i8, b: i8| u64::from(a.abs_diff(b));
+        let needed = match self.route {
+            same if same == last.route => distance(last.player, self.player),
+            Route::Diverted(p) | Route::Delivered(p) if last.route == Route::Waiting => {
+                let p = p.point;
+                let diverted = self.broken;
+                let before = if diverted { -2 } else { 1 };
+                let after = if diverted { -2 } else { 2 };
+                let approach = distance(last.player, before);
+                let finish = distance(after, self.player);
+                if p.turn <= from || p.turn > to || Some(p.turn) == import {
+                    return Err(bad.into());
+                }
+                let west = p.turn - from - 1 - u64::from(import.is_some_and(|t| t < p.turn));
+                let rest = to - p.turn - u64::from(import.is_some_and(|t| t > p.turn));
+                let walks = |span: u64, ticks: u64, distance: u64| {
+                    span.checked_sub(ticks + distance)
+                        .is_some_and(|extra| extra.is_multiple_of(2))
+                };
+                // At most six supply ticks may sit on either side of this exact event.
+                let possible = (0..=u64::from(elapsed)).any(|ticks| {
+                    walks(west, ticks, approach) && walks(rest, u64::from(elapsed) - ticks, finish)
+                });
+                return possible.then_some(()).ok_or_else(|| bad.into());
+            }
+            _ => return Err(bad.into()),
+        };
+        if moves < needed || !(moves - needed).is_multiple_of(2) {
+            return Err(bad.into());
+        }
+        Ok(())
+    }
+
+    fn can_retire(&self) -> Result<(), String> {
+        self.supply.as_ref().map_or(Ok(()), LivingRoom::can_retire)
+    }
+
+    fn landing(&self) -> Result<(), String> {
+        if self.player.abs() < 2 || self.player == self.cart {
+            return Err("Landing blocked: cancel and choose a free bank".into());
+        }
+        Ok(())
+    }
+
+    fn effect(&self) -> Option<Accepted> {
+        match self.route {
+            Route::Waiting => None,
+            Route::Diverted(e) | Route::Delivered(e) => Some(e),
+        }
+    }
+
+    fn advance(&mut self, action: Action, at: Accepted) -> Result<(), String> {
         match action {
+            Action::Advance => self
+                .supply
+                .as_mut()
+                .ok_or("No deliveries: open a supply room")?
+                .advance()?,
             Action::Break => {
                 if self.route != Route::Waiting || self.player != -2 {
                     return Err(
@@ -116,23 +216,38 @@ impl Snapshot for Room {
     }
 }
 
+// Only this installation can consume a key. Archived sprites never receive this component.
+#[derive(Component, Default)]
+struct Control(Option<(BranchId, u64)>);
+
 #[derive(Resource)]
 struct Game {
+    revoked: bool,
     session: Session<Room>,
     command: Option<Change<Action>>,
     error: Option<String>,
     bookmark: Option<u64>,
+    archive: Option<Record>,
+    bindings: std::collections::BTreeMap<String, String>,
 }
 
 impl Game {
     fn new(session: Session<Room>) -> Self {
         let bookmark = session.active().checkpoints.last().map(|c| c.turn);
         Self {
+            revoked: false,
             session,
             command: None,
             error: None,
             bookmark,
+            archive: None,
+            bindings: Default::default(),
         }
+    }
+
+    fn grant(&self) -> Option<(BranchId, u64)> {
+        (!self.revoked && self.archive.is_none() && self.session.controlled())
+            .then(|| (self.session.active().id, self.session.custody().revision()))
     }
 
     fn other(&self, after: BranchId) -> Option<BranchId> {
@@ -159,9 +274,25 @@ impl Game {
         })
     }
 
+    #[cfg(test)]
     fn act(&mut self, command: Change<Action>) -> Result<(), String> {
+        self.admit(command, None)
+    }
+
+    fn admit(
+        &mut self,
+        command: Change<Action>,
+        source: Option<&launch::Source>,
+    ) -> Result<(), String> {
+        if self.archive.is_some() && !matches!(command, Change::Import(_)) {
+            return Err("Read-only recording: close the archive to play".into());
+        }
         let reset = !matches!(command, Change::Play(_) | Change::Delete(_));
-        self.session.commit(&self.session.ticket(), command)?;
+        self.session
+            .commit_if(&self.session.ticket(), command, || {
+                source.is_none_or(|s| s.current(true))
+            })?;
+        self.archive = None;
         if reset {
             self.bookmark = self.session.active().checkpoints.last().map(|c| c.turn);
         }
@@ -169,76 +300,100 @@ impl Game {
     }
 }
 
-fn spawn(mut commands: Commands) {
-    art::spawn(&mut commands);
+fn spawn(mut commands: Commands, game: Res<Game>) {
+    art::spawn(&mut commands, game.session.head().state.supply.is_some());
 }
 
 fn turn(
     mut game: ResMut<Game>,
     effects: Res<PendingEffects>,
-    raw: Query<&ActorId>,
+    source: Option<Res<launch::Source>>,
+    raw: Query<(&ActorId, Option<&ChildOf>)>,
+    installed: Res<art::Installation>,
+    mut grants: Query<(Option<&ActorId>, &mut Control)>,
     mut actors: Query<(&ActorId, &mut Transform, &mut Visibility)>,
+    mut ghosts: Query<(&art::Ghost, &mut Transform, &mut Visibility), Without<ActorId>>,
 ) {
-    if !game.is_changed() {
+    if !game.is_changed() || game.revoked {
         return;
     }
     let mut ids: Vec<_> = actors.iter().map(|(id, ..)| id.0.as_str()).collect();
     ids.sort_unstable();
-    if raw.iter().count() != 3 || ids != ["bridge", "cart", "player"] || !effects.0.is_empty() {
+    if raw.iter().count() != 3
+        || installed
+            .0
+            .iter()
+            .zip(["bridge", "cart", "player"])
+            .any(|(&entity, name)| !matches!(raw.get(entity), Ok((id, None)) if id.0 == name))
+        || ids != ["bridge", "cart", "player"]
+        || !effects.0.is_empty()
+        || !grants
+            .single()
+            .is_ok_and(|(id, _)| id.is_some_and(|id| id.0 == "player"))
+    {
+        for (_, mut grant) in &mut grants {
+            grant.0 = None;
+        }
+        art::ghosts(None, &mut ghosts);
+        game.archive = None;
         game.command = None;
         game.error =
             Some("Room not settled: clear pending effects and restore the three actors".into());
         return;
     }
+    let (_, mut control) = grants.single_mut().expect("one player");
     if let Some(command) = game.command.take() {
-        game.error = game.act(command).err();
+        let staged = game.staged();
+        let endpoint = staged.unwrap_or(&game.session.head().state);
+        let hidden = game.archive.is_some()
+            || matches!(
+                game.session.custody().phase(),
+                Phase::Transit | Phase::Ready
+            );
+        if control.0 != game.grant()
+            || actors.iter().any(|(id, transform, visible)| {
+                let (pose, expected) = art::pose(endpoint, &id.0);
+                *transform != Transform::from_translation(pose)
+                    || *visible != if hidden { Visibility::Hidden } else { expected }
+            })
+        {
+            game.error = Some("Stale actor installation: check the landing again".into());
+        } else {
+            game.error = game.admit(command, source.as_deref()).err();
+        }
     }
-    art::project(&game.session.head().state, &mut actors);
+    control.0 = game.grant();
+    let session = &game.session;
+    let staged = game.staged();
+    let transit = matches!(session.custody().phase(), Phase::Transit | Phase::Ready);
+    for (id, mut transform, mut visible) in &mut actors {
+        let (pose, visibility) = art::pose(staged.unwrap_or(&session.head().state), &id.0);
+        *transform = Transform::from_translation(pose);
+        *visible = if game.archive.is_some() || transit {
+            Visibility::Hidden
+        } else {
+            visibility
+        };
+    }
+    art::ghosts(
+        game.archive.and_then(|r| session.inspect(r).ok()),
+        &mut ghosts,
+    );
 }
 
 fn install(app: &mut App, session: Session<Room>) {
     app.insert_resource(Game::new(session))
         .init_resource::<PendingEffects>()
         .add_systems(Startup, spawn)
-        .add_systems(Update, turn);
-}
-
-pub(super) fn run(args: &[String]) -> Result<(), String> {
-    if !std::env::var_os("BLOCKLOOM_DATA_DIR").is_some_and(|p| Path::new(&p).is_absolute()) {
-        return Err("Bridge needs a separate profile: set BLOCKLOOM_DATA_DIR to an absolute scratch directory".into());
-    }
-    let dir = blockloom_core::project::data_dir().join("checkpoints/bridge");
-    let create = args.first().is_some_and(|s| s == "--new");
-    let args = &args[usize::from(create)..];
-    if !args.is_empty() && args[0] != "--batch" {
-        return Err(
-            "Unsupported bridge option: use --checkpoint-bridge [--new] [--batch commands...]"
-                .into(),
-        );
-    }
-    let session = if create {
-        Session::create(&dir, "Crossing", Room::start())?
-    } else {
-        Session::open(&dir).map_err(|e| format!("{e}. For a new profile use --new"))?
-    };
-    let mut app = App::new();
-    if args.is_empty() {
-        view::install(&mut app);
-    }
-    install(&mut app, session);
-    if args.is_empty() {
-        if !app.run().is_success() {
-            return Err("Bridge player stopped: check the display and GPU".into());
-        }
-    } else {
-        batch(&mut app, &args[1..])?;
-    }
-    Ok(())
+        .add_systems(Update, (launch::fence, turn, art::stock).chain())
+        .add_systems(Last, launch::fence);
 }
 
 fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
     for step in std::iter::once("open").chain(steps.iter().map(String::as_str)) {
         let mut game = app.world_mut().resource_mut::<Game>();
+        game.error = None;
+        game.allow_input(step.split('=').next().unwrap())?;
         let branch = |n: &str| {
             game.session
                 .branches()
@@ -249,6 +404,11 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
         };
         game.command = match step.split_once('=').unwrap_or((step, "")) {
             ("open", "") => None,
+            ("key", key) => {
+                let command = game.bindings.get(key).ok_or("Unknown input: use an authored key")?.clone();
+                game.intent(&command)?
+            }
+            ("depart", n) if !n.is_empty() => Some(game.depart(branch(n)?)?),
             ("left", "") => Some(Change::Play(Action::Left)),
             ("right", "") => Some(Change::Play(Action::Right)),
             ("break", "") => Some(Change::Play(Action::Break)),
@@ -264,6 +424,7 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
                 game.bookmark = Some(turn);
                 None
             }
+            (cmd, "") => game.intent(cmd)?,
             _ => return Err("Invalid step: use left, right, break, save, fork=NAME, switch=N, point=N or delete=N".into()),
         };
         app.update();
@@ -278,17 +439,27 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
                 (pose.translation.x, *visibility != Visibility::Hidden),
             );
         }
+        let controls = world
+            .query::<&Control>()
+            .iter(world)
+            .filter(|c| c.0.is_some())
+            .count();
         let game = world.resource::<Game>();
         if let Some(error) = &game.error {
             return Err(error.clone());
         }
         let active = game.session.active();
+        let custody = game.session.custody();
         println!(
             "{}",
             serde_json::json!({
                 "step":step, "branch":active.id, "name":active.name, "origin":active.origin,
                 "turn":game.session.head().turn, "checkpoint":game.bookmark,
                 "room":game.session.head().state, "actors":actors,
+                "archive":game.archive, "display":game.display(), "observation":game.session.observation(),
+                "phase":custody.phase(), "controlled":game.grant().is_some(), "controls":controls, "holder":custody.holder(),
+                "spendable":game.archive.is_none() && game.session.spendable(), "spent":custody.spent_at(),
+                "ready":game.session.ready(),
             })
         );
     }

@@ -260,8 +260,30 @@ fn rebuild_ready(
 /// Runs the world as its own process: the editor's child, or a built game.
 pub fn run_process() {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
-    if std::env::args().nth(1).as_deref() == Some("--checkpoint-bridge") {
-        if let Err(error) = checkpoint_bridge::run(&std::env::args().skip(2).collect::<Vec<_>>()) {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|s| s.starts_with("--checkpoint-"))
+    {
+        blockloom_core::init();
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let result = match args[0].as_str() {
+            "--checkpoint-bridge" => checkpoint_bridge::launch::sample(&args[1..], false),
+            "--checkpoint-supply" => checkpoint_bridge::launch::sample(&args[1..], true),
+            "--checkpoint-check" if args.len() == 2 => {
+                blockloom_core::pack::checkpoint_receipt(std::path::Path::new(&args[1]))
+                    .map(|r| println!("{r}"))
+            }
+            "--checkpoint-preview" => checkpoint_bridge::launch::preview(&args[1..]),
+            _ => Err("Unknown room mode: check the checkpoint player arguments".into()),
+        };
+        if let Err(error) = result {
+            if args[0] == "--checkpoint-preview" {
+                let message = blockloom_protocol::RuntimeMessage::Error {
+                    actor: String::new(),
+                    message: error.clone(),
+                };
+                println!("{}", serde_json::to_string(&message).unwrap());
+            }
             player::fatal(&error);
         }
         return;
@@ -396,6 +418,19 @@ pub fn run_android() {
 }
 
 fn run_launch(launch: Launch) {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if let Launch::Player { pack, dir } = &launch
+        && pack.project.checkpoint.is_some()
+    {
+        if let Err(error) = checkpoint_bridge::launch::exported(
+            &pack.project,
+            dir,
+            &std::env::args().skip(1).collect::<Vec<_>>(),
+        ) {
+            player::fatal(&error);
+        }
+        return;
+    }
     let mode = launch.mode();
     #[cfg(not(target_arch = "wasm32"))]
     if matches!(launch, Launch::Editor { .. })

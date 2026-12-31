@@ -9,17 +9,19 @@ import sys
 import tempfile
 
 
-def check(player, root):
-    env = dict(os.environ, BLOCKLOOM_DATA_DIR=str(root))
+def driver(player, root, room):
+    env = dict(os.environ, BLOCKLOOM_DATA_DIR=str(root), HOME=str(root),
+               BLOCKLOOM_HUB_DIR=str(root / "hub"), XDG_DATA_HOME=str(root / "data"),
+               XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"))
     legacy = root / "blockloom/saves/bridge.json"
     legacy.parent.mkdir(parents=True)
     legacy.write_bytes(b'{"globals":{},"actors":{}}')
-    family = root / "blockloom/checkpoints/bridge"
+    family = root / "blockloom/checkpoints" / room
     heads = family / "heads"
 
     def run(*steps, new=False, error=None):
         result = subprocess.run(
-            [player, "--checkpoint-bridge", *(["--new"] if new else []), "--batch", *steps],
+            [player, "--checkpoint-" + room, *(["--new"] if new else []), "--batch", *steps],
             env=env, text=True, capture_output=True, timeout=30,
         )
         assert legacy.read_bytes() == b'{"globals":{},"actors":{}}'
@@ -29,7 +31,26 @@ def check(player, root):
         assert result.returncode == 0, result
         rows = [json.loads(line) for line in result.stdout.splitlines()]
         assert len(rows) == len(steps) + 1
+        for row in rows:
+            assert row["controls"] == int(row["controlled"])
+            if row["phase"] in ("Transit", "Ready"):
+                assert row["holder"] is None
+                assert not any(visible for _, visible in row["actors"].values())
+            if row["phase"] != "Unbound":
+                if row["controlled"]:
+                    assert row["holder"] == row["branch"]
+                assert row["spendable"] == (row["controlled"] and row["spent"] is None)
+            if row["archive"]:
+                assert not row["controlled"]
+                assert not any(visible for _, visible in row["actors"].values())
         return rows
+
+    return run, heads
+
+
+def check(player, root):
+    run, heads = driver(player, root, "bridge")
+    family = heads.parent
 
     def verify(row):
         branch = row["branch"]
@@ -41,7 +62,15 @@ def check(player, root):
         assert row["name"] == ["Crossing", "A", "B"][branch - 1]
         assert row["origin"] == ("Root" if branch == 1 else {"Fork": {"branch": 1, "turn": 0}})
         assert row["turn"] == turn
-        assert row["room"] == dict(player=player, cart=cart, broken=broken, coins=coins, route=route)
+        if branch != 1:
+            kind = next(iter(route))
+            event = row["room"]["route"][kind]
+            assert event["point"] == route[kind]
+            assert event["id"]["sequence"] == {2: 3, 3: 9}[branch]
+            route = {kind: event}
+        assert {k: v for k, v in row["room"].items() if k != "project"} == dict(
+            player=player, cart=cart, broken=broken, coins=coins, route=route
+        )
         assert row["actors"] == {
             "bridge": [0, not broken], "player": [player * 80, True], "cart": [cart * 80, True]
         }
@@ -83,7 +112,119 @@ def check(player, root):
     print("Blocked crossing, duplicate name, retired parent and failed reads passed")
 
 
+def evidence(player, root):
+    run, heads = driver(player, root, "bridge")
+    rows = run("key=q", "key=w", "cut", "save", "key=e", "fork=Visit", "right", new=True)
+    original = rows[1]["room"]
+    broken = rows[3]["room"]
+    # The third branch is deliberately left over the gap.
+    run("switch=2")
+    before = heads.read_bytes()
+    archive = run("archive")[-1]
+    assert archive["display"] == original and archive["room"] == broken
+    assert run("archive", "archive")[-1]["display"] == broken
+    assert run("archive", "close")[-1]["room"] == broken
+    run("archive", "right", error="Read-only")
+    assert heads.read_bytes() == before
+    note = run("archive", "import")[-1]
+    assert note["observation"]["source"] == archive["archive"]
+    assert note["room"] == broken and note["turn"] == 2
+    run("archive", "import", error="already held")
+    assert run()[0]["observation"] == note["observation"]
+    viewed = run("evidence", "close")
+    assert viewed[1]["archive"] == archive["archive"] and viewed[2]["room"] == broken
+    print("Recording inspected without writes, one note imported, bridge still broken")
+
+    assert run("bind", "depart=3")[-1]["phase"] == "Transit"
+    before = heads.read_bytes()
+    run("ready", error="Landing blocked")
+    run("switch=3", error="suspended")
+    run("delete=3", error="suspended")
+    assert heads.read_bytes() == before
+    assert run("cancel")[-1]["holder"] == 2
+    run("spend", error="suspended")
+    rows = run("acknowledge", "depart=1")
+    assert rows[1]["spendable"] and rows[2]["holder"] is None
+    assert run("ready")[-1]["ready"]
+    for _ in range(2):
+        opened = run()[0]
+        assert opened["phase"] == "Ready" and not opened["ready"]
+    run("activate", error="Stale landing")
+    activated = run("ready", "activate")[-1]
+    assert activated["holder"] == 1 and not activated["controlled"]
+    assert activated["room"] == original
+    run("cancel", error="Wrong transfer")
+    run("spend", error="suspended")
+    assert run("acknowledge")[-1]["spendable"]
+    run("spend", error="suspended")
+    spent = run("acknowledge", "spend")[-1]["spent"]
+    assert spent["point"] == {"branch": 1, "turn": 0}
+    for _ in range(2):
+        assert run()[0]["spent"] == spent
+    run("acknowledge", "spend", error="Ticket unavailable")
+    returned = run("acknowledge", "depart=2", "ready", "activate", "acknowledge")[-1]
+    assert returned["room"] == broken and returned["spent"] == spent
+    assert returned["observation"] == note["observation"]
+    assert not returned["spendable"]
+    print("Blocked landing, cancel, fresh readiness and ACK, spend once and return passed")
+
+
+def occurrence(player, root):
+    run, heads = driver(player, root, "bridge")
+    rows = run("save", "fork=Twin", "save", "switch=1", "fork=Twin", "save",
+               "switch=1", "fork=Reader", "cut", new=True)
+    before = heads.read_bytes()
+    viewed = run("archive", "archive", "archive")
+    assert heads.read_bytes() == before
+    left, right = [row["archive"] for row in viewed[-2:]]
+    assert viewed[-2]["display"] == viewed[-1]["display"] == rows[0]["room"]
+    assert left["point"] == {"branch": 2, "turn": 0}
+    assert right["point"] == {"branch": 3, "turn": 0}
+    assert left["id"]["sequence"] == 3 and right["id"]["sequence"] == 6
+    saved = run("archive", "archive", "archive", "import")[-1]
+    note = saved["observation"]
+    assert note["source"] == right and note["recipient"] == {"branch": 4, "turn": 2}
+    assert note["id"]["sequence"] == 10 and saved["room"] == rows[-1]["room"]
+    # Advance and retire the witness. Retire the recipient after forking from its note.
+    later = run("switch=3", "cut", "switch=4", "delete=3", "save", "fork=Twin", "delete=4")
+    assert later[2]["room"]["broken"] and later[-1]["branch"] == 5
+    before = heads.read_bytes()
+    for _ in range(2):
+        opened, seen, closed = run("evidence", "close")
+        assert opened["observation"] == closed["observation"] == note
+        assert seen["archive"] == right and seen["display"] == rows[0]["room"]
+        assert closed["room"] == saved["room"]
+        assert heads.read_bytes() == before
+    print("Equal names, turns and room values kept distinct evidence across two retirements")
+
+
+def supply(player, root):
+    run, heads = driver(player, root, "supply")
+    run("advance", "advance", "save", "fork=Depot", "advance", new=True)
+    before = heads.read_bytes()
+    first = run("archive")[-1]
+    assert first["display"]["supply"]["tick"] == 2
+    assert first["room"]["supply"]["tick"] == 3
+    assert first["room"]["supply"]["stock"] == 2
+    run("delete=1", error="Shipments")
+    assert heads.read_bytes() == before
+    for _ in range(2):
+        rows = run("switch=1", "switch=2")
+        assert [r["room"]["supply"]["tick"] for r in rows] == [3, 2, 3]
+        assert [r["room"]["supply"]["stock"] for r in rows] == [2, 0, 2]
+    full = run("advance", "advance", "advance")[-1]
+    assert full["room"]["supply"]["stock"] == 5
+    run("advance", error="All shipments")
+    assert run("switch=1", "delete=2", "advance")[-1]["room"]["supply"]["stock"] == 2
+    assert run()[0]["room"]["supply"]["tick"] == 3
+    print("Pending shipments retained, independent clocks and deliveries, quota and retirement passed")
+
+
 if __name__ == "__main__":
     player = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/blockloom-runtime").resolve()
     with tempfile.TemporaryDirectory(prefix="bridge-") as directory:
-        check(player, Path(directory))
+        root = Path(directory)
+        check(player, root / "bridge")
+        evidence(player, root / "observation")
+        occurrence(player, root / "occurrence")
+        supply(player, root / "supply")

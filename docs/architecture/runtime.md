@@ -13,14 +13,26 @@ startup. See [Adapter checks](plugins.md).
 
 ## Offline checkpoint player
 
-Run `blockloom-runtime --checkpoint-bridge --new` with an absolute disposable
-`BLOCKLOOM_DATA_DIR`. Omit `--new` to reopen. Save with S, fork with F and
-Enter, cut with X, switch with Tab, or cross with four Right presses.
-The room owns the player, bridge, cart, dispatch receipt and coins. Its
-three actors display the committed room. No live physics, script, plugin,
-sound or network simulation runs. The headless `--batch` path uses the
-same turn handler. Run `python3 scripts/test-checkpoint-bridge.py` after a
-debug player build to check it across processes.
+[Checkpoint rooms](../checkpoint-forks.md) open a separate native window.
+The editor and player agree on the owner, revision and prepared key handlers
+before Play starts. Stop closes the pipe. A changed owner, source file or
+export pack invalidates the preview. The regular world, simulation host and
+playmode runner refuse a checkpoint project.
+
+`checkpoint_bridge/launch.rs` admits the project and opens one family.
+The stopped room owns all gameplay state. Each key or `--batch` command
+goes through the same Bevy turn, which checks the exact three actor roots,
+their transforms, control and visibility and an empty effects queue.
+Only an accepted publication updates those projections. Archive sprites
+have separate entities with no actor IDs or controls. The camera and
+archive are fenced again at the end of the frame. No live physics, script,
+audio, plugin or network simulation runs in this player.
+
+The Supply starter adds a frozen Living calendar. Travel binds the player
+and ticket to the family. A head stores a landing position, never a second
+ticket. Departure disables controls, readiness installs the hidden target,
+activation selects it and a separate acknowledgement enables play. After
+restart, the last readiness or control grant needs a fresh check.
 
 ## Game view
 

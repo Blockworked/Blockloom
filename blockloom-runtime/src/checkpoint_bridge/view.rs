@@ -9,14 +9,16 @@ enum Prompt {
     Play,
     Fork(String),
     Delete(BranchId),
+    Travel(BranchId),
+    Bind,
 }
 
-pub(super) fn install(app: &mut App) {
+pub(super) fn install(app: &mut App, name: &str) {
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "River post - Checkpoint forks".into(),
+                    title: format!("{name} - Checkpoint forks"),
                     resolution: WindowResolution::new(1040, 640),
                     ..default()
                 }),
@@ -27,7 +29,7 @@ pub(super) fn install(app: &mut App) {
     .insert_resource(ClearColor(Color::srgb_u8(29, 30, 32)))
     .init_resource::<Prompt>()
     .add_systems(Startup, open)
-    .add_systems(Update, (keys.before(turn), hud.after(turn)));
+    .add_systems(Update, (keys.before(launch::fence), hud.after(turn)));
 }
 
 #[derive(Component)]
@@ -106,14 +108,21 @@ fn keys(
     mut exit: MessageWriter<AppExit>,
 ) {
     use KeyCode::*;
+    let mut changed_view = false;
     for event in events.read().filter(|e| e.state.is_pressed() && !e.repeat) {
         // Do not carry a second input across a change of branch.
-        if game.command.is_some() {
+        if game.command.is_some() || changed_view {
             continue;
         }
         let key = event.key_code;
         game.error = None;
+        if key == Escape && game.archive.is_some() {
+            game.queue("close");
+            changed_view = true;
+            continue;
+        }
         if key == Escape {
+            changed_view = true;
             if matches!(*prompt, Prompt::Play) {
                 exit.write(AppExit::Success);
             } else {
@@ -145,6 +154,11 @@ fn keys(
                     );
                 }
             }
+            Prompt::Bind if key == Enter => {
+                game.queue("bind");
+                *prompt = Prompt::Play;
+            }
+            Prompt::Bind => {}
             Prompt::Delete(id) => {
                 if key == Enter {
                     game.command = Some(Change::Delete(*id));
@@ -155,26 +169,96 @@ fn keys(
                     *id = next;
                 }
             }
+            Prompt::Travel(id) => {
+                if key == Enter {
+                    game.command = game.depart(*id).ok();
+                    *prompt = Prompt::Play;
+                } else if key == KeyT
+                    && let Some(next) = game.other(*id)
+                {
+                    *id = next;
+                }
+            }
             Prompt::Play => {
+                if let Some(cmd) = event
+                    .text
+                    .as_deref()
+                    .and_then(|key| game.bindings.get(key))
+                    .cloned()
+                {
+                    changed_view = true;
+                    if cmd == "bind" && game.archive.is_none() {
+                        *prompt = Prompt::Bind;
+                    } else if cmd == "delete" && game.archive.is_none() {
+                        if let Some(next) = game.other(game.session.active().id) {
+                            *prompt = Prompt::Delete(next);
+                        } else {
+                            game.error = Some("Only one branch: save and fork first".into());
+                        }
+                    } else {
+                        game.queue(&cmd);
+                    }
+                    continue;
+                }
+                if game.archive.is_some() {
+                    match key {
+                        KeyH => {
+                            changed_view = true;
+                            game.queue("archive");
+                        }
+                        KeyI => game.queue("import"),
+                        _ => game.error = Some("Read-only recording: press Esc to return".into()),
+                    }
+                    continue;
+                }
                 let active = game.session.active();
                 match key {
+                    KeyH => {
+                        changed_view = true;
+                        game.queue("archive");
+                    }
+                    KeyI => {
+                        changed_view = true;
+                        game.queue("evidence");
+                    }
+                    KeyN => game.queue("advance"),
+                    KeyC => game.queue("cancel"),
+                    KeyP => game.queue("spend"),
+                    KeyT if !game.session.travel_enabled() => {
+                        game.error = Some("Travel disabled: enable travel in Checkpoints".into());
+                    }
+                    KeyT => {
+                        let s = &game.session;
+                        match s.custody().phase() {
+                            Phase::Unbound => {
+                                if game.other(active.id).is_some() {
+                                    *prompt = Prompt::Bind;
+                                    changed_view = true;
+                                } else {
+                                    game.error =
+                                        Some("No other destination: save and fork first".into());
+                                }
+                            }
+                            Phase::Transit => game.queue("ready"),
+                            Phase::Ready if !s.ready() => game.queue("ready"),
+                            Phase::Ready => game.queue("activate"),
+                            Phase::Activated => game.queue("acknowledge"),
+                            Phase::Controlled if !s.controlled() => game.queue("acknowledge"),
+                            Phase::Controlled => {
+                                if let Some(next) = game.other(active.id) {
+                                    *prompt = Prompt::Travel(next);
+                                }
+                            }
+                        }
+                    }
                     ArrowLeft => game.command = Some(Change::Play(Action::Left)),
                     ArrowRight => game.command = Some(Change::Play(Action::Right)),
                     KeyX => game.command = Some(Change::Play(Action::Break)),
                     KeyS => game.command = Some(Change::Save),
                     KeyF if game.bookmark.is_some() => *prompt = Prompt::Fork(String::new()),
                     KeyF => game.error = Some("No checkpoint: press S to save one first".into()),
-                    BracketLeft | BracketRight => {
-                        let cuts = &active.checkpoints;
-                        if let Some(i) = cuts.iter().position(|c| Some(c.turn) == game.bookmark) {
-                            let step = if key == BracketLeft {
-                                cuts.len() - 1
-                            } else {
-                                1
-                            };
-                            game.bookmark = Some(cuts[(i + step) % cuts.len()].turn);
-                        }
-                    }
+                    BracketLeft => game.queue("previous_point"),
+                    BracketRight => game.queue("next_point"),
                     Tab | KeyD => match game.other(active.id) {
                         Some(next) if key == Tab => game.command = Some(Change::Select(next)),
                         Some(next) => *prompt = Prompt::Delete(next),
@@ -196,44 +280,197 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
     }
     let s = &game.session;
     let active = s.active();
-    let room = &s.head().state;
+    let room = game.display();
     let describe = |id: BranchId| {
         let b = &s.branches()[id.number() as usize - 1];
         let status = if b.head().is_none() { " (deleted)" } else { "" };
-        format!("{}  #{}{status}", b.name, id.number())
+        format!(
+            "{}  #{}{status}",
+            b.name.chars().take(16).collect::<String>(),
+            id.number()
+        )
+    };
+    let trip = s.custody();
+    let may_import = game.archive.is_some_and(|r| {
+        r.access == Access::Import
+            && s.access() == Access::Import
+            && r.point.branch != active.id
+            && s.observation().is_none()
+    });
+    let archive_key = if s.access() == Access::Closed {
+        ""
+    } else {
+        "H  Archive    "
+    };
+    let note_key = if s.observation().is_some() {
+        "I  Note    "
+    } else {
+        ""
+    };
+    let travel_key = if s.travel_enabled() {
+        "T  Travel    "
+    } else {
+        ""
+    };
+    let spend_key = if s.spendable() { "P  Spend    " } else { "" };
+    let tick_key = if room.supply.as_ref().is_some_and(|stock| stock.tick() < 6) {
+        "N  Tick    "
+    } else {
+        ""
+    };
+    let title = if room.supply.is_some() {
+        "Supply route"
+    } else {
+        "River post"
+    };
+    let route = match room.route {
+        Route::Waiting if room.supply.as_ref().is_some_and(|s| s.stock() == 5) => {
+            "The depot is full. Cross to dispatch the cart or cut the ropes at the west post."
+        }
+        Route::Waiting if room.supply.is_some() => {
+            "Stock the depot with five crates, then cross to dispatch the cart. N advances time."
+        }
+        Route::Delivered(_) if room.supply.as_ref().is_some_and(|s| s.stock() == 5) => {
+            "Supply run complete. The depot is full and the cart reached the east lodge."
+        }
+        Route::Delivered(_) if room.supply.is_some() => {
+            "The cart reached the lodge. Press N to finish stocking the depot."
+        }
+        Route::Waiting => {
+            "Bridge intact. Cut the ropes at the west post or cross to dispatch the cart."
+        }
+        Route::Diverted(_) => "Bridge out. The cart returned west. Salvage paid one coin.",
+        Route::Delivered(_) => {
+            "Delivery complete. The cart reached the east lodge. Delivery paid three coins."
+        }
+    };
+    let hint = match &*prompt {
+        Prompt::Fork(name) => format!(
+            "Fork as {}    /    Type a name or press Enter to accept. Esc cancels.",
+            if name.is_empty() {
+                suggestion(&game)
+            } else {
+                name.clone()
+            }
+        ),
+        Prompt::Delete(id) => format!(
+            "Delete {}?    D chooses another, Enter confirms, Esc cancels.",
+            describe(*id)
+        ),
+        Prompt::Bind => "Bind one courier and ticket? This ends forking, switching and deletion. Enter binds, Esc cancels.".into(),
+        Prompt::Travel(id) => format!(
+            "Depart for {}?    T chooses another, Enter confirms, Esc cancels.",
+            describe(*id)
+        ),
+        Prompt::Play => {
+            if let Some(message) = &game.error {
+                message.chars().take(97).collect()
+            } else if game.archive.is_some() {
+                format!("Read only. Live branch {} is stopped. No sound or actions play here.", describe(active.id))
+            } else if trip.bound() && !s.travel_enabled() {
+                "Courier locked. Restore travel permission in Checkpoints to continue this family.".into()
+            } else if trip.bound() {
+                match trip.phase() {
+                    Phase::Transit => {
+                        "Courier in transit. T checks the destination. C cancels.".into()
+                    }
+                    Phase::Ready if !s.ready() => {
+                        "Reopened in transit. T checks the landing again. C cancels.".into()
+                    }
+                    Phase::Ready => {
+                        "Landing ready. T activates the courier there. C cancels.".into()
+                    }
+                    _ if !s.controlled() => {
+                        "Controls locked. T acknowledges this installation.".into()
+                    }
+                    _ if trip.spent() => {
+                        let spent = trip.spent_at().unwrap();
+                        format!("Ticket spent on #{} at turn {}. T chooses a destination.", spent.point.branch.number(), spent.point.turn)
+                    }
+                    _ => "One portable ticket. P spends it here. T chooses a destination.".into(),
+                }
+            } else if let Some(note) = s.observation() {
+                let state = s.inspect(note.source).expect("authorized witness");
+                format!(
+                    "Note from #{} turn {}, event {}: the bridge was {}. Press I to inspect the evidence.",
+                    note.source.point.branch.number(),
+                    note.source.point.turn,
+                    note.source.id.sequence,
+                    if state.broken { "broken" } else { "intact" }
+                )
+            } else if game.bookmark.is_none() && room.route == Route::Waiting {
+                "Press S to save here, then F to fork. Each move saves to the active branch.".into()
+            } else if let Some(next) = game.other(active.id) {
+                format!("Tab switches to {}.{}", describe(next),
+                    if s.travel_enabled() { " Press T to set up travel." } else { "" })
+            } else {
+                "Press F to fork the saved turn. The original stays here.".into()
+            }
+        }
     };
     for (label, mut text) in &mut labels {
         text.0 = match label {
-            Label::Title => format!("River post    /    {}", describe(active.id)),
-            Label::Origin => match active.origin {
-                Origin::Root => "Original branch".into(),
-                Origin::Fork(p) => format!("Forked from {} at turn {}", describe(p.branch), p.turn),
+            Label::Title => match game.archive {
+                Some(r) => format!("Archive    /    {}", describe(r.point.branch)),
+                None => format!("{title}    /    {}", describe(active.id)),
             },
-            Label::Turn => format!("Turn {}      Coins {}", s.head().turn, room.coins),
+            Label::Origin => match game.archive {
+                Some(r) => format!(
+                    "Recording {}{}    /    Live #{}",
+                    r.id.sequence,
+                    room.effect().map_or(String::new(), |e| format!(
+                        "    /    Cart event {}",
+                        e.id.sequence
+                    )),
+                    active.id.number()
+                ),
+                None => match active.origin {
+                    Origin::Root => "Original branch".into(),
+                    Origin::Fork(p) => {
+                        format!("Forked from {} at turn {}", describe(p.branch), p.turn)
+                    }
+                },
+            },
+            Label::Turn if room.supply.is_some() && game.archive.is_none() => format!(
+                "Turn {}     Coins {}     Point {}",
+                s.head().turn,
+                room.coins,
+                game.bookmark
+                    .map_or_else(|| "none".into(), |t| t.to_string())
+            ),
+            Label::Turn => format!(
+                "Turn {}      Coins {}",
+                game.archive.map_or(s.head().turn, |r| r.point.turn),
+                room.coins
+            ),
+            Label::Saved if room.supply.is_some() => room.supply.as_ref().unwrap().status(),
+            Label::Saved if game.archive.is_some() => "Read only".into(),
             Label::Saved => match game.bookmark {
                 None => "No checkpoint".into(),
                 Some(turn) => format!("Fork point    Turn {turn}"),
             },
-            Label::Status => match room.route {
-                Route::Waiting => "Bridge intact. Cut the ropes at the west post or cross to dispatch the cart.".into(),
-                Route::Diverted(_) => "Bridge out. The cart returned to the west depot. You earned one coin.".into(),
-                Route::Delivered(_) => "Delivery complete. The cart reached the east lodge. You earned three coins.".into(),
-            },
-            Label::Action => match &*prompt {
-                Prompt::Fork(name) => format!("Fork as {}    /    Type a name or press Enter to accept. Esc cancels.",
-                    if name.is_empty() { suggestion(&game) } else { name.clone() }),
-                Prompt::Delete(id) => format!("Delete {}?    D chooses another, Enter confirms, Esc cancels.", describe(*id)),
-                Prompt::Play => if let Some(message) = &game.error {
-                    message.chars().take(100).collect()
-                } else if game.bookmark.is_none() && room.route == Route::Waiting {
-                    "Press S to save here, then F to fork. Each move saves to the active branch.".into()
-                } else if let Some(next) = game.other(active.id) {
-                    format!("Tab switches to {}. Each move saves to the active branch.", describe(next))
-                } else {
-                    "Press F to fork the saved turn. The original stays here.".into()
-                },
-            },
-            Label::Help => "Left / Right   Walk       X   Cut       S   Save point       [ ]   Pick point       F   Fork       Tab   Switch       D   Delete       Esc   Quit".into(),
+            Label::Status if trip.destination().is_some() => format!(
+                "Destination reserved    /    {}",
+                describe(trip.destination().unwrap().branch)
+            ),
+            Label::Status => route.into(),
+            Label::Action => hint.clone(),
+            Label::Help if may_import => {
+                "H   Next recording       I   Import observation       Esc   Return to live room"
+                    .into()
+            }
+            Label::Help if game.archive.is_some() => {
+                "H   Next recording       Esc   Return to live room".into()
+            }
+            Label::Help if trip.bound() && !s.controlled() => {
+                "Esc  Quit and keep this transfer".into()
+            }
+            Label::Help if trip.bound() => format!(
+                "Arrows  Walk    X  Cut    S  Save    {archive_key}{note_key}{travel_key}{spend_key}{tick_key}Esc  Quit"
+            ),
+            Label::Help => format!(
+                "Arrows  Walk    X  Cut    S  Save    [ ]  Point    F  Fork    Tab  Switch    {archive_key}{note_key}{travel_key}D  Delete    {tick_key}Esc  Quit"
+            ),
         };
     }
 }

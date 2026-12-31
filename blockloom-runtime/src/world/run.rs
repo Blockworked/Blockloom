@@ -50,6 +50,26 @@ pub fn pump_editor(
                 return;
             }
         };
+        let checkpoint = match &message {
+            EditorMessage::Load { project, .. } => project.checkpoint.is_some(),
+            EditorMessage::Patch { change } => change
+                .whole
+                .iter()
+                .chain(&change.header)
+                .any(|swap| swap.after.checkpoint.is_some()),
+            EditorMessage::Start => engine.project.checkpoint.is_some(),
+            _ => false,
+        };
+        if checkpoint {
+            bridge::send(&RuntimeMessage::Error {
+                actor: String::new(),
+                message: "Unsupported checkpoint host: use offline Play in the project editor"
+                    .into(),
+            });
+            bridge::send(&RuntimeMessage::Stopped);
+            exit.write(AppExit::Success);
+            return;
+        }
         if matches!(message, EditorMessage::Start)
             && let Err(message) = blockloom_core::pack::validate_native_physics_target(
                 &engine.project,

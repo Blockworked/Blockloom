@@ -280,6 +280,10 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if project.checkpoint.is_some() {
+        eprintln!("Unsupported checkpoint test host: run the offline player with --batch");
+        return 2;
+    }
     let plugin_dir = after("--project-dir")
         .map(PathBuf::from)
         .or_else(|| path.is_dir().then(|| path.to_path_buf()));

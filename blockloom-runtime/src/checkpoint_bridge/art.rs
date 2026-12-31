@@ -5,7 +5,31 @@ use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-pub(super) fn spawn(commands: &mut Commands) {
+#[derive(Resource)]
+pub(super) struct Installation(pub [Entity; 3]);
+
+#[derive(Component)]
+pub(super) struct Ghost(&'static str);
+
+#[derive(Component)]
+pub(super) struct Cargo(i64);
+
+pub(super) fn stock(game: Res<super::Game>, mut crates: Query<(&Cargo, &mut Visibility)>) {
+    if !game.is_changed() {
+        return;
+    }
+    let stock = game.display().supply.as_ref().map_or(0, |s| s.stock());
+    for (item, mut visible) in &mut crates {
+        *visible =
+            if !game.revoked && game.session.custody().destination().is_none() && item.0 <= stock {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+    }
+}
+
+pub(super) fn spawn(commands: &mut Commands, supply: bool) {
     let [bridge, cart, player] = ["bridge", "cart", "player"].map(|id| {
         commands
             .spawn((
@@ -15,45 +39,102 @@ pub(super) fn spawn(commands: &mut Commands) {
             ))
             .id()
     });
+    commands.insert_resource(Installation([bridge, cart, player]));
+    commands.entity(player).insert(super::Control::default());
+    let ghosts = ["bridge", "cart", "player"].map(|id| {
+        commands
+            .spawn((Ghost(id), Transform::default(), Visibility::Hidden))
+            .id()
+    });
     commands.queue(move |world: &mut World| {
         if !world.contains_resource::<Assets<Image>>() {
             return;
         }
-        for (parent, art, y) in [
-            (None, valley(), 0.0),
+        if supply {
+            let mut p = Pixels::new(17, 14);
+            p.rect(0, 0, 17, 14, INK);
+            p.rect(1, 1, 15, 12, 0xb66e46);
+            p.rect(2, 2, 13, 10, 0x824534);
+            for i in 0..12 {
+                p.rect(2 + i, 10 - i * 3 / 4, 2, 2, 0xe3ad63);
+            }
+            p.rect(1, 1, 15, 1, 0xffd888);
+            p.rect(1, 2, 1, 10, 0xedbb70);
+            for x in [2, 14] {
+                p.rect(x, 3, 1, 1, INK);
+                p.rect(x, 11, 1, 1, INK);
+            }
+            let texture = world.resource_mut::<Assets<Image>>().add(p.image());
+            for (index, (x, y)) in [
+                (-450., 0.),
+                (-416., 0.),
+                (-382., 0.),
+                (-433., 28.),
+                (-399., 28.),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                world.spawn((
+                    Cargo(index as i64 + 1),
+                    Sprite::from_image(texture.clone()),
+                    Transform::from_xyz(x, y, 0.5).with_scale(Vec3::splat(2.)),
+                    Visibility::Hidden,
+                ));
+            }
+        }
+        for (index, (parent, art, y)) in [
+            (None, valley(supply), 0.0),
             (Some(bridge), span(), -1.0),
             (Some(cart), wagon(), 35.0),
             (Some(player), courier(), 43.0),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let texture = world.resource_mut::<Assets<Image>>().add(art.image());
             let mut sprite = world.spawn((
-                Sprite::from_image(texture),
+                Sprite::from_image(texture.clone()),
                 Transform::from_xyz(0., y, 0.).with_scale(Vec3::splat(2.)),
             ));
             if let Some(parent) = parent {
                 sprite.insert(ChildOf(parent));
+                world.spawn((
+                    Sprite::from_image(texture),
+                    Transform::from_xyz(0., y, 0.).with_scale(Vec3::splat(2.)),
+                    ChildOf(ghosts[index - 1]),
+                ));
             }
         }
     });
 }
 
-pub(super) fn project(
-    room: &super::Room,
-    actors: &mut Query<(&ActorId, &mut Transform, &mut Visibility)>,
+pub(super) fn pose(room: &super::Room, id: &str) -> (Vec3, Visibility) {
+    let (place, z) = match id {
+        "bridge" => (0, 1.),
+        "cart" => (room.cart, 2.),
+        "player" => (room.player, 3.),
+        _ => unreachable!(),
+    };
+    let visible = if id == "bridge" && room.broken {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    (Vec3::new(80. * f32::from(place), -35., z), visible)
+}
+
+pub(super) fn ghosts(
+    room: Option<&super::Room>,
+    query: &mut Query<(&Ghost, &mut Transform, &mut Visibility), Without<ActorId>>,
 ) {
-    for (id, mut pose, mut visibility) in actors.iter_mut() {
-        let (place, z) = match id.0.as_str() {
-            "bridge" => (0, 1.),
-            "cart" => (room.cart, 2.),
-            "player" => (room.player, 3.),
-            _ => continue,
-        };
-        pose.translation = Vec3::new(80. * f32::from(place), -35., z);
-        *visibility = if id.0 == "bridge" && room.broken {
-            Visibility::Hidden
+    for (ghost, mut transform, mut visible) in query.iter_mut() {
+        if let Some(room) = room {
+            (transform.translation, *visible) = pose(room, ghost.0);
         } else {
-            Visibility::Inherited
-        };
+            *visible = Visibility::Hidden;
+            transform.translation = Vec3::ZERO;
+        }
     }
 }
 
@@ -116,14 +197,14 @@ impl Pixels {
     }
 }
 
-fn valley() -> Pixels {
+fn valley(supply: bool) -> Pixels {
     let mut p = Pixels::new(520, 320);
     for (y, color) in [
-        (0, 0x72b9d7),
-        (73, 0x87cbdf),
-        (89, 0xb0e0df),
-        (105, 0xfadfb8),
-        (120, 0xffcf99),
+        (0, if supply { 0x8178a0 } else { 0x72b9d7 }),
+        (73, if supply { 0xbc8492 } else { 0x87cbdf }),
+        (89, if supply { 0xf2a482 } else { 0xb0e0df }),
+        (105, if supply { 0xffbf8c } else { 0xfadfb8 }),
+        (120, if supply { 0xffd08a } else { 0xffcf99 }),
     ] {
         p.rect(0, y, 520, 152 - y, color);
     }
