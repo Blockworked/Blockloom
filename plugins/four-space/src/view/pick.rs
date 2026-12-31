@@ -71,7 +71,7 @@ impl Solid {
 
 // Check the same f32 faces submitted for drawing. Near silhouettes the
 // analytic sphere may be slightly larger than its display tessellation.
-fn drawn_depth(cut: &Cut, origin: DVec3, dir: DVec3, instanced: bool) -> Option<f64> {
+fn drawn_depth(cut: &Cut, origin: DVec3, dir: DVec3) -> Option<f64> {
     let mut best = f64::INFINITY;
     let mut test = |p: DVec3, q: DVec3, r: DVec3| {
         let [a, b, c] = [p, q, r].map(|v| (v * 0.01).as_vec3().as_dvec3() * 100.);
@@ -106,12 +106,8 @@ fn drawn_depth(cut: &Cut, origin: DVec3, dir: DVec3, instanced: bool) -> Option<
             let s = sphere();
             let p = |i: u32| {
                 let n = s.points[i as usize];
-                if instanced {
-                    let center = (*c * 0.01).as_vec3();
-                    (center + n.as_vec3() * (*r * 0.01) as f32).as_dvec3() * 100.
-                } else {
-                    *c + n * *r
-                }
+                let center = (*c * 0.01).as_vec3();
+                (center + n.as_vec3() * (*r * 0.01) as f32).as_dvec3() * 100.
             };
             for &[a, b, d] in s.indices.as_chunks::<3>().0 {
                 test(p(a), p(b), p(d));
@@ -154,12 +150,8 @@ impl Space {
             if !cut.visible() {
                 continue;
             }
-            if let Some(depth) = drawn_depth(
-                &cut,
-                origin.truncate(),
-                dir.truncate(),
-                !self.textures.contains_key(&leaf.node.id),
-            ) && depth <= reach * 100.
+            if let Some(depth) = drawn_depth(&cut, origin.truncate(), dir.truncate())
+                && depth <= reach * 100.
             {
                 displayed.push((depth, &leaf.node.id));
             }

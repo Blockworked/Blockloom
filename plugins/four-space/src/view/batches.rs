@@ -91,9 +91,14 @@ impl Domain {
             let cut = solid.cut(scene.slice);
             let tint = color(&node.color);
             let texture = scene.textures.get(&node.id);
-            let instanced = matches!(solid.shape, Shape::Ball { .. }) && texture.is_none();
+            let instanced = matches!(solid.shape, Shape::Ball { .. });
             if instanced {
-                self.balls[usize::from(mobile)].add(tint, node.surface.roughness, &cut);
+                let sets = &mut self.balls[usize::from(mobile)];
+                if let Some(image) = texture {
+                    sets.textured(tint, &node.surface, image, solid, scene.slice, &cut);
+                } else {
+                    sets.add(tint, node.surface.roughness, &cut);
+                }
             }
             let guide = |solid, offset| Source {
                 solid,

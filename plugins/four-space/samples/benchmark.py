@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Export and measure a changing section in the stock desktop profiler."""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import argparse
+import filecmp
 import json
 import os
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from build import ID, blank, editor
+from build import HERE, ID, blank, editor
 
 # Hold density, camera, light and tick rate fixed across the workload.
 SCRIPT = """
@@ -25,26 +26,42 @@ fn tick(me:&Actor, _:f32) {
 }
 blockloom::export!(start=start,tick=tick);
 """
+EMPTY = """
+use blockloom::*;
+fn tick(_me: &Actor, _dt: f32) {}
+blockloom::export!(tick=tick);
+"""
 
 
 def workload(sh, base, kind, n):
-    folder, actor = blank(sh, base, "Bench", camera=(0, 0, 6.8))
-    cols = min(n, 16)
+    folder, actor = blank(sh, base, "Bench", camera=(0, 0, 6.8), install=n > 0)
+    if kind == "textured":
+        sh("import-assets", parent="assets", paths=[str(HERE / "weave.png")])
+    cols = max(1, min(n, 16))
     rows = (n + cols - 1) // cols
     for i in range(n):
         object_id = f"Cell{i}"
-        fields = dict(
-            id=object_id,
-            x=(i % cols - (cols - 1) / 2) * 52,
-            y=(i // cols - (rows - 1) / 2) * 52,
-            z=0,
-            w=i * 80 if kind in ("sparse", "hints") else 0,
-            parent="",
-            role="Fixed",
-            color="#57B5AC",
-        )
-        if kind == "ball":
+        fields = {
+            "id": object_id,
+            "x": (i % cols - (cols - 1) / 2) * 52,
+            "y": (i // cols - (rows - 1) / 2) * 52,
+            "z": 0,
+            "w": i * 80 if kind in ("sparse", "hints") else 0,
+            "parent": "",
+            "role": "Fixed",
+            "color": "#57B5AC",
+        }
+        if kind in ("ball", "textured"):
             sh(ID + "/ball", radius=15, **fields)
+            if kind == "textured":
+                sh(
+                    ID + "/material",
+                    object=object_id,
+                    image="assets/weave.png",
+                    plane="Faces",
+                    period=100,
+                    roughness=65,
+                )
         else:
             sh(ID + "/box4", hx=15, hy=15, hz=15, hw=15, **fields)
         if kind in ("oblique", "hints"):
@@ -62,7 +79,7 @@ def workload(sh, base, kind, n):
     sh("save-project")
     sh("close-project")
     (script,) = (folder / "assets/scripts").glob("*.rs")
-    script.write_text(SCRIPT.replace("HINTS", str(kind == "hints").lower()))
+    script.write_text(SCRIPT.replace("HINTS", str(kind == "hints").lower()) if n else EMPTY)
     return folder
 
 
@@ -75,9 +92,14 @@ def measure(args, kind, n):
             project = workload(sh, base, kind, n)
         with editor() as sh:
             sh("open-project", path=str(project))
-            assert len(sh(ID + "/inspect")["objects"]) == n
+            if n:
+                assert len(sh(ID + "/inspect")["objects"]) == n
             game = sh("build-game", path=str(base / "desktop"), fast=False)
             assert game["scripts"] == 1
+            if args.linux_player:
+                assert filecmp.cmp(
+                    args.linux_player, Path(game["dir"]) / ".blockloom-player", shallow=False
+                ), "Wrong player: check the staged desktop target"
         summary = out.with_suffix(".json")
         env = dict(
             os.environ,
@@ -100,6 +122,16 @@ def measure(args, kind, n):
             )
         report = json.loads(summary.read_text())
         assert report["frames"] > 0
+        if args.trace:
+            trace = [json.loads(line) for line in out.with_suffix(".jsonl").read_text().splitlines()]
+            assert trace[-1]["tick"] > trace[0]["tick"]
+            errors = f"plugins/{ID}/errors"
+            assert all(row["metrics"].get(errors, 0) == 0 for row in trace)
+            assert all(row["collision"]["installed"] == 0 for row in trace)
+            if n:
+                assert errors in trace[-1]["metrics"] and trace[-1]["meshes"]["live"] > 0
+            else:
+                assert errors not in trace[-1]["metrics"] and trace[-1]["meshes"]["live"] == 0
         print(kind, n, "frames", report["frames"], "p95 ms", report["frame_ms"]["p95"], flush=True)
 
 
@@ -109,11 +141,17 @@ def main():
     p.add_argument("--seconds", type=float, default=5)
     p.add_argument("--warmup", type=float, default=3)
     p.add_argument("--trace", action="store_true")
-    kinds = ["box", "oblique", "ball", "sparse", "hints"]
+    p.add_argument("--linux-player", type=Path, help="Check every exported player against this binary")
+    p.add_argument(
+        "--baseline", action="store_true", help="Also time an empty scene without the plugin"
+    )
+    kinds = ["box", "oblique", "ball", "sparse", "hints", "textured"]
     p.add_argument("--kinds", nargs="+", choices=kinds, default=kinds)
     p.add_argument("--counts", nargs="+", type=int, choices=range(1, 129), default=[1, 8, 32, 128])
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
+    if args.baseline:
+        measure(args, "empty", 0)
     for kind in args.kinds:
         for n in args.counts:
             measure(args, kind, n)

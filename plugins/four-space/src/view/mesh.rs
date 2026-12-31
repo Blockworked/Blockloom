@@ -126,16 +126,24 @@ impl Mesh {
                 }
             }
             Cut::Sphere(c, radius) => {
-                let base = self.vertices() as u32;
-                let unit = sphere();
-                for &n in &unit.points {
-                    let p = c + radius * n;
-                    self.vertex(p, n, uv(p, None), [r, g, b, 1.]);
-                }
-                self.indices.extend(unit.indices.iter().map(|i| base + i));
+                self.sphere_geometry(c, radius, color, |n| uv(c + radius * n, None));
             }
             Cut::Empty | Cut::Tip => {}
         }
+    }
+    pub(super) fn sphere_geometry(
+        &mut self,
+        c: DVec3,
+        radius: f64,
+        [r, g, b]: [f32; 3],
+        uv: impl Fn(DVec3) -> [f64; 2],
+    ) {
+        let base = self.vertices() as u32;
+        let unit = sphere();
+        for &n in &unit.points {
+            self.vertex(c + radius * n, n, uv(n), [r, g, b, 1.]);
+        }
+        self.indices.extend(unit.indices.iter().map(|i| base + i));
     }
     fn line(&mut self, a: DVec3, b: DVec3, color: [f32; 4]) {
         if a.distance(b) < EPS {

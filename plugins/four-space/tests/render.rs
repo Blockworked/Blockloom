@@ -488,6 +488,87 @@ fn sphere_instances_use_the_analytic_radius_and_never_leave_a_visible_prototype(
 }
 
 #[test]
+fn textured_ball_instances_keep_source_uvs_across_offsets_and_retire_old_charts() {
+    use blockloom_plugin_api::rendering::InstanceData;
+    let mut s = Space::default();
+    for (i, id) in ["Left", "Right", "Behind"].into_iter().enumerate() {
+        let at = V::new(
+            (i as f64 - 1.) * 130.,
+            0.,
+            0.,
+            if i == 2 { 25. } else { 0. },
+        );
+        let mut n = object(id, Shape::Ball { radius: 50. }, at);
+        n.local.basis = diagonal();
+        n.surface.plane = "XW".into();
+        s.nodes.push(n);
+        s.textures.insert(id.into(), "tile.png".into());
+    }
+    let mut d = Domain::default();
+    let mut result = d.call("world.start", &start(&s)).unwrap();
+    for w in [0, 12, 13, -10, -25, -49, -50, 3] {
+        if w != 0 {
+            result = d
+                .call("run.view", &json!({"slice":w,"hints":false}))
+                .unwrap();
+        }
+        let effects = result["effects"].as_array().unwrap();
+        let mut count = 0;
+        for e in effects.iter().filter(|e| e["effect"] == "instances") {
+            let set: InstanceData = serde_json::from_value(e.clone()).unwrap();
+            set.check().unwrap();
+            let prototype = effects
+                .iter()
+                .find(|m| m["effect"] == "mesh" && m["name"] == set.mesh)
+                .unwrap();
+            let mesh: MeshSubmission = serde_json::from_value(prototype.clone()).unwrap();
+            mesh.check().unwrap();
+            assert_eq!(mesh.texture.as_deref(), Some("tile.png"));
+            assert!(effects.iter().any(|e| e["effect"] == "mesh_visibility"
+                && e["name"] == set.mesh
+                && e["visible"] == false));
+            for i in 0..set.count() {
+                let center = vec(&set.positions, i) * 100.;
+                let part = &s.nodes[count];
+                assert!(part.local.at.truncate().abs_diff_eq(center, 1e-5));
+                let hit = d
+                    .scene
+                    .probe([center.x / 100., 0., 2., 0., 0., -1., 3.])
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(hit.object, part.id);
+                for (j, uv) in mesh.uvs.as_chunks::<2>().0.iter().enumerate() {
+                    let p = center + vec(&mesh.positions, j) * (set.scales[i] as f64 * 100.);
+                    let local = part.local.inverse().point(p.extend(w as f64));
+                    assert!((local.length() - 50.).abs() < 2e-5);
+                    assert!((0.5 + local.x / 100. - uv[0] as f64).abs() < 1e-6);
+                    assert!((0.5 - local.w / 100. - uv[1] as f64).abs() < 1e-6);
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(
+            count,
+            if w == -50 {
+                0
+            } else if w <= -25 {
+                2
+            } else {
+                3
+            }
+        );
+        assert_eq!(
+            effects.iter().filter(|e| e["effect"] == "mesh").count(),
+            count.saturating_sub(1)
+        );
+        if matches!(w, -25 | -50) {
+            assert!(effects.iter().any(|e| e["effect"] == "remove_instances"));
+            assert!(effects.iter().any(|e| e["effect"] == "remove_mesh"));
+        }
+    }
+}
+
+#[test]
 fn unchanged_geometry_is_reused_but_uv_projection_and_membership_update() {
     let mut d = Domain::default();
     let cube = Shape::Box {

@@ -12,7 +12,7 @@ fn space(kind: &str, n: usize) -> Space {
         ..Default::default()
     };
     for i in 0..n {
-        let shape = if kind == "ball" {
+        let shape = if matches!(kind, "ball" | "textured") {
             Shape::Ball { radius: 25. }
         } else {
             Shape::Box {
@@ -44,6 +44,11 @@ fn space(kind: &str, n: usize) -> Space {
             color: "#00BBFF".into(),
             surface: Surface::default(),
         });
+        if kind == "textured" {
+            scene
+                .textures
+                .insert(format!("Part{i}"), "assets/weave.png".into());
+        }
     }
     scene
 }
@@ -55,9 +60,12 @@ fn stats(times: &mut [f64]) -> (f64, f64) {
 fn geometry(value: &Value, prototype: (usize, usize)) -> (usize, usize, usize) {
     let (mut vertices, mut triangles, mut material_count) = (0, 0, 0);
     for effect in value["effects"].as_array().unwrap() {
-        if effect["effect"] == "mesh" && prototype.0 == 0 {
+        if effect["effect"] == "mesh" {
             let mesh: MeshSubmission = serde_json::from_value(effect.clone()).unwrap();
             mesh.check().unwrap();
+            if prototype.0 != 0 {
+                continue;
+            }
             vertices += mesh.vertex_count();
             triangles += mesh.indices.len() / 3;
             material_count += 1;
@@ -81,17 +89,18 @@ fn main() {
     println!(
         "kind,n,initial_vertices,initial_triangles,initial_batches,initial_bytes,max_update_bytes,edit_and_encode_p50_ms,edit_and_encode_p95_ms,with_decode_check_p50_ms,with_decode_check_p95_ms"
     );
-    for kind in ["box", "oblique", "ball", "sparse", "hints"] {
+    for kind in ["box", "oblique", "ball", "sparse", "hints", "textured"] {
         for n in [1, 8, 32, 128] {
             let mut domain = Domain::default();
+            let s = space(kind, n);
             let first = domain
                 .call(
                     "world.start",
                     &json!({"mode":"ThreeD","records":[
-                {"schema_version":1,"actor":"Bench","payload":{"scene":space(kind,n)}}]}),
+                {"schema_version":1,"actor":"Bench","payload":{"scene":s,"textures":s.textures}}]}),
                 )
                 .unwrap();
-            let prototype = if kind == "ball" {
+            let prototype = if matches!(kind, "ball" | "textured") {
                 let base: MeshSubmission =
                     serde_json::from_value(first["effects"][0].clone()).unwrap();
                 base.check().unwrap();

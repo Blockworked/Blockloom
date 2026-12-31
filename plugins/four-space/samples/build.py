@@ -3,11 +3,11 @@
 
 import argparse
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -37,7 +37,7 @@ def editor():
             process.stdin.close()
 
 
-def blank(sh, base, name, camera=(0, 1.05, 6.8)):
+def blank(sh, base, name, camera=(0, 1.05, 6.8), *, install=True):
     sh("create-project", name=name, location=str(base), mode="ThreeD")
     folder = base / name
     sh("save-project")
@@ -55,6 +55,8 @@ def blank(sh, base, name, camera=(0, 1.05, 6.8)):
     sh("remove-actor-component", actorId=actor, name="Look")
     sh("set-actor-placement", actorId=actor, placement={"position": [0, 0, 0]})
     sh("select-actor", actorId=actor)
+    if not install:
+        return folder, actor
     shutil.copytree(PACKAGE, folder / "plugins" / ID)
     version = json.loads((PACKAGE / "plugin.json").read_text())["version"]
     sh("plugin-install", id=ID, version="=" + version, source="path:plugins/" + ID, offline=True)
@@ -66,6 +68,10 @@ def create(sh, base, name):
     sample = name == "Sections"
     second = name == "Passages"
     folder, actor = blank(sh, base, name, (0, 1.62, 7.3) if sample else (0, 1.05, 6.8))
+    if name == "Blank":
+        sh("save-project")
+        sh("close-project")
+        return folder
     if sample:
         sh("import-assets", parent="assets", paths=[str(HERE / "weave.png")])
         sh(
@@ -144,7 +150,7 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--export", action="store_true")
     levels = ["Clamp", "Passages", "Sections"]
-    p.add_argument("--level", choices=levels)
+    p.add_argument("--level", choices=[*levels, "Blank"])
     args = p.parse_args()
     base = args.out.resolve()
     base.mkdir(parents=True, exist_ok=False)
