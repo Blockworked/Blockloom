@@ -1,6 +1,6 @@
 // Check the actual packed vertex streams, independent of the slicer's topology.
 use blockloom_four_space::{Domain, space::*, view::*};
-use blockloom_plugin_api::mesh::{MeshBlend, MeshSubmission};
+use blockloom_plugin_api::mesh::{MeshBlend, MeshSubmission, MeshUvs};
 use glam::{DMat4, DVec3 as P, DVec4 as V};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -554,6 +554,9 @@ fn textured_ball_instances_keep_source_uvs_across_offsets_and_retire_old_charts(
     }
     let mut d = Domain::default();
     let mut result = d.call("world.start", &start(&s)).unwrap();
+    // What the runtime holds after applying every effect in order.
+    let mut drawn = BTreeMap::<String, MeshSubmission>::new();
+    let mut hidden = BTreeSet::<String>::new();
     for w in [0, 12, 13, -10, -25, -49, -50, 3] {
         if w != 0 {
             result = d
@@ -561,20 +564,40 @@ fn textured_ball_instances_keep_source_uvs_across_offsets_and_retire_old_charts(
                 .unwrap();
         }
         let effects = result["effects"].as_array().unwrap();
+        for e in effects {
+            let name = e["name"].as_str().unwrap_or_default().to_string();
+            match e["effect"].as_str().unwrap() {
+                "mesh" => {
+                    let mesh: MeshSubmission = serde_json::from_value(e.clone()).unwrap();
+                    mesh.check().unwrap();
+                    drawn.insert(name, mesh);
+                }
+                "mesh_uvs" => {
+                    let change: MeshUvs = serde_json::from_value(e.clone()).unwrap();
+                    change.check().unwrap();
+                    let mesh = drawn.get_mut(&name).unwrap();
+                    assert_eq!(mesh.uvs.len(), change.uvs.len());
+                    assert_ne!(mesh.uvs, change.uvs);
+                    mesh.data.uvs = change.uvs;
+                }
+                "mesh_visibility" => {
+                    assert_eq!(e["visible"], false);
+                    hidden.insert(name);
+                }
+                "remove_mesh" => {
+                    drawn.remove(&name);
+                    hidden.remove(&name);
+                }
+                _ => {}
+            }
+        }
         let mut count = 0;
         for e in effects.iter().filter(|e| e["effect"] == "instances") {
             let set: InstanceData = serde_json::from_value(e.clone()).unwrap();
             set.check().unwrap();
-            let prototype = effects
-                .iter()
-                .find(|m| m["effect"] == "mesh" && m["name"] == set.mesh)
-                .unwrap();
-            let mesh: MeshSubmission = serde_json::from_value(prototype.clone()).unwrap();
-            mesh.check().unwrap();
+            let mesh = &drawn[&set.mesh];
             assert_eq!(mesh.texture.as_deref(), Some("tile.png"));
-            assert!(effects.iter().any(|e| e["effect"] == "mesh_visibility"
-                && e["name"] == set.mesh
-                && e["visible"] == false));
+            assert!(hidden.contains(&set.mesh));
             for i in 0..set.count() {
                 let center = vec(&set.positions, i) * 100.;
                 let part = &s.nodes[count];
@@ -605,10 +628,10 @@ fn textured_ball_instances_keep_source_uvs_across_offsets_and_retire_old_charts(
                 3
             }
         );
-        assert_eq!(
-            effects.iter().filter(|e| e["effect"] == "mesh").count(),
-            count.saturating_sub(1)
-        );
+        // Each offset changes every chart. Geometry goes only with a new one.
+        let sent = |kind: &str| effects.iter().filter(|e| e["effect"] == kind).count();
+        assert_eq!(sent("mesh") + sent("mesh_uvs"), count.saturating_sub(1));
+        assert_eq!(sent("mesh"), if matches!(w, 0 | 3) { 2 } else { 0 });
         if matches!(w, -25 | -50) {
             assert!(effects.iter().any(|e| e["effect"] == "remove_instances"));
             assert!(effects.iter().any(|e| e["effect"] == "remove_mesh"));

@@ -143,6 +143,23 @@ pub(crate) fn draws(data: &MeshSubmission) -> impl Iterator<Item = Draw<'_>> {
     })
 }
 
+/// Whether the mesh had as many texture coordinates to replace.
+pub(crate) fn set_uvs(
+    meshes: &mut Assets<Mesh>,
+    id: AssetId<Mesh>,
+    change: &blockloom_plugin_api::mesh::MeshUvs,
+) -> bool {
+    let uvs = change.uvs.as_chunks::<2>().0;
+    let fits = meshes
+        .get(id)
+        .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_UV_0))
+        .is_some_and(|old| old.len() == uvs.len());
+    if fits && let Some(mut mesh) = meshes.get_mut(id) {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs.to_vec());
+    }
+    fits
+}
+
 impl Draw<'_> {
     pub fn geometry(&self) -> Mesh {
         let data = self.data;

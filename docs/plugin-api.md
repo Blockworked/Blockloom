@@ -131,6 +131,7 @@ asks the world to act, in order. A plugin never touches the world itself.
 | `error` | `message` (reported, the run carries on) |
 | `event` | `name`, `actor?`, `args` (starts the plugin's hat blocks) |
 | `mesh` | `name`, `positions`, `normals`, `colors`, `indices`, `origin`, `emission`, `roughness`, `collider`, `collider_kind`, `blend?` (`opaque`, `cutout`, `translucent`), `uvs?`, `texture?`, `texture_layers?` with `layers?` (one array index per vertex), `gpu?`, `body?`, `collider_boxes?`, `member?` |
+| `mesh_uvs` | `name`, `uvs` (new texture coordinates for a drawn mesh with one surface, as many as it had; its geometry, material, collider and copies stay) |
 | `mesh_joint` | `name`, `a`, `b` (`body`, `socket`, `incarnation`, `shape_revision`), `kind?` (`hinge`, `fixed`), `enabled?`, `limit?` (`enabled`, `min`, `max` degrees), `motor?` (`mode`, `target`, `max_force`, `stiffness`, `damping`), `break_force?`, `break_torque?`, `enable_collision?` |
 | `remove_mesh_joint` | `name` |
 | `pilot` | `action` (`mount`, `dismount`, `eject`), `body`, `incarnation?`, `seat`, `actor`, `lease?`, `anchor`, `exit` (body-frame metres) |

@@ -1,6 +1,6 @@
 //! Time the public scene command and real packed mesh payload, without a GPU.
 use blockloom_four_space::{Domain, space::*};
-use blockloom_plugin_api::mesh::MeshSubmission;
+use blockloom_plugin_api::mesh::{MeshSubmission, MeshUvs};
 use glam::{DMat4, DVec4 as V};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -72,6 +72,9 @@ fn geometry(value: &Value, prototype: (usize, usize)) -> (usize, usize, usize) {
             vertices += mesh.vertex_count();
             triangles += mesh.indices.len() / 3;
             material_count += 1;
+        } else if effect["effect"] == "mesh_uvs" {
+            let change: MeshUvs = serde_json::from_value(effect.clone()).unwrap();
+            change.check().unwrap();
         } else if effect["effect"] == "instances" {
             let set: blockloom_plugin_api::rendering::InstanceData =
                 serde_json::from_value(effect.clone()).unwrap();

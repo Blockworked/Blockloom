@@ -653,6 +653,34 @@ impl MeshPose {
     }
 }
 
+/// New texture coordinates for a mesh already drawn, one u, v per vertex of its
+/// last submission. Geometry, material, collider and copies stay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshUvs {
+    pub name: String,
+    #[serde(deserialize_with = "crate::packed::f32s")]
+    pub uvs: Vec<f32>,
+}
+
+impl MeshUvs {
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.is_empty() {
+            return Err("Mesh UVs need the mesh's name".to_string());
+        }
+        if self.uvs.is_empty()
+            || !self.uvs.len().is_multiple_of(2)
+            || self.uvs.len() / 2 > MAX_VERTICES
+            || self.uvs.iter().any(|v| !v.is_finite())
+        {
+            return Err(format!(
+                "Mesh UVs for {name}: send finite u, v pairs for at most {MAX_VERTICES} vertices"
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

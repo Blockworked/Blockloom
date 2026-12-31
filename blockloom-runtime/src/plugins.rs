@@ -129,6 +129,11 @@ pub enum MeshOp {
         name: String,
         visible: bool,
     },
+    /// Replaces the texture coordinates of a mesh with one surface.
+    Uvs {
+        plugin: String,
+        change: blockloom_plugin_api::mesh::MeshUvs,
+    },
     /// Moves a kinematic mesh; a mesh that is not kinematic stays put.
     Pose {
         plugin: String,
@@ -302,6 +307,10 @@ enum Applied {
         plugin: String,
         effect: blockloom_plugin_api::pilot::PilotEffect,
     },
+    MeshUvs {
+        plugin: String,
+        change: blockloom_plugin_api::mesh::MeshUvs,
+    },
     MeshVisibility {
         plugin: String,
         name: String,
@@ -402,6 +411,7 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                 Effect::PreloadTiles { textures } => Applied::PreloadTiles(textures),
                 Effect::MeshHandoff(change) => Applied::Handoff { plugin, change },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
+                Effect::MeshUvs(change) => Applied::MeshUvs { plugin, change },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
                 Effect::MeshMass(mass) => Applied::MeshMass { plugin, mass },
                 Effect::MeshBeforeSolve { names } => Applied::MeshBeforeSolve { plugin, names },
@@ -479,6 +489,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             | Applied::MeshMass { .. }
             | Applied::MeshBeforeSolve { .. }
             | Applied::Handoff { .. }
+            | Applied::MeshUvs { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
             | Applied::MeshPose { .. }
@@ -524,6 +535,9 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             }),
             Applied::RemoveMesh { plugin, name } => {
                 engine.plugins.meshes.push(MeshOp::Remove { plugin, name })
+            }
+            Applied::MeshUvs { plugin, change } => {
+                engine.plugins.meshes.push(MeshOp::Uvs { plugin, change })
             }
             Applied::MeshPose { plugin, pose } => {
                 engine.plugins.meshes.push(MeshOp::Pose { plugin, pose })

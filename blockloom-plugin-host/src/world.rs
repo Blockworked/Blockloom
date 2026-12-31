@@ -75,6 +75,8 @@ pub enum Effect {
     CullCells(blockloom_plugin_api::cull::CullCells),
     /// Takes the plugin's mesh of that name out of the world.
     RemoveMesh { name: String },
+    /// Replaces the texture coordinates of the plugin's mesh of that name.
+    MeshUvs(blockloom_plugin_api::mesh::MeshUvs),
     /// Changes drawing without removing the mesh or its collider.
     MeshVisibility { name: String, visible: bool },
     /// Moves one of the plugin's kinematic meshes, carrying what rides on it.
@@ -1188,6 +1190,10 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     plugin: plugin.to_owned(),
                     message: format!("{op}: {}", change.check().unwrap_err()),
                 },
+                Ok(Effect::MeshUvs(change)) if change.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", change.check().unwrap_err()),
+                },
                 Ok(Effect::MeshPose(pose)) if pose.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", pose.check().unwrap_err()),
@@ -1846,6 +1852,26 @@ mod tests {
             }
         );
         assert!(matches!(outcomes[1], Outcome::Error { .. }));
+    }
+
+    #[test]
+    fn mesh_uv_effects_are_read_and_checked() {
+        let outcomes = effects_of(
+            "p",
+            "run.view",
+            &json!({"effects":[
+                {"effect":"mesh_uvs","name":"ball","uvs":[0.5, 2.0]},
+                {"effect":"mesh_uvs","name":"ball","uvs":[0.5]},
+                {"effect":"mesh_uvs","name":"","uvs":[0.5, 2.0]},
+                {"effect":"mesh_uvs","name":"ball","uvs":[]}
+            ]}),
+            false,
+        );
+        assert!(matches!(&outcomes[0],
+            Outcome::Effect { effect: Effect::MeshUvs(change), .. } if change.uvs == [0.5, 2.0]));
+        for bad in &outcomes[1..] {
+            assert!(matches!(bad, Outcome::Error { .. }), "{bad:?}");
+        }
     }
 
     #[test]

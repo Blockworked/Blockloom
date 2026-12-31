@@ -1,7 +1,8 @@
 //! A ball section is a scaled sphere. Textured instances can only share
 //! geometry when the source coordinates also give them the same UV chart.
-use super::{Cut, Mesh};
+use super::{Cut, Mesh, mesh::sphere};
 use crate::space::{Solid, Surface};
+use blockloom_plugin_api::packed::f32s_to_string;
 use glam::{DMat4, DVec3};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -37,6 +38,29 @@ struct Chart {
     radius: f64,
 }
 
+impl Chart {
+    fn uv(&self, n: DVec3) -> [f64; 2] {
+        let local = self.basis.transpose() * (n * self.radius).extend(self.offset);
+        self.surface.uv(local, None)
+    }
+
+    /// Whether only the texture coordinates can differ.
+    fn same_look(&self, other: &Self) -> bool {
+        self.image == other.image
+            && self.tint == other.tint
+            && self.surface.roughness == other.surface.roughness
+    }
+
+    fn uvs_effect(&self, mesh: &str) -> Value {
+        let uvs: Vec<f32> = sphere()
+            .points
+            .iter()
+            .flat_map(|&n| self.uv(n).map(|x| x as f32))
+            .collect();
+        json!({"effect":"mesh_uvs","name":mesh,"uvs":f32s_to_string(&uvs)})
+    }
+}
+
 fn prototype(
     mesh: &str,
     color: [f32; 3],
@@ -46,9 +70,7 @@ fn prototype(
 ) {
     let mut unit = Mesh::default();
     unit.sphere_geometry(DVec3::ZERO, 100., color, |n| {
-        let Some(c) = chart else { return [0., 0.] };
-        c.surface
-            .uv(c.basis.transpose() * (n * c.radius).extend(c.offset), None)
+        chart.map_or([0., 0.], |c| c.uv(n))
     });
     out.push(unit.effect(mesh, chart.map(|c| c.image.as_str()), roughness, false));
     out.push(json!({"effect":"mesh_visibility","name":mesh,"visible":false}));
@@ -107,7 +129,10 @@ impl Balls {
         let previous = std::mem::take(&mut self.charts);
         for (i, (chart, set)) in self.pending.drain(..).enumerate() {
             let mesh = format!("{prefix}Mapped{i}");
-            if rebuild || previous.get(i) != Some(&chart) {
+            let old = previous.get(i).filter(|_| !rebuild);
+            if old.is_some_and(|old| *old != chart && old.same_look(&chart)) {
+                out.push(chart.uvs_effect(&mesh));
+            } else if old != Some(&chart) {
                 prototype(
                     &mesh,
                     chart.tint,
