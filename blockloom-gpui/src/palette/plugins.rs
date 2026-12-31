@@ -602,7 +602,7 @@ mod tests {
                 ..Default::default()
             });
             let mut actor = Actor::blank("Flower", Mode::TwoD);
-            let blocks = ["WhenKeyPressed", name]
+            let blocks: Vec<Instruction> = ["WhenKeyPressed", name]
                 .into_iter()
                 .map(|ty| {
                     wire::from_wire::<Instruction>(crate::edits::instruction_args(
