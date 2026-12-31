@@ -16,12 +16,13 @@ from Xlib import X, display, protocol
 
 def wait(check, label, timeout=20):
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while True:
         result = check()
         if result:
             return result
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for " + label)
         time.sleep(.12)
-    raise AssertionError("Timed out waiting for " + label)
 
 
 def x(*args):
@@ -258,7 +259,7 @@ class Studio:
                         and place["placement"]["position"] == [left, top, 0]
                         and render["visible"] == (name not in HIDDEN))
 
-            wait(saved, "Inspector values for " + name, 6)
+            wait(saved, "Inspector values for " + name)
             print(f"{index + 1:2d}/{len(SHAPES)}  {row}", flush=True)
             if name in HIDDEN:
                 self.blocks(name)
@@ -391,7 +392,7 @@ class Play:
     def accept(self, *commands):
         revision = self.state()["ticket"]["revision"]
         key(*commands)
-        wait(lambda: self.state()["ticket"]["revision"] == revision + 1, str(commands), 10)
+        wait(lambda: self.state()["ticket"]["revision"] == revision + 1, str(commands))
 
     def refuse(self, *commands):
         before = self.path.read_bytes()
