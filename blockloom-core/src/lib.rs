@@ -57,6 +57,7 @@ pub mod components;
 pub mod corridor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+pub mod creature_kit;
 pub mod creature_motion;
 pub mod decals;
 pub mod destruction;

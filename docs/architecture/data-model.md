@@ -499,3 +499,19 @@ Each review carries the normalized request digest, verifier version, scene
 digest, measured solid bounds, the actual crossing graph, reserved player
 radius and winning route. Reopening recomputes the evidence from the saved
 project. Only a live preview reports whether its preference search finished.
+
+## Creature authoring
+
+`creature_kit::Rig` binds a family-scoped role path, socket and function
+to an actor ID in a single saved scene. Its motion and behavior names
+describe the baked strands. They never select runtime code. The offline
+checker rejects duplicate bindings, missing sockets, cycles, dimension
+mismatches and missing FromLook solids. Blocks use ordinary cuboids.
+Cubic parts additionally carry a filled local lattice, with sizes in
+eighth-metres and the material stored on the part. The other profiles
+use native round shapes or a separate 2D chart.
+
+The [kit](../../blockloom-core/examples/creature_kit/README.md) keeps its
+recipe, binding manifest and review ancestry beside the editable project.
+Play reads only the normal saved actors. No optional authoring file changes
+project loading, the pack schema or the runtime ABI.
