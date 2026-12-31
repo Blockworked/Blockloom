@@ -105,19 +105,27 @@ def create(sh, base, name):
     for action, key in actions.items():
         sh("create-input-action", name=action)
         sh("add-input-binding", name=action, binding=key)
-    # Keep the restart controls editable on the block canvas.
-    for i, action in enumerate(
-        ["Reset", "Align"] if sample else ["Reset"] if second else ["Reset", "Compare"]
-    ):
-        strand = sh(
-            "add-strand", x=0, y=i * 160, instruction={"type": "WhenActionPressed", "action": action}
+    # Set up the hand on the ordinary block canvas, including after a reset.
+    triggers = ["Reset", "Align"] if sample else ["Start", "Reset"]
+    if name == "Clamp":
+        triggers.append("Compare")
+    for row, action in enumerate(triggers):
+        hat = (
+            {"type": "WhenStarted"}
+            if action == "Start"
+            else {"type": "WhenActionPressed", "action": action}
         )
-        sh(
-            "add-instruction",
-            strandId=strand["id"] if isinstance(strand, dict) else strand,
-            path=[{"index": 1, "slot": None}],
-            instruction={"type": "PluginBlock", "plugin": ID, "block": action.lower(), "args": []},
-        )
+        strand = sh("add-strand", x=0, y=row * 180, instruction=hat)
+        steps = [] if action == "Start" else [(action.lower(), [])]
+        if not sample:
+            steps.append(("grab", [{"kind": "Text", "value": "Handle" if second else "Grip"}]))
+        for index, (op, args) in enumerate(steps, 1):
+            sh(
+                "add-instruction",
+                strandId=strand["id"] if isinstance(strand, dict) else strand,
+                path=[{"index": index, "slot": None}],
+                instruction={"type": "PluginBlock", "plugin": ID, "block": op, "args": args},
+            )
     sh("create-script", actorId=actor)
     sh("save-project")
     sh("close-project")

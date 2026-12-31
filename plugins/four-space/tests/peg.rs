@@ -110,3 +110,52 @@ fn same_xyz_other_passage_needs_a_turn_and_real_clearance() {
     );
     assert!(slide(&mut d, "Key", 0, -400).contains("Divider"));
 }
+
+#[test]
+fn hold_uses_source_point_and_whole_root_even_when_slices_and_selections_change() {
+    let mut d = level(false);
+    let get = |d: &mut Domain, op: &str| d.call(op, &json!({})).unwrap()["value"].clone();
+    let ray = json!({"x":-4.02,"y":0,"z":3,"dx":0,"dy":0,"dz":-1,"reach":6});
+    assert_eq!(get(&mut d, "read.held"), "");
+    assert_eq!(get(&mut d, "read.selected"), "Shaft");
+    d.call("run.grab_ray", &ray).unwrap();
+    assert_eq!(get(&mut d, "read.held"), "Grip");
+    assert_eq!(get(&mut d, "read.held_root"), "Shaft");
+    let z = d.call("read.hold_point", &json!({"axis":"Z"})).unwrap();
+    assert_eq!(z["value"].as_f64(), Some(25.));
+    d.call("run.select", &json!({"object":"Peg"})).unwrap();
+    d.call("run.carry", &json!({"x":685,"y":0,"z":0,"w":0}))
+        .unwrap();
+    assert!(get(&mut d, "read.last").as_str().unwrap().contains("Peg"));
+    d.call("run.carry", &json!({"x":0,"y":0,"z":0,"w":100}))
+        .unwrap();
+    assert_eq!(
+        d.call("read.hold_point", &json!({"axis":"W"})).unwrap()["value"].as_f64(),
+        Some(100.)
+    );
+    assert_eq!(get(&mut d, "read.selected"), "Peg");
+    assert!(d.call("run.remove", &json!({"object":"Grip"})).is_err());
+    d.call("run.release", &json!({})).unwrap();
+    d.call("run.view", &json!({"slice":0,"hints":true}))
+        .unwrap();
+    d.call("run.grab", &json!({"object":"Grip"})).unwrap();
+    assert_eq!(get(&mut d, "read.held"), "");
+    d.call("run.grab_ray", &ray).unwrap();
+    assert_eq!(get(&mut d, "read.held"), "");
+    d.call("run.focus", &json!({"object":"Grip"})).unwrap();
+    d.call("run.grab", &json!({"object":"Grip"})).unwrap();
+    assert_eq!(get(&mut d, "read.held"), "Grip");
+    d.call("run.reset", &json!({})).unwrap();
+    assert_eq!(get(&mut d, "read.held"), "");
+}
+
+#[test]
+fn sensor_crossing_is_queryable_without_blocking_motion() {
+    let mut d = level(true);
+    let args = json!({"object":"Key","other":"Receiver","x":850,"y":0,"z":0,"w":0,
+        "dx":0,"dy":0,"dz":0,"dw":0});
+    assert_eq!(d.call("read.sweep", &args).unwrap()["value"], "Clear");
+    slide(&mut d, "Key", 0, 400);
+    assert_eq!(d.call("read.sweep", &args).unwrap()["value"], "Interior");
+    assert_eq!(d.call("read.contact", &args).unwrap()["value"], "Clear");
+}

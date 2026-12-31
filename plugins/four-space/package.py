@@ -159,6 +159,15 @@ def schema():
     command("remove", "Remove primitive", obj, True)
     hit = ["object", "owner", "revision", "ray"]
     command("pick", "Pick section", [field(k) for k in hit], editor_only=True)
+    command("grab", "Grab visible part", obj)
+    command("release", "Release grip", [])
+    command("carry", "Move held root by", xyz)
+    command("twist", "Turn held root", angle)
+    command("held", "Held part", [], returns="text")
+    command("held_root", "Held root", [], returns="text")
+    command("hold_point", "Grip position in world cm", [axis], returns="number")
+    command("root", "Root of part", obj, returns="text")
+    command("sweep", "Test two parts moving together", pair, returns="text")
     command("slide", "Move by", obj + xyz)
     command("arc", "Move and turn together", obj + xyz + angle)
     command("pair", "Move together", pair)
@@ -185,6 +194,7 @@ def schema():
         "segment", "Point path from", obj + xyz + [field("d" + k, 0) for k in "xyzw"], returns="text"
     )
     ray = xyz[:3] + [field("dx", 0), field("dy", 0), field("dz", -1), field("reach", 64)]
+    command("grab_ray", "Grab along ray (metres)", ray)
     command("ray", "Pick section (metres)", ray, returns="text")
     command("probe", "Section hit report (metres)", ray, returns="text")
     command("hit_coordinate", "Hit in world cm (ray in metres)", ray + [axis], returns="number")

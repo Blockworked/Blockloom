@@ -128,6 +128,11 @@ def workflow(base):
         blocked("Unsupported owner transform")
         sh("duplicate-actor", actorId=owner)
         blocked("Multiple")
+        parent = sh("add-actor", name="Parent", shape="Cuboid")
+        key = parent["id"] if isinstance(parent, dict) else parent
+        sh("set-actor-placement", actorId=key, placement={"scale": 2})
+        sh("move-actor", actorId=owner, parent=key)
+        blocked("Incompatible owner component Parent")
         sh("close-project")
     print("Workshop passed edits, undo branches, picks, cold reopen and refusals", flush=True)
 
@@ -139,6 +144,8 @@ def play(project, sample):
             saved = sh(ID + "/inspect")
             commands = [s["instructions"][1]["kind"]["block"] for s in actor_in(project)["strands"]]
             assert "reset" in commands
+            if project.name != "Sections":
+                assert "grab" in commands
         sh("run-project")
         try:
             for _ in range(240):
@@ -159,6 +166,8 @@ def play(project, sample):
                 assert stats["errors"] == 0, stats
                 reporter = "read.normal" if project.name == "Sections" else "read.contact"
                 assert stats["calls"][reporter]["count"] > 0
+                if project.name != "Sections":
+                    assert stats["calls"]["run.grab"]["count"] == 1
                 refuse(sh, "running", ID + "/view", slice=0, hints=True)
             else:
                 assert not plugins

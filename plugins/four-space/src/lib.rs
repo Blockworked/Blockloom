@@ -1,6 +1,7 @@
 //! One opt-in scene owner. Stock meshes carry only the current observation.
 pub mod contact;
 pub mod edit;
+mod interaction;
 mod sheet;
 pub mod space;
 pub mod view;
@@ -19,25 +20,57 @@ pub struct Domain {
     pub scene: Space,
     last: String,
     comparison: bool,
+    grip: Option<interaction::Grip>,
     slots: [usize; 2],
     balls: [view::Balls; 2],
 }
 
-fn ready(args: &Value) -> Result<Space> {
+fn carrier(args: &Value) -> Result<()> {
     if args["mode"] != "ThreeD" {
         return Err("Four space needs a section viewport: use a 3D scene".into());
+    }
+    if let Some(names) = args["components"].as_array()
+        && let Some(name) = names.iter().filter_map(Value::as_str).find(|name| {
+            matches!(
+                *name,
+                "Parent"
+                    | "Persist"
+                    | "Body"
+                    | "Rigidbody"
+                    | "Collider"
+                    | "DeformableSurface"
+                    | "Joint"
+                    | "Constraint"
+                    | "CharacterController"
+                    | "CharacterMotor"
+            )
+        })
+    {
+        return Err(format!(
+            "Incompatible owner component {name}: use a top-level actor without physics or Persist"
+        ));
     }
     if let Some(p) = args
         .get("placement")
         .or_else(|| args.get("position").map(|_| args))
     {
         for (name, expected) in [
-            ("position", json!([0., 0., 0.])),
-            ("rotation", json!([0., 0., 0.])),
-            ("scale", json!(1.)),
-            ("stretch", json!([1., 1., 1.])),
+            ("position", 0.),
+            ("rotation", 0.),
+            ("scale", 1.),
+            ("stretch", 1.),
         ] {
-            if p.get(name).is_some_and(|v| v != &expected) {
+            let Some(value) = p.get(name) else {
+                continue;
+            };
+            let ok = if name == "scale" {
+                value.as_f64() == Some(expected)
+            } else {
+                value
+                    .as_array()
+                    .is_some_and(|v| v.len() == 3 && v.iter().all(|x| x.as_f64() == Some(expected)))
+            };
+            if !ok {
                 return Err(
                     "Unsupported owner transform: reset Place and edit the XYZW objects instead"
                         .into(),
@@ -45,6 +78,11 @@ fn ready(args: &Value) -> Result<Space> {
             }
         }
     }
+    Ok(())
+}
+
+fn ready(args: &Value) -> Result<Space> {
+    carrier(args)?;
     decode(args)
 }
 
@@ -76,10 +114,18 @@ impl Domain {
     }
 
     fn movement(&self, op: &str, a: &Value) -> Result<Vec<(String, Motion)>> {
-        let i = self.scene.find(text(a, "object")?)?;
+        let object = match op {
+            "carry" | "twist" => self
+                .grip
+                .as_ref()
+                .map(|grip| grip.root.as_str())
+                .ok_or("Empty hand: grab a visible part first")?,
+            _ => text(a, "object")?,
+        };
+        let i = self.scene.find(object)?;
         let n = &self.scene.nodes[i];
         let m = match op {
-            "turn" | "arc" => {
+            "turn" | "twist" | "arc" => {
                 let (t, local) = turn(a)?;
                 Motion {
                     shift: if op == "arc" {
@@ -106,6 +152,9 @@ impl Domain {
         let find = || s.find(text(a, "object")?);
         match op {
             "last" => Ok(json!(self.last)),
+            "held" => Ok(json!(self.grip.as_ref().map_or("", |g| &g.part))),
+            "held_root" => Ok(json!(self.grip.as_ref().map_or("", |g| &g.root))),
+            "hold_point" => Ok(json!(self.anchor()?[axis(text(a, "axis")?)?])),
             "dimensions" => Ok(json!(if self.comparison { 3 } else { 4 })),
             "selected" => Ok(json!(s.selected)),
             "slice" => Ok(json!(s.slice)),
@@ -157,13 +206,19 @@ impl Domain {
                         hit => json!(hit!=contact::Sweep::Clear),
                     },
                     "segment" => json!(format!("{:?}",piece.segment(vector(a,"")?,vector(a,"d")?)?)),
-                    "contact" => {
+                    "root" => json!(l.root.id),
+                    "contact" | "sweep" => {
                         let other = leaves[s.find(text(a, "other")?)?].solid;
-                        json!(format!(
-                            "{:?}",
-                            if self.comparison { contact::comparison(piece,other,DVec4::ZERO) }
-                            else { sweep(piece, DVec4::ZERO, other, DVec4::ZERO) }
-                        ))
+                        let (da,db)=if op=="sweep" {(vector(a,"")?,vector(a,"d")?)} else {(DVec4::ZERO,DVec4::ZERO)};
+                        for (solid,shift) in [(piece,da),(other,db)] {
+                            space::Pose{at:solid.pose.at+shift,..solid.pose}.check()?;
+                            if self.comparison && (shift.w!=0. || shift.round()!=shift) {
+                                return Err("3D comparison: use whole cm along XYZ".into());
+                            }
+                        }
+                        let result=if self.comparison { contact::comparison(piece,other,da-db) }
+                            else { sweep(piece, da, other, db) };
+                        json!(format!("{result:?}"))
                     }
                     _ => {
                         return Err(format!(
@@ -185,6 +240,7 @@ impl Domain {
                     self.comparison = !self.comparison;
                 }
                 self.last.clear();
+                self.grip = None;
                 self.scene = self.source.clone();
                 if self.comparison {
                     self.scene.slice = 0.;
@@ -192,7 +248,22 @@ impl Domain {
                     self.scene.frame = space::Pose::IDENTITY;
                 }
             }
-            "slide" | "turn" | "place" | "pair" | "arc" => {
+            "grab" | "grab_ray" => {
+                match self.grab(a, op == "grab_ray") {
+                    Ok(grip) => {
+                        self.grip = Some(grip);
+                        self.last = "Held".into();
+                    }
+                    Err(message) => self.last = message,
+                }
+                return Ok(Value::Null);
+            }
+            "release" => {
+                self.grip = None;
+                self.last = "Released".into();
+                return Ok(Value::Null);
+            }
+            "slide" | "turn" | "place" | "pair" | "arc" | "carry" | "twist" => {
                 let moves = self.movement(op, a)?;
                 let hit = self.scene.attempt(&moves, self.comparison, true)?;
                 self.last = hit
@@ -220,6 +291,16 @@ impl Domain {
             _ => {
                 if self.comparison {
                     return Err("3D comparison: switch back to edit four-space".into());
+                }
+                if self.grip.is_some() && matches!(op, "parent" | "remove" | "size") {
+                    let current = self.scene.leaves()?[self.scene.find(text(a, "object")?)?];
+                    if self
+                        .grip
+                        .as_ref()
+                        .is_some_and(|g| g.root == current.root.id)
+                    {
+                        return Err("Object in use: release it before changing its parts".into());
+                    }
                 }
                 let next = self.scene.edited(op, a)?;
                 if !matches!(
@@ -262,6 +343,9 @@ impl Domain {
                 Ok(out)
             }
             _ if op.starts_with("edit.") => {
+                if let Some(context) = a["$source"].get("context") {
+                    carrier(context)?;
+                }
                 let source = decode(&a["$source"])?;
                 if op == "edit.inspect" {
                     return source.inspect();

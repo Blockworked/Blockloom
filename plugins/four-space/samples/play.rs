@@ -164,12 +164,11 @@ fn event(me: &Actor, event: &Event) {
             me.set_data("follow", 1. - me.data("follow"));
         }
         "grip" => {
-            let target = if !matches!(words(me, "selected", &[]).as_str(), TOOL | GRIP) {
-                GRIP
+            if words(me, "held", &[]).is_empty() {
+                me.plugin_call(PLUGIN, "grab", &[GRIP.into()]);
             } else {
-                ""
-            };
-            me.plugin_call(PLUGIN, "select", &[target.into()]);
+                me.plugin_call(PLUGIN, "release", &[]);
+            }
         }
         _ => {}
     }
@@ -179,7 +178,7 @@ fn tick(me: &Actor, _dt: f32) {
     let [x, y, z, w] = ["X", "Y", "Z", "W"].map(|axis| at(me, TOOL, axis));
     let flat = read(me, "dimensions", &[]) == 3.;
     let follow = me.data("follow") != 0.;
-    let held = matches!(words(me, "selected", &[]).as_str(), TOOL | GRIP);
+    let held = words(me, "held_root", &[]) == TOOL;
     let slice = read(me, "slice", &[]);
     let desired = if follow {
         w
@@ -283,9 +282,8 @@ fn tick(me: &Actor, _dt: f32) {
         if angle != 0. {
             me.plugin_call(
                 PLUGIN,
-                "turn",
+                "twist",
                 &[
-                    TOOL.into(),
                     "YW".into(),
                     angle.into(),
                     "XZ".into(),
@@ -330,8 +328,8 @@ fn tick(me: &Actor, _dt: f32) {
     if [dx, dy, dz, dw] != [0.; 4] {
         me.plugin_call(
             PLUGIN,
-            "slide",
-            &[TOOL.into(), dx.into(), dy.into(), dz.into(), dw.into()],
+            "carry",
+            &[dx.into(), dy.into(), dz.into(), dw.into()],
         );
     }
 }

@@ -1507,15 +1507,26 @@ A command with `{"do":"edit_scene_component","component":"Space","op":"edit.box"
 edits the one actor carrying that plugin component in the active scene.
 The editor adds `$source` with project, scene and owner actor IDs, schema version,
 payload and a fresh `next_generation` for edits that need distinct undo branches.
+The `context` includes scene mode, authored placement and component names on
+the owner. These are also checked before accepting the response.
 The module returns a replacement `payload` or omits it for inspection.
 The editor validates the replacement, checks that the stopped scene, owner,
 source data and plugin package still match, then records one undo step.
 The module must also answer `editor.validate` with `{"valid":true}` for each
 scene using the component before Play and Build. It receives `type_id`,
-`schema_version`, `mode`, `placement` and `payload`. Either operation may
+`schema_version`, `mode`, `placement`, `components` and `payload`. Either operation may
 return `{"error":"reason and fix"}` to refuse. Use ordinary module ops
 for runtime statements and reporters. Older editors cannot read this command.
 
 The editor can refresh a panel's argument-free `edit.inspect` command when
 its source changes. This operation is read-only. Returning a replacement
 from it fails before recording an edit.
+
+The inspection result can include `sheet` with a `title`, `detail`, initial
+form command `initial`, argument `defaults` keyed by command, a `hide` list
+of commands, `actions` and selectable `rows`. Buttons use `label`, `command`,
+`args` and optional `active`. They must match the same panel's declared
+commands. An optional `slider` names a numeric `field` on one such command
+and carries its `min`, `max` and `value`. Studio coalesces changes while
+dragging, drops out-of-date responses and refreshes on undo and redo.
+See [Four space](../../plugins/four-space) for a running example.

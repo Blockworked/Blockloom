@@ -1,5 +1,12 @@
 // A module may replace only its own singleton in the active scene.
 use super::*;
+use blockloom_core::{project::Actor, scene::Mode};
+
+// Components can reject incompatible carriers without reading other plugins' data.
+fn context(actor: &Actor, mode: Mode) -> Value {
+    let components: Vec<_> = actor.components.iter().map(ActorComponent::name).collect();
+    json!({"mode":mode,"placement":actor.placement(),"components":components})
+}
 
 #[derive(PartialEq)]
 struct Source {
@@ -8,6 +15,7 @@ struct Source {
     actor: String,
     hash: String,
     record: PluginRecord,
+    context: Value,
 }
 
 fn source(s: &AppState, plugin: &str, name: &str) -> Result<Source, String> {
@@ -18,8 +26,8 @@ fn source(s: &AppState, plugin: &str, name: &str) -> Result<Source, String> {
     let mut owners = p
         .actors
         .iter()
-        .filter_map(|a| a.components.plugin_record(name).map(|r| (&a.id, r)));
-    let Some((id, record)) = owners.next() else {
+        .filter_map(|a| a.components.plugin_record(name).map(|r| (a, r)));
+    let Some((actor, record)) = owners.next() else {
         return Err(format!(
             "Missing {name}: add it to one actor in the current scene"
         ));
@@ -32,9 +40,10 @@ fn source(s: &AppState, plugin: &str, name: &str) -> Result<Source, String> {
     Ok(Source {
         project: p.id.clone(),
         scene: p.active_scene.clone(),
-        actor: id.clone(),
+        actor: actor.id.clone(),
         hash: active(s)?.code_runtime(plugin)?.hash().into(),
         record: record.clone(),
+        context: context(actor, p.active_scene().world.mode),
     })
 }
 
@@ -58,6 +67,7 @@ pub(super) fn apply(
         "next_generation": uuid::Uuid::new_v4().simple().to_string(),
         "schema_version": before.record.schema_version,
         "payload": before.record.payload,
+        "context": before.context,
     });
     let mut answer = with_module(state, app, plugin, |m| m.call_json(op, &args))?;
     if let Some(message) = answer["error"].as_str() {
@@ -121,9 +131,10 @@ pub(super) fn validate(active: &ActivePlugins, project: &Project) -> Result<(), 
                     env!("CARGO_PKG_VERSION"),
                 )?);
             }
-            let data = json!({"type_id":component, "mode":scene.world.mode,
-                "placement":actor.placement(), "payload":record.payload,
-                "schema_version":record.schema_version});
+            let mut data = context(actor, scene.world.mode);
+            data["type_id"] = json!(component);
+            data["payload"] = record.payload.clone();
+            data["schema_version"] = json!(record.schema_version);
             let answer = module
                 .as_mut()
                 .unwrap()
