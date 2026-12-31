@@ -512,6 +512,21 @@ impl Actor {
         self.verb("living_ask", &[PluginArg::from(steps), PluginArg::from(region), PluginArg::from(once)]);
     }
 
+    /// Binds one key to one command in an offline checkpoint room.
+    pub fn checkpoint_command(&self, command: &str) {
+        self.verb("checkpoint_command", &[PluginArg::from(command)]);
+    }
+
+    /// Chooses one local action using an imported observation. Without permission or a note, neither action runs.
+    pub fn checkpoint_decision(&self, fact: &str, yes: &str, no: &str) {
+        self.verb("checkpoint_decision", &[PluginArg::from(fact), PluginArg::from(yes), PluginArg::from(no)]);
+    }
+
+    /// Offers a dialogue choice if an imported observation shows this actor in the chosen state. The key selects the reply without changing the actor.
+    pub fn checkpoint_reply(&self, state: &str, choice: &str, answer: &str) {
+        self.verb("checkpoint_reply", &[PluginArg::from(state), PluginArg::from(choice), PluginArg::from(answer)]);
+    }
+
     /// Writes the living world down as it is now. Only needed when the project saves it on request.
     pub fn living_save(&self) {
         self.verb("living_save", &[]);

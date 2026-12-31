@@ -198,6 +198,7 @@ dlss = ["bevy/dlss"]
 embedder = []
 
 [dev-dependencies]
+tempfile.workspace = true
 naga.workspace = true
 sha2.workspace = true
 wat.workspace = true

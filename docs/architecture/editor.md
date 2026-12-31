@@ -515,6 +515,38 @@ byte-identical and Undo restored the recipe. This check covers desktop
 authoring and persistence. See [material qualification](material-validation.md)
 for the separate performance work.
 
+### Checkpoint rooms
+
+New project offers Checkpoint bridge and Checkpoint supply in 2D.
+Checkpoints edits viewing, importing, travel and archive access in
+offline builds. In these two rooms the input script page can create, attach or detach
+`assets/scripts/controls.rs`. Detach preserves the file. Use Code to edit
+the Controls actor's [key handlers](blocks-and-scripts.md#checkpoint-commands).
+
+An ordinary project can opt in under **Project settings > Checkpoints**.
+Start with Empty 2D, delete Player and Ground and save. The sole owner must
+stop Play and apply this change alone. The backend checks the current
+revision, permissions, index and scene against the exact saved project. It
+publishes the reader guard in the index, keeps the scene bytes and clears
+edit undo. Reopening an ordinary project never enables the feature.
+
+In the opted-in scene, Add actor, Inspector and Code remain available.
+Use square and ball shapes with transform, visibility, layer, size and color.
+The Events palette offers single-key handlers including a dialogue choice
+based on an imported observation. Inspector edits compare the selected
+actor and recipe in the UI with the worker's full project again at use.
+The backend can save an unfinished strand for editing. Play and Build
+require a complete program and at least one shape.
+
+Play checks the current saved owner and revision, then launches the local
+runtime in a separate window. Stop closes its input pipe. Losing the
+owner, changing the revision or changing a required permission ends
+the preview. The editor never installs a checkpoint room in the ordinary
+world host. Build only offers the host desktop and packages the saved
+recipe. The shell uses `create-checkpoint-project` for the two fixed rooms,
+`enable-checkpoint-scene` with the current absolute path and projectId for
+an existing scene, and `set-checkpoint-room` for permissions.
+
 ### Simulation graph
 
 **Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while

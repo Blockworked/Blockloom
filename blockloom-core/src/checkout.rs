@@ -1,6 +1,6 @@
 //! Check an on-disk checkout before normal open can normalize or reindex it.
 mod files;
-mod json;
+pub(crate) mod json;
 
 use files::Files;
 

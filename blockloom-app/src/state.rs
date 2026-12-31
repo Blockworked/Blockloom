@@ -22,6 +22,7 @@ const LOG_LIMIT: usize = 200;
 /// The project the editor has open, and the folder it came from.
 pub(crate) struct OpenProject {
     pub(crate) project: Project,
+    pub(crate) saved_room: Option<blockloom_core::checkpoint_room::Spec>,
     pub(crate) dir: PathBuf,
     /// Revision this backend last wrote or loaded. The folder's counter moves
     /// on every save from any side, so a smaller number here than on disk
@@ -60,10 +61,11 @@ impl OpenProject {
         owns_lock: bool,
         attached: bool,
     ) -> Self {
-        let plugins = crate::commands::plugins::load_active(&dir);
+        let plugins = crate::commands::plugins::for_project(&project, &dir);
         let mut tracker = crate::history::Tracker::default();
         tracker.reset(&project);
         Self {
+            saved_room: project.checkpoint.clone(),
             project,
             dir,
             revision: AtomicU64::new(revision),

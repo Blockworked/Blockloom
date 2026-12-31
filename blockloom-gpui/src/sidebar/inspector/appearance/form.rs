@@ -294,6 +294,16 @@ pub(super) fn body(source: &Value, bones: &[String]) -> PropertyForm {
     form
 }
 
+pub(super) fn checkpoint_shape(source: &Value) -> PropertyForm {
+    let mut form = build(Tab::Look, source, 0, false);
+    for field in &mut form.fields {
+        if field["name"] == "/shape" {
+            field["options"] = json!(["Rect", "Circle"]);
+        }
+    }
+    form
+}
+
 pub(super) fn build(tab: Tab, source: &Value, index: usize, three: bool) -> PropertyForm {
     let mut fields = Fields {
         source,

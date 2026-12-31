@@ -246,6 +246,7 @@ fn project(p: &Project, s: &Scene, d: &Draft) -> Result<Project> {
         s.actors.len() <= 256
             && !p.living.enabled
             && p.simulation.is_none()
+            && p.checkpoint.is_none()
             && p.systems.is_empty()
             && p.plugin_resources.is_empty(),
         "Unsupported simulation: use an ordinary scene of at most 256 actors without systems or plugins"
@@ -952,6 +953,13 @@ mod tests {
         assert!(distinct(&a, &second));
         second.lineage.push(a.lineage[0].clone());
         assert!(!distinct(&a, &second));
+    }
+
+    #[test]
+    fn checkpoint_rooms_cannot_enter_skill_practice() {
+        let (mut p, d) = signal();
+        p.checkpoint = Some(Default::default());
+        assert!(project(&p, p.active_scene(), &d).is_err());
     }
 
     #[test]

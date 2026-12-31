@@ -122,6 +122,9 @@ impl Dirty {
             match key.as_str() {
                 "globals" | "global_lists" | "global_dicts" => self.canvas = true,
                 "active_scene" => self.actors = true,
+                "checkpoint" if state["project"]["checkpoint"]["scenario"] != value["scenario"] => {
+                    *self = Self::all();
+                }
                 "world" => {
                     if state["project"]["world"]["mode"] != value["mode"] {
                         *self = Self::all();
@@ -200,6 +203,24 @@ impl Dirty {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn checkpoint_profile_refreshes_authoring_even_without_a_selected_actor() {
+        let mut state = json!({"project":{"actors":[]}});
+        for (spec, refresh) in [
+            (json!({"scenario":"Scene","archive":true}), true),
+            (json!({"scenario":"Scene","archive":false}), false),
+            (Value::Null, true),
+        ] {
+            let mut dirty = Dirty::default();
+            let patch = json!({"patch":{"project":{"set":{"checkpoint":spec}}}});
+            dirty.apply(&mut state, serde_json::from_value(patch).unwrap());
+            assert_eq!(dirty.actors, refresh);
+            assert_eq!(dirty.canvas, refresh);
+            assert_eq!(dirty.game, refresh);
+            assert_eq!(state["project"]["checkpoint"], spec);
+        }
+    }
 
     #[test]
     fn start_and_stop_refresh_the_inspector_without_rebuilding_the_canvas() {

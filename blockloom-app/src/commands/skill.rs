@@ -19,7 +19,10 @@ fn snapshot(s: &AppState) -> Result<Json, String> {
         return Err("Editor busy: stop Play and finish editing first".into());
     }
     let open = s.open.as_ref().ok_or("No project: open a project")?;
-    layout::check_exclusive(s, open)?;
+    check_exclusive(s, open)?;
+    if open.project.checkpoint.is_some() {
+        return Err("Checkpoint room: use Code or Checkpoints".into());
+    }
     if open.loaded_revision() == 0 && blockloom_core::sync::revision_path(&open.dir).exists() {
         return Err("Unreadable revision: save and reopen the project".into());
     }
