@@ -537,6 +537,9 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        if pack.pack == PACK_CHECKPOINT {
+            crate::project::check_room_json(text, &pack).map_err(|e| format!("{origin}: {e}"))?;
+        }
         pack.check_physics_version()
             .map_err(|e| format!("{origin}: {e}"))?;
         pack.check_simulation()

@@ -1533,6 +1533,7 @@ impl Project {
                 Some(&self.default_scene),
                 self.scenes.iter().map(|scene| scene.id.as_str()),
             )?;
+            check_room_path(&self.scenes[0].path)?;
         }
         Ok(())
     }
@@ -1669,6 +1670,8 @@ impl<'de> Deserialize<'de> for Project {
             simulation: Option<crate::simulation::Graph>,
             #[serde(default)]
             settings: Option<crate::settings::GameSettings>,
+            #[serde(flatten)]
+            other: HashMap<String, serde::de::IgnoredAny>,
         }
         fn unguarded<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
             Err(serde::de::Error::custom(UNGUARDED_ROOM))
@@ -1684,6 +1687,15 @@ impl<'de> Deserialize<'de> for Project {
                 de.scenes.iter().flatten().map(|scene| scene.id.as_str()),
             )
             .map_err(serde::de::Error::custom)?;
+            let room = &de.scenes.as_ref().expect("checked room")[0];
+            check_room_path(&room.path).map_err(serde::de::Error::custom)?;
+            if !de.other.is_empty()
+                || de.settings.is_none()
+                || de.world.as_ref() != Some(&room.world)
+                || de.actors.as_ref() != Some(&room.actors)
+            {
+                return Err(serde::de::Error::custom(UNKNOWN_ROOM));
+            }
         }
         if checkpoint.is_some() && de.simulation.is_some() {
             return Err(serde::de::Error::custom(
@@ -3098,11 +3110,43 @@ pub fn read_project(path: &Path) -> Result<Project, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut project: Project =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    project.normalize();
+    if project.checkpoint.is_some() {
+        check_room_json(&text, &project)?;
+    } else {
+        project.normalize();
+    }
     Ok(project)
 }
 
 const UNGUARDED_ROOM: &str = "Unguarded checkpoint room: store the room inside systems";
+
+const UNKNOWN_ROOM: &str =
+    "Unknown or incomplete checkpoint data: restore a matching project and scene file";
+
+/// No migration for rooms. Do not let a permissive nested decoder erase future fields.
+pub(crate) fn check_room_json(text: &str, decoded: &impl Serialize) -> Result<(), String> {
+    let text = text.trim();
+    let expected = if text.starts_with("{\n") {
+        serde_json::to_string_pretty(decoded)
+    } else {
+        serde_json::to_string(decoded)
+    }
+    .map_err(|e| e.to_string())?;
+    if text == expected {
+        return Ok(());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let input: serde_json::Value = crate::checkout::json::parse(text.as_bytes())?;
+    #[cfg(target_arch = "wasm32")]
+    let input: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    // serde_json::Value and text writers spell f32 values at different precision.
+    if serde_json::from_str::<serde_json::Value>(&expected).map_err(|e| e.to_string())? != input
+        && serde_json::to_value(decoded).map_err(|e| e.to_string())? != input
+    {
+        return Err(UNKNOWN_ROOM.into());
+    }
+    Ok(())
+}
 
 /// Never let legacy ID repair choose the game or scene that owns a checkpoint.
 fn check_room_ids<'a>(
@@ -3111,15 +3155,64 @@ fn check_room_ids<'a>(
     boot: Option<&str>,
     mut scenes: impl Iterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
-    let mut ids = std::collections::HashSet::new();
-    if id.trim().is_empty()
-        || !scenes.all(|s| !s.trim().is_empty() && ids.insert(s))
-        || !active.is_some_and(|s| ids.contains(s))
-        || !boot.is_some_and(|s| ids.contains(s))
+    let scene = scenes.next();
+    if !uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.simple().to_string() == id)
+        || !scene.is_some_and(|id| !id.trim().is_empty())
+        || scenes.next().is_some()
+        || active != scene
+        || boot != scene
     {
         return Err("Invalid checkpoint room identity: restore the project and scene IDs");
     }
     Ok(())
+}
+
+fn check_room_path(path: &str) -> Result<(), &'static str> {
+    if !path.starts_with("assets/")
+        || path.contains(['\\', ':'])
+        || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+        || !is_scene_asset(path)
+    {
+        return Err("Invalid checkpoint scene path: use a .blockscene file inside assets");
+    }
+    Ok(())
+}
+
+/// A missing asset is an error on open. Never follow links or guess a replacement by ID.
+fn room_asset(dir: &Path, path: &str) -> Result<PathBuf, String> {
+    check_room_path(path)?;
+    let mut asset = dir.to_path_buf();
+    for part in path.split('/') {
+        asset.push(part);
+        match asset.symlink_metadata() {
+            Ok(meta) if meta.is_dir() || meta.is_file() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                return Err(
+                    "Cannot verify checkpoint scene: restore a regular asset without links".into(),
+                );
+            }
+        }
+    }
+    Ok(asset)
+}
+
+fn read_room_scene(dir: &Path, entry: &SceneRef) -> Result<Scene, String> {
+    let path = room_asset(dir, &entry.path)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: SceneFile =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if file.format != SCENE_FORMAT || file.id != entry.id || file.name != entry.name {
+        return Err(UNKNOWN_ROOM.into());
+    }
+    let mut scene = Scene::from_file(file);
+    if scene.world.mode != entry.mode {
+        return Err(UNKNOWN_ROOM.into());
+    }
+    // The conversion must preserve each component, including its presence and multiplicity.
+    check_room_json(&text, &scene.to_file())?;
+    scene.path = entry.path.clone();
+    Ok(scene)
 }
 
 /// Reads the project a folder holds: its index plus one scene asset per
@@ -3140,6 +3233,9 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         return Err(UNGUARDED_ROOM.into());
     }
     let guarded = value["systems"].get("checkpoint").is_some();
+    if guarded && !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err("Invalid checkpoint index: restore a regular project file".into());
+    }
     let is_index = value
         .get("scenes")
         .and_then(|scenes| scenes.as_array())
@@ -3152,7 +3248,16 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
             serde_json::from_value(value)
         }
         .map_err(|e| format!("{}: {e}", path.display()))?;
-        if project.checkpoint.is_none() {
+        if project.checkpoint.is_some() {
+            check_room_json(&text, &project)?;
+            // An embedded project must not shadow a different asset during import.
+            let scene = &project.scenes[0];
+            let path = room_asset(dir, &scene.path)?;
+            if path.try_exists().map_err(|e| e.to_string())? {
+                let asset = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                check_room_json(&asset, &scene.to_file())?;
+            }
+        } else {
             project.normalize();
             project.resolve_lighting_assets(dir);
         }
@@ -3168,6 +3273,10 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
                     "Incompatible systems: choose a checkpoint room or a simulation graph".into(),
                 );
             }
+            if file.settings.is_none() {
+                return Err(UNKNOWN_ROOM.into());
+            }
+            check_room_json(&text, &file)?;
             check_room_ids(
                 value["id"].as_str().unwrap_or_default(),
                 Some(&file.active_scene),
@@ -3189,6 +3298,10 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut scenes = Vec::with_capacity(file.scenes.len());
     for scene_ref in &file.scenes {
+        if checkpoint.is_some() {
+            scenes.push(read_room_scene(dir, scene_ref)?);
+            continue;
+        }
         let mut relative = if scene_ref.path.is_empty() {
             scene_asset_path(&scene_ref.id)
         } else {
@@ -3206,9 +3319,6 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         }
         let mut scene = read_scene_file(&full)
             .map_err(|e| format!("scene \"{}\" ({}): {e}", scene_ref.name, full.display()))?;
-        if checkpoint.is_some() && scene.id != scene_ref.id {
-            return Err("Checkpoint scene ID mismatch: restore the matching scene asset".into());
-        }
         // The index wins on identity; the file wins on content. The tray
         // filename is the scene name, so a file renamed outside the editor
         // renames its scene - except legacy id-named files, whose stem is
@@ -3312,6 +3422,44 @@ pub fn save_project(project: &Project, dir: &Path) -> Result<u64, String> {
     save_project_parts(project, dir, true, |_| true).map(|r| r.unwrap_or_default())
 }
 
+/// Never replace an unreadable file or silently take over another room.
+fn room_destination(project: &Project, dir: &Path) -> Result<u64, String> {
+    let error = "Checkpoint project changed: restore its index and matching scene before saving";
+    let path = room_asset(dir, &project.scenes[0].path)?;
+    match dir.join(crate::sync::SYNC_DIR).symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("Invalid project metadata: restore the local .blockloom folder".into()),
+    }
+    let revision = crate::sync::read_revision(dir);
+    match project_file(dir).symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            let old = read_project_dir(dir)?;
+            if old.id != project.id
+                || old.active_scene != project.active_scene
+                || old.checkpoint.map(|s| s.scenario)
+                    != project.checkpoint.as_ref().map(|s| s.scenario)
+                || old.scenes[0].path != project.scenes[0].path
+            {
+                return Err(error.into());
+            }
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && path
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
+        _ => return Err(error.into()),
+    }
+    let revision_path = crate::sync::revision_path(dir);
+    match revision_path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && (1..u64::MAX).contains(&revision) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err("Invalid checkpoint revision: restore the project revision file".into()),
+    }
+    Ok(revision)
+}
+
 /// [`save_project`] for only the index (when `index`) and the scenes
 /// `scene` picks: what an edit that touched one actor writes. Answers the
 /// new revision, or `None` when there was nothing to write.
@@ -3329,24 +3477,31 @@ pub fn save_project_parts(
     if !index && scenes.is_empty() {
         return Ok(None);
     }
+    let room_revision = project
+        .checkpoint
+        .as_ref()
+        .map(|_| room_destination(project, dir))
+        .transpose()?;
     std::fs::create_dir_all(assets_dir(dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::create_dir_all(scenes_dir(dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
-    crate::files::sweep_temp_files(dir);
-    crate::files::sweep_temp_files(&scenes_dir(dir));
+    if room_revision.is_none() {
+        crate::files::sweep_temp_files(dir);
+        crate::files::sweep_temp_files(&scenes_dir(dir));
+    }
     for scene in scenes {
         save_scene_file(dir, scene)?;
     }
-    if !index {
-        return Ok(Some(crate::sync::bump_revision(dir)));
+    if index {
+        // Renames move their file in commands::rename_scene. Leave staged imports alone.
+        let path = project_file(dir);
+        let json =
+            serde_json::to_string_pretty(&project_to_file(project)).map_err(|e| e.to_string())?;
+        crate::files::write_atomic(&path, json)?;
     }
-    // Renames move their file in the command that asked (see
-    // `commands::rename_scene`); anything else under the scenes folder is
-    // left alone, so a staged import never vanishes on save.
-    let path = project_file(dir);
-    let json =
-        serde_json::to_string_pretty(&project_to_file(project)).map_err(|e| e.to_string())?;
-    crate::files::write_atomic(&path, json)?;
-    Ok(Some(crate::sync::bump_revision(dir)))
+    match room_revision {
+        Some(revision) => crate::sync::advance_revision(dir, revision).map(Some),
+        None => Ok(Some(crate::sync::bump_revision(dir))),
+    }
 }
 
 /// Writes a project to an arbitrary path, for "Export".
@@ -3636,6 +3791,10 @@ fn finalize_import(staging: &Path, parent: &Path) -> Result<(Project, PathBuf), 
     let index = serde_json::to_string_pretty(&project_to_file(&project))
         .map_err(|e| format!("{}: {e}", project_file(staging).display()))?;
     crate::files::write_atomic(&project_file(staging), index)?;
+    if project.checkpoint.is_some() {
+        // The source's owner lock and revision never travel with a project.
+        crate::sync::advance_revision(staging, 0)?;
+    }
     let final_dir = unused_project_dir(parent, &project.name);
     std::fs::rename(staging, &final_dir)
         .map_err(|e| format!("{} -> {}: {e}", staging.display(), final_dir.display()))?;
@@ -4068,6 +4227,128 @@ mod tests {
             assert_eq!(opened.id, project.id);
             assert_eq!(opened.active_scene, project.active_scene);
         }
+    }
+
+    #[test]
+    fn checkpoint_room_key_edits_survive_save_and_source_import() {
+        use crate::checkpoint_room::{bindings, create};
+        let tmp = TempDir::new();
+        let mut project = create("Controls", Default::default()).unwrap();
+        let dir = create_project(&project, &tmp.0).unwrap();
+        let revision = crate::sync::read_revision(&dir);
+        assert_eq!(
+            save_project_parts(&project, &dir, false, |_| false).unwrap(),
+            None
+        );
+        assert_eq!(crate::sync::read_revision(&dir), revision);
+        let strand = std::sync::Arc::make_mut(&mut project.actors[0].graph.strands[0]);
+        strand.instructions.iter_mut().next().unwrap().kind =
+            InstructionKind::WhenKeyPressed { key: "r".into() };
+        save_project_parts(&project, &dir, false, |_| true).unwrap();
+        let edited = read_project_dir(&dir).unwrap();
+        assert_eq!(edited, project);
+        assert_eq!(bindings(&edited).unwrap()["r"], "save");
+        save_project(&edited, &dir).unwrap();
+        let wire = crate::wire::to_wire(&edited).unwrap();
+        assert_eq!(crate::wire::from_wire::<Project>(wire).unwrap(), edited);
+
+        let archive = tmp.0.join("source.zip");
+        export_project_zip(&dir, &archive).unwrap();
+        let full = tmp.0.join("source.blockloom");
+        export_project(&edited, &full).unwrap();
+        for source in [dir, archive, full] {
+            let (copy, imported) = import_project_to(&source, &tmp.0.join("imports")).unwrap();
+            assert_ne!(copy.id, project.id);
+            assert_eq!(crate::sync::read_revision(&imported), 1);
+            assert_eq!(read_project_dir(&imported).unwrap(), copy);
+            assert_eq!(bindings(&copy).unwrap(), bindings(&edited).unwrap());
+        }
+    }
+
+    #[test]
+    fn checkpoint_room_refuses_unknown_and_ambiguous_scenes_before_writes() {
+        use serde_json::{Value, json};
+        let tmp = TempDir::new();
+        let project = crate::checkpoint_room::create("Bridge", Default::default()).unwrap();
+        let dir = create_project(&project, &tmp.0).unwrap();
+        let path = dir.join(project.scenes[0].asset_path());
+        let index = project_file(&dir);
+        let original = std::fs::read(&index).unwrap();
+        let scene = std::fs::read(&path).unwrap();
+        let revision = crate::sync::read_revision(&dir);
+        let invalid = |target: &Path, bytes: &[u8]| {
+            std::fs::write(target, bytes).unwrap();
+            assert!(read_project_dir(&dir).is_err());
+            assert!(save_project(&project, &dir).is_err());
+            assert_eq!(std::fs::read(target).unwrap(), bytes);
+            assert_eq!(crate::sync::read_revision(&dir), revision);
+            std::fs::write(&index, &original).unwrap();
+            std::fs::write(&path, &scene).unwrap();
+        };
+        let base: Value = serde_json::from_slice(&scene).unwrap();
+        for key in ["format", "components", "actors"] {
+            let mut bad = base.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            invalid(&path, &serde_json::to_vec(&bad).unwrap());
+        }
+        for (key, value) in [
+            ("format", json!(SCENE_FORMAT + 1)),
+            ("future", json!({"pending":true})),
+            ("world", json!(project.world)),
+        ] {
+            let mut bad = base.clone();
+            bad[key] = value;
+            invalid(&path, &serde_json::to_vec(&bad).unwrap());
+        }
+        let mut duplicate = base.clone();
+        duplicate["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(base["components"][0].clone());
+        invalid(&path, &serde_json::to_vec(&duplicate).unwrap());
+        let mut bad = base;
+        bad["actors"][0]["unknown_provider"] = json!(true);
+        invalid(&path, &serde_json::to_vec(&bad).unwrap());
+        for (key, value) in [
+            ("mode", json!(Mode::ThreeD)),
+            ("path", json!("assets/../unrelated.blockscene")),
+            ("future", json!(true)),
+        ] {
+            let mut bad: Value = serde_json::from_slice(&original).unwrap();
+            bad["scenes"][0][key] = value;
+            invalid(&index, &serde_json::to_vec(&bad).unwrap());
+        }
+        let mut full = serde_json::to_value(&project).unwrap();
+        full["scenes"][0]["actors"][0]["unknown_provider"] = json!(true);
+        invalid(&index, &serde_json::to_vec(&full).unwrap());
+        let mut other = project.clone();
+        other.actors[0].graph.strands.clear();
+        invalid(&index, &serde_json::to_vec(&other).unwrap());
+        let mut stale = serde_json::to_value(&project).unwrap();
+        stale["actors"] = json!([]);
+        assert!(serde_json::from_value::<Project>(stale).is_err());
+        assert_eq!(read_project_dir(&dir).unwrap(), project);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_room_never_follows_a_linked_scene_or_replaces_a_broken_revision() {
+        let tmp = TempDir::new();
+        let project = crate::checkpoint_room::create("Bridge", Default::default()).unwrap();
+        let dir = create_project(&project, &tmp.0).unwrap();
+        let path = dir.join(project.scenes[0].asset_path());
+        let other = tmp.0.join("other.blockscene");
+        std::fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(read_project_dir(&dir).is_err());
+        assert!(save_project(&project, &dir).is_err());
+        assert!(path.is_symlink());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        let revision = crate::sync::revision_path(&dir);
+        std::fs::write(&revision, b"broken").unwrap();
+        assert!(save_project(&project, &dir).is_err());
+        assert_eq!(std::fs::read(&revision).unwrap(), b"broken");
     }
 
     #[test]

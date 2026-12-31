@@ -193,6 +193,9 @@ mod tests {
         project.checkpoint.as_mut().unwrap().export_archive = true;
         let allowed = GamePack::new(project);
         assert!(read(&allowed).unwrap().project.checkpoint.unwrap().import);
+        let mut future = serde_json::to_value(&allowed).unwrap();
+        future["project"]["scenes"][0]["actors"][0]["pending"] = serde_json::json!(true);
+        assert!(GamePack::from_json(&future.to_string(), "future").is_err());
         let mut bad = allowed.clone();
         bad.project.checkpoint.as_mut().unwrap().export_archive = false;
         assert!(read(&bad).is_err());
