@@ -143,6 +143,50 @@ fn hidden_projection_cannot_steal_a_pick_and_ties_require_an_id() {
 }
 
 #[test]
+fn a_tie_is_reportable_without_granting_a_pick_or_failing_every_tick() {
+    let mut d = Domain::default();
+    let s = Space {
+        nodes: vec![node("Front", 0.), node("Twin", 0.)],
+        ..Default::default()
+    };
+    let owner = json!({"schema_version":1,"actor":"Station","payload":{"scene":s}});
+    d.call("world.start", &json!({"mode":"ThreeD","records":[owner]}))
+        .unwrap();
+    let mut args = json!({"slice":0,"pivot":"","plane":"YW","angle":0,
+        "second":"XZ","degrees":0,"frame":"World","x":0,"y":0,"z":4,
+        "dx":0,"dy":0,"dz":-1,"reach":10,"axis":"W"});
+    let report = r#"{"ambiguous":true}"#;
+    for (format, expected) in [("Object", "?"), ("Label", "Ambiguous"), ("Report", report)] {
+        args["format"] = json!(format);
+        assert_eq!(d.call("read.probe_at", &args).unwrap()["value"], expected);
+    }
+    assert_eq!(d.call("read.ray", &args).unwrap()["value"], "?");
+    assert_eq!(d.call("read.probe", &args).unwrap()["value"], report);
+    assert!(d.call("read.hit_coordinate", &args).is_err());
+    d.call("run.grab_ray", &args).unwrap();
+    assert_eq!(d.call("read.held", &json!({})).unwrap()["value"], "");
+    assert!(
+        d.call("read.last", &json!({})).unwrap()["value"]
+            .as_str()
+            .unwrap()
+            .contains("Ambiguous")
+    );
+    let mut hit = d.call("cast", &args).unwrap();
+    assert_eq!(hit["ambiguous"], true);
+    assert!(hit.get("point").is_none());
+    hit["$source"] = owner;
+    assert!(d.call("edit.pick", &hit).unwrap_err().contains("Ambiguous"));
+    assert_eq!(d.scene, s);
+    args["x"] = json!(3);
+    assert_eq!(d.call("read.ray", &args).unwrap()["value"], "");
+    assert_eq!(d.call("read.probe", &args).unwrap()["value"], "null");
+    args["dz"] = json!(0);
+    for op in ["read.ray", "read.probe", "read.probe_at", "cast"] {
+        assert!(d.call(op, &args).unwrap_err().contains("Invalid ray"));
+    }
+}
+
+#[test]
 fn rounded_front_coverage_never_selects_through_to_the_rear_object() {
     let mut front = node("Front", 0.);
     front.local.at = V::new(30000., 0., 160., 0.);

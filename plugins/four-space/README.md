@@ -114,12 +114,17 @@ resulting scene and are not continuous motions. A grip holds one leaf-local
 point and carries the whole root. It survives changes to the slice. A pick
 alone never grants a grip. The `probe` reporter returns text containing JSON
 with the ID, world and local point, distance in cm, side mask and UV, or
-`null` for a miss. An ambiguous hit returns an explanation.
+`null` for a miss. An ambiguous hit returns `{"ambiguous":true}`.
+The `ray` reporter returns an ID, empty text for a miss or `?` for
+ambiguity. Check for both before using the ID. An ambiguous click cannot
+select, grab or supply coordinates.
 
 Scripts enqueue statements. Reporters read the current scene. To preview a
 proposed tilt and offset before changing the view, use `probe_at`. It can
 return the object ID, a label rounded to hundredths of a cm, or the full
-JSON report. The preview changes neither the scene nor the selection.
+JSON report. Its object and report formats use the same miss and ambiguity
+values as `ray` and `probe`. A label displays Ambiguous for uncertain hits.
+The preview changes neither the scene nor the selection.
 Use `extent` for the half width along one world axis. For an arbitrary
 direction, such as a slice normal, `extent_along` normalizes the given
 XYZW direction and returns the half width in cm.

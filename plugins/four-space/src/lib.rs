@@ -181,13 +181,7 @@ impl Domain {
                 if self.comparison {
                     return Err("3D comparison: use the current ray instead".into());
                 }
-                let hit = view.probe(ray(a)?)?;
-                match text(a, "format")? {
-                    "Object" => Ok(json!(hit.map(|h| h.object).unwrap_or_default())),
-                    "Label" => Ok(json!(hit.map(|h| h.label()).unwrap_or_default())),
-                    "Report" => Ok(json!(json!(hit).to_string())),
-                    _ => Err("Unknown hit format: choose Object, Label or Report".into()),
-                }
+                view.front(ray(a)?)?.format(text(a, "format")?)
             }
             "hit_coordinate" => {
                 let hit = s
@@ -195,11 +189,8 @@ impl Domain {
                     .ok_or("No hit: check the section pick first")?;
                 Ok(json!(hit.point[axis(text(a, "axis")?)?]))
             }
-            "probe" => Ok(json!(match s.probe(ray(a)?) {
-                Ok(hit) => json!(hit).to_string(),
-                Err(e) => e,
-            })),
-            "ray" => Ok(json!(s.pick(ray(a)?)?.unwrap_or_default())),
+            "probe" => s.front(ray(a)?)?.format("Report"),
+            "ray" => s.front(ray(a)?)?.format("Object"),
             _ => self.read_part(op, a),
         }
     }
@@ -378,10 +369,12 @@ impl Domain {
             }
             "cast" => {
                 let r = ray(a)?;
-                let Some(hit) = self.scene.probe(r)? else {
-                    return Ok(json!({"hit":false}));
+                let mut out = match self.scene.front(r)? {
+                    view::Front::Miss => return Ok(json!({"hit":false})),
+                    // Forward the ray for a click-time refusal without erroring on hover.
+                    view::Front::Ambiguous => json!({"object":"?","ambiguous":true}),
+                    view::Front::Unique(hit) => json!(hit),
                 };
-                let mut out = json!(hit);
                 out["hit"] = json!(true);
                 out["ray"] = json!(serde_json::to_string(&r).unwrap());
                 out["owner"] = json!(self.owner);

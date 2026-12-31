@@ -40,7 +40,7 @@ fn ray_label(me: &Actor, offset: f64, tilt: &[PluginArg], pointer: bool) -> Stri
     match me.plugin_text(PLUGIN, "probe_at", &ray) {
         Some(hit) if hit.is_empty() => "Gap".into(),
         Some(hit) => hit,
-        None => "Ambiguous".into(),
+        None => "Invalid ray: check the camera".into(),
     }
 }
 fn reset(me: &Actor) {

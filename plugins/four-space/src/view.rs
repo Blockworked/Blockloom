@@ -6,6 +6,7 @@ pub(crate) use batches::Batch;
 mod mesh;
 mod pick;
 pub use mesh::Mesh;
+pub(crate) use pick::Front;
 pub use pick::Pick;
 
 use crate::space::{Shape, Solid};

@@ -2,6 +2,35 @@ use super::{Cut, EPS, mesh::sphere};
 use crate::space::{Result, Shape, Solid, Space};
 use glam::{DVec3, DVec4};
 use serde::Serialize;
+use serde_json::{Value, json};
+
+pub(crate) enum Front {
+    Miss,
+    Ambiguous,
+    Unique(Pick),
+}
+
+impl Front {
+    pub(crate) fn format(self, format: &str) -> Result<Value> {
+        Ok(match (format, self) {
+            ("Object" | "Label", Self::Miss) => json!(""),
+            // A question mark cannot be a source ID.
+            ("Object", Self::Ambiguous) => json!("?"),
+            ("Label", Self::Ambiguous) => json!("Ambiguous"),
+            ("Object", Self::Unique(p)) => json!(p.object),
+            ("Label", Self::Unique(p)) => json!(p.label()),
+            ("Report", front) => {
+                let report = match front {
+                    Self::Miss => Value::Null,
+                    Self::Ambiguous => json!({"ambiguous":true}),
+                    Self::Unique(p) => json!(p),
+                };
+                json!(report.to_string())
+            }
+            _ => return Err("Unknown hit format: choose Object, Label or Report".into()),
+        })
+    }
+}
 
 #[derive(Debug, Serialize)]
 pub struct Pick {
@@ -123,6 +152,15 @@ impl Space {
         Ok(self.probe(ray)?.map(|hit| hit.object))
     }
     pub fn probe(&self, ray: [f64; 7]) -> Result<Option<Pick>> {
+        match self.front(ray)? {
+            Front::Miss => Ok(None),
+            Front::Unique(p) => Ok(Some(p)),
+            Front::Ambiguous => {
+                Err("Ambiguous section: move the camera or select by ID in Four space".into())
+            }
+        }
+    }
+    pub(crate) fn front(&self, ray: [f64; 7]) -> Result<Front> {
         let [x, y, z, dx, dy, dz, reach] = ray;
         let origin = DVec4::new(x * 100., y * 100., z * 100., self.slice);
         let direction = DVec4::new(dx, dy, dz, 0.);
@@ -163,14 +201,15 @@ impl Space {
             }
         }
         if hits.is_empty() && displayed.is_empty() {
-            return Ok(None);
+            return Ok(Front::Miss);
         }
         hits.sort_by(|a, b| a.0.total_cmp(&b.0));
         displayed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let ambiguous =
-            || "Ambiguous section: move the camera or select by ID in Four space".to_owned();
-        let (t, end, node, s) = hits.first().ok_or_else(ambiguous)?;
-        let &(drawn, displayed_id) = displayed.first().ok_or_else(ambiguous)?;
+        let (Some((t, end, node, s)), Some(&(drawn, displayed_id))) =
+            (hits.first(), displayed.first())
+        else {
+            return Ok(Front::Ambiguous);
+        };
         let guard = (t.abs() * 1e-6).max(1e-4);
         if displayed_id != &node.id
             || *t <= guard
@@ -182,7 +221,7 @@ impl Space {
                 .get(1)
                 .is_some_and(|other| other.0 - t.max(drawn) <= guard)
         {
-            return Err(ambiguous());
+            return Ok(Front::Ambiguous);
         }
         let q = origin + dir * *t;
         let local = s.pose.inverse().point(q);
@@ -196,11 +235,11 @@ impl Space {
                 }
             }
             if sides == 0 {
-                return Err(ambiguous());
+                return Ok(Front::Ambiguous);
             }
         }
         let face = (sides != 0).then(|| sides.trailing_zeros() as usize);
-        Ok(Some(Pick {
+        Ok(Front::Unique(Pick {
             object: node.id.clone(),
             point: self.frame.point(q),
             local,
