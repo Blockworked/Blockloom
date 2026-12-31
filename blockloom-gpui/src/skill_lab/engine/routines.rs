@@ -245,9 +245,23 @@ fn plan(s: &Scene, worker: &str, b: &Binding, budget: u16) -> Result<Plan> {
         *timeout * 60. + 8. <= f64::from(budget),
         "Walk timeout exceeds budget: shorten the routine or increase ticks"
     );
+    // Studio's actor picker stores names. The verb also accepts direct IDs.
+    ensure!(
+        valid(target)
+            && !["me", "myself"]
+                .iter()
+                .any(|n| target.eq_ignore_ascii_case(n)),
+        "Self target: select another actor in Approach"
+    );
     let goal = s
         .actor(target)
+        .or_else(|| {
+            s.actors
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case(target))
+        })
         .context("Unknown destination: select the target actor in Approach")?;
+    let target = &goal.id;
     ensure!(
         target != worker && goal.components.terrain().is_none(),
         "Invalid destination: select another actor"
@@ -611,6 +625,32 @@ mod tests {
         let binding = d.binding.as_mut().unwrap();
         binding.names[0] = options(&p.actors[0], 0)[1].clone();
         (p, d)
+    }
+
+    #[test]
+    fn picker_names_resolve_to_the_same_local_target_as_ids() {
+        let (mut p, d) = fixture();
+        let b = d.binding.as_ref().unwrap();
+        let worker = &d.ids[0];
+        let id = plan(p.active_scene(), worker, b, d.budget).unwrap().target;
+        let name = p.actor(&id).unwrap().name.clone();
+        let set_target = |p: &mut Project, value: &str| {
+            let strand = &mut p.actor_mut(worker).unwrap().graph.strands[1];
+            let K::Verb { args, .. } = &mut strand.instructions[1].kind else {
+                panic!()
+            };
+            args[0] = txt(value);
+        };
+        set_target(&mut p, &name);
+        preview(&p, &d).unwrap();
+        assert_eq!(
+            plan(p.active_scene(), worker, b, d.budget).unwrap().target,
+            id
+        );
+        for bad in ["myself", "me", "deleted actor"] {
+            set_target(&mut p, bad);
+            assert!(preview(&p, &d).is_err());
+        }
     }
 
     #[test]
