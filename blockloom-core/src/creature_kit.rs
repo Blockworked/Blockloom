@@ -1,4 +1,5 @@
 //! Offline authoring shared by native primitive rigs. No runtime registration.
+pub mod family;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod history;
 use crate::{project::Project, scene::Visual};
@@ -169,8 +170,7 @@ pub fn draw(seed: u64, family: &str, role: &str) -> u32 {
     u32::from_le_bytes(bytes[..4].try_into().unwrap())
 }
 
-/// Conservative bounds of a linearly translated, non-rotating part. The
-/// caller must split at every key, including changes of direction.
+/// Sweep a translating box over one linear interval. Touching counts as a hit.
 pub fn swept_overlap(
     a: glam::Vec3,
     b: glam::Vec3,
@@ -178,7 +178,87 @@ pub fn swept_overlap(
     centre: glam::Vec3,
     extent: glam::Vec3,
 ) -> bool {
-    (a.min(b) - half).cmple(centre + extent).all() && (a.max(b) + half).cmpge(centre - extent).all()
+    let radius = half + extent;
+    if (a.min(b) - centre).cmpgt(radius).any() || (centre - a.max(b)).cmpgt(radius).any() {
+        return false;
+    }
+    let delta = b - a;
+    let offset = centre - a;
+    let (mut start, mut end) = (0.0_f32, 1.0_f32);
+    for i in 0..3 {
+        if delta[i] != 0. {
+            let lo = (offset[i] - radius[i]) / delta[i];
+            let hi = (offset[i] + radius[i]) / delta[i];
+            start = start.max(lo.min(hi));
+            end = end.min(lo.max(hi));
+        }
+    }
+    start <= end
+}
+
+/// Sweep a sphere against a box, or a disk against a rectangle with both Z values zero.
+pub fn swept_ball(
+    a: glam::Vec3,
+    b: glam::Vec3,
+    radius: f32,
+    centre: glam::Vec3,
+    extent: glam::Vec3,
+) -> bool {
+    if !swept_overlap(a, b, glam::Vec3::splat(radius), centre, extent) {
+        return false;
+    }
+    let origin = a.as_dvec3() - centre.as_dvec3();
+    let step = b.as_dvec3() - a.as_dvec3();
+    let bound = extent.as_dvec3();
+    let delta = |t: f64| {
+        let p = origin + t * step;
+        p - p.clamp(-bound, bound)
+    };
+    // Squared distance to a convex solid has a monotone derivative along the segment.
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..44 {
+        let mid = (lo + hi) * 0.5;
+        if step.dot(delta(mid)) < 0. {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    delta(lo).length_squared().min(delta(hi).length_squared()) <= f64::from(radius).powi(2) + 1e-12
+}
+
+#[cfg(test)]
+mod sweeps {
+    use super::*;
+    use glam::Vec3 as V;
+
+    #[test]
+    fn corner_misses_and_between_key_contacts() {
+        let p = V::new(1.9, 1.9, 0.);
+        assert!(swept_overlap(p, p, V::ONE, V::ZERO, V::ONE));
+        assert!(!swept_ball(p, p, 1., V::ZERO, V::ONE));
+        assert!(swept_ball(
+            V::new(-3., 2., 0.),
+            V::new(3., 2., 0.),
+            1.,
+            V::ZERO,
+            V::ONE
+        ));
+        assert!(swept_overlap(
+            -3. * V::X,
+            3. * V::X,
+            V::ONE,
+            V::ZERO,
+            V::ONE
+        ));
+        assert!(!swept_overlap(
+            5. * V::X,
+            5. * V::Y,
+            V::ONE,
+            V::ZERO,
+            V::ONE
+        ));
+    }
 }
 
 /// One filled run per x row on a part-local eighth-metre lattice.

@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Base {
     path: PathBuf,
     revision: String,
@@ -48,7 +48,7 @@ impl Base {
             path,
         })
     }
-    fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         if self.revision != revision(&self.path)? {
             return Err("Source revision changed: review against the current asset".into());
         }
@@ -93,13 +93,17 @@ impl Snapshot {
     }
 }
 
-pub fn seal(dir: &Path, base: Option<Base>, rig: &str) -> Result<String> {
+pub fn freeze(dir: &Path, base: Option<Base>, rig: &str) -> Result<String> {
     if let Some(b) = &base {
         b.check()?
     }
     fs::write(dir.join("base.json"), serde_json::to_vec_pretty(&base)?)?;
     fs::write(dir.join("rig.json"), rig)?;
-    let digest = Snapshot::read(dir)?.digest();
+    Ok(Snapshot::read(dir)?.digest())
+}
+
+pub fn seal(dir: &Path, base: Option<Base>, rig: &str) -> Result<String> {
+    let digest = freeze(dir, base, rig)?;
     println!(
         "Preview {} then accept {} {digest} NEW_FOLDER",
         dir.join("game.pack").display(),
@@ -108,7 +112,7 @@ pub fn seal(dir: &Path, base: Option<Base>, rig: &str) -> Result<String> {
     Ok(digest)
 }
 
-pub fn accept(dir: &Path, digest: &str, out: &Path) -> Result<()> {
+pub fn stage(dir: &Path, digest: &str, out: &Path) -> Result<PathBuf> {
     let review = Snapshot::read(dir)?;
     review.current(dir, digest)?;
     let game = GamePack::from_json(&review.pack, "reviewed draft")?;
@@ -125,6 +129,11 @@ pub fn accept(dir: &Path, digest: &str, out: &Path) -> Result<()> {
     let destination = out.join(project::folder_name(&loaded.name));
     review.current(dir, digest)?;
     fs::rename(folder, &destination)?;
+    Ok(destination)
+}
+
+pub fn accept(dir: &Path, digest: &str, out: &Path) -> Result<()> {
+    let destination = stage(dir, digest, out)?;
     println!("Open {}", project::project_file(&destination).display());
     Ok(())
 }

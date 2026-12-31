@@ -515,3 +515,18 @@ The [kit](../../blockloom-core/examples/creature_kit/README.md) keeps its
 recipe, binding manifest and review ancestry beside the editable project.
 Play reads only the normal saved actors. No optional authoring file changes
 project loading, the pack schema or the runtime ABI.
+
+The planar family editor uses the same kit. Its version 1 recipe gives the
+family a UUID and parts monotonic numbers. Each plate has a named parent
+face, a tangent offset and a fixed or sliding joint. An eye and telescoping
+grip enable input and delivery. Inlays inherit their host's motion and
+mirror in local coordinates. Size locks include pulse travel. Face locks
+include ink and pattern. Selection only changes the chosen unlocked
+parameters. It cannot add roles, wire actions or invent a new graph.
+
+The compiler checks socket cycles, travel, overlap throughout the stroke,
+the three coordinates used by DistanceTo and the carried item's swept
+envelope. Its output is an ordinary two-scene project. The contact,
+parent, save slot, input and scene blocks in the resulting project own
+the encounter. Loading a project never invokes the compiler. A new
+family revision is a separate project with its own save namespace.
