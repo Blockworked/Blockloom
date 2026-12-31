@@ -65,6 +65,8 @@ pub enum Effect {
     },
     /// Draws a mesh, replacing the plugin's mesh of the same name.
     Mesh(MeshSubmission),
+    /// Request repeating project images before a surface first comes into view.
+    PreloadTiles { textures: Vec<String> },
     /// Coordinate a visual replacement independently of collider lifetime.
     MeshHandoff(blockloom_plugin_api::lod::MeshHandoff),
     /// Replaces a bounded set of visual tile jobs for GPU visibility priorities.
@@ -1158,6 +1160,22 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
     list.iter()
         .map(
             |item| match serde_json::from_value::<Effect>(item.clone()) {
+                Ok(Effect::PreloadTiles { textures })
+                    if op != ops::START
+                        || textures.is_empty()
+                        || textures.len() > 128
+                        || textures.iter().any(|path| {
+                            path.len() > 256
+                                || blockloom_plugin_api::id::validate_package_path(path).is_err()
+                        }) =>
+                {
+                    Outcome::Error {
+                        plugin: plugin.to_owned(),
+                        message: format!(
+                            "{op}: preload_tiles needs 1 to 128 relative image paths at world.start"
+                        ),
+                    }
+                }
                 Ok(Effect::Mesh(mesh)) if mesh.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", mesh.check().unwrap_err()),
@@ -1771,6 +1789,39 @@ mod tests {
                 }
             }]
         );
+    }
+
+    #[test]
+    fn preload_only_bounded_project_paths_at_start() {
+        let preload = |op, textures| {
+            effects_of(
+                "p",
+                op,
+                &json!({"effects":[{"effect":"preload_tiles","textures":textures}]}),
+                false,
+            )
+            .pop()
+            .unwrap()
+        };
+        assert!(matches!(
+            preload(ops::START, vec!["art/a.png"]),
+            Outcome::Effect {
+                effect: Effect::PreloadTiles { .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            preload("tick", vec!["art/a.png"]),
+            Outcome::Error { .. }
+        ));
+        for paths in [
+            vec![],
+            vec!["/a.png"],
+            vec!["../a.png"],
+            vec!["ok.png"; 129],
+        ] {
+            assert!(matches!(preload(ops::START, paths), Outcome::Error { .. }));
+        }
     }
 
     #[test]

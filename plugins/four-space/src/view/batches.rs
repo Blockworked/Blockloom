@@ -6,7 +6,7 @@ use crate::{
 };
 use glam::DVec4;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn color(hex: &str) -> [f32; 3] {
     [1, 3, 5].map(|i| {
@@ -80,6 +80,10 @@ impl Domain {
     pub(crate) fn meshes(&mut self, fixed: bool, rebuild: bool) -> Result<Value> {
         let mut batches: [BTreeMap<Style, Pending>; 2] = Default::default();
         let scene = &self.scene;
+        let mut hidden_images = BTreeSet::new();
+        if rebuild {
+            hidden_images.extend(scene.textures.values());
+        }
         for leaf in scene.leaves()? {
             let mobile = leaf.root.role == Role::Moving;
             if !fixed && !mobile {
@@ -91,6 +95,12 @@ impl Domain {
             let cut = solid.cut(scene.slice);
             let tint = color(&node.color);
             let texture = scene.textures.get(&node.id);
+            if rebuild
+                && cut.visible()
+                && let Some(path) = texture
+            {
+                hidden_images.remove(path);
+            }
             let instanced = matches!(solid.shape, Shape::Ball { .. });
             if instanced {
                 let sets = &mut self.balls[usize::from(mobile)];
@@ -148,6 +158,9 @@ impl Domain {
             }
         }
         let mut effects = vec![];
+        if !hidden_images.is_empty() {
+            effects.push(json!({"effect":"preload_tiles","textures":hidden_images}));
+        }
         for (i, group) in batches.into_iter().enumerate() {
             if i == 0 && !fixed {
                 continue;

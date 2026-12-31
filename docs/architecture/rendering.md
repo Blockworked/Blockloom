@@ -149,8 +149,14 @@ Keep the previous preview's repeating images by source handle so the
 replacement can draw immediately. Between updates, keep at most 128 older
 tiles with at most 32 MiB of source and tile pixel data for surfaces that
 move back into view. The normal asset events still refresh a reimported
-image. A clear without a new preview drops these handles. First loads
-and cache misses still wait for the image.
+image. A clear without a new preview drops these handles.
+
+At `world.start`, `{"effect":"preload_tiles","textures":["art/grid.png"]}`
+requests between 1 and 128 project-relative paths, up to 256 bytes each.
+It uses the same repeating image cache as the meshes. Four space requests
+images used only outside the initial slice. No geometry, collider or pick
+target is created. Loads are asynchronous. Surfaces shown before a load
+or reimport completes can still wait for the image.
 
 ## Replacing plugin geometry
 

@@ -95,6 +95,7 @@ impl LodBridge {
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 #[allow(clippy::large_enum_variant)]
 pub enum MeshOp {
+    PreloadTiles(Vec<String>),
     BeforeSolve {
         plugin: String,
         names: Vec<String>,
@@ -254,6 +255,7 @@ impl PluginHost {
 #[cfg(feature = "plugins")]
 #[allow(clippy::large_enum_variant)]
 enum Applied {
+    PreloadTiles(Vec<String>),
     MeshBeforeSolve {
         plugin: String,
         names: Vec<String>,
@@ -397,6 +399,7 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                     args: args.iter().map(event_arg).collect(),
                 },
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
+                Effect::PreloadTiles { textures } => Applied::PreloadTiles(textures),
                 Effect::MeshHandoff(change) => Applied::Handoff { plugin, change },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
@@ -472,6 +475,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 actor,
             }),
             Applied::Mesh { .. }
+            | Applied::PreloadTiles(_)
             | Applied::MeshMass { .. }
             | Applied::MeshBeforeSolve { .. }
             | Applied::Handoff { .. }
@@ -490,6 +494,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                     message: "a plugin drew a mesh, which only a 3D game can show".to_string(),
                 });
             }
+            Applied::PreloadTiles(paths) => engine.plugins.meshes.push(MeshOp::PreloadTiles(paths)),
             Applied::Mesh { plugin, mesh } => {
                 engine.plugins.meshes.push(MeshOp::Put { plugin, mesh })
             }

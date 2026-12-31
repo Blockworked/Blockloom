@@ -484,6 +484,16 @@ pub fn sync(
         let fresh = created.take();
         match op {
             MeshOp::BeforeSolve { .. } => continue,
+            MeshOp::PreloadTiles(paths) => {
+                for path in paths {
+                    textures.image(
+                        engine.project_dir.as_deref(),
+                        &mut state.materials,
+                        &path,
+                        true,
+                    );
+                }
+            }
             MeshOp::Mass { plugin, mass } => {
                 mass::apply(&mut commands, &state, plugin, mass, fresh);
             }

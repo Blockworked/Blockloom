@@ -334,6 +334,54 @@ fn apply(cache: &mut BTreeMap<String, MeshSubmission>, value: Value) {
 }
 
 #[test]
+fn cold_hidden_materials_request_images_without_drawing_or_picking() {
+    let mut d = Domain::default();
+    let ball = Shape::Ball { radius: 30. };
+    let mut s = Space {
+        nodes: vec![
+            object("One", ball, V::ZERO),
+            object(
+                "Two",
+                Shape::Box {
+                    half: V::splat(30.),
+                },
+                V::W * 100.,
+            ),
+            object("Three", ball, V::W * -100.),
+        ],
+        hints: false,
+        slice: -200.,
+        ..Default::default()
+    };
+    for (id, file) in [("One", "a.png"), ("Two", "a.png"), ("Three", "b.png")] {
+        s.textures.insert(id.into(), file.into());
+    }
+    let ray = [0., 0., 4., 0., 0., -1., 6.];
+    for preview in [false, true] {
+        let mut request = start(&s);
+        request["preview"] = json!(preview);
+        let output = d.call("world.start", &request).unwrap();
+        assert_eq!(
+            output,
+            json!({"effects":[{"effect":"preload_tiles","textures":["a.png","b.png"]}]})
+        );
+        assert!(d.scene.pick(ray).unwrap().is_none());
+    }
+    let output = d
+        .call("run.view", &json!({"slice":100,"hints":false}))
+        .unwrap();
+    assert_eq!(output["effects"].as_array().unwrap().len(), 1);
+    assert_eq!(output["effects"][0]["texture"], "a.png");
+    assert_eq!(d.scene.pick(ray).unwrap().as_deref(), Some("Two"));
+    s.slice = 100.;
+    let output = d.call("world.start", &start(&s)).unwrap();
+    assert_eq!(
+        output["effects"][0],
+        json!({"effect":"preload_tiles","textures":["b.png"]})
+    );
+}
+
+#[test]
 fn material_replacement_hidden_projection_slot_retirement_and_restart() {
     let mut d = Domain::default();
     let cube = Shape::Box {

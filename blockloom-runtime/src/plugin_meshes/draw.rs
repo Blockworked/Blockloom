@@ -17,6 +17,26 @@ pub(crate) struct Textures<'w> {
 }
 
 impl Textures<'_> {
+    pub(super) fn image(
+        &mut self,
+        dir: Option<&Path>,
+        cache: &mut Materials,
+        path: &str,
+        tile: bool,
+    ) -> Option<Handle<Image>> {
+        let server = self.server.as_deref()?;
+        let source = cache
+            .textures
+            .entry(path.to_owned())
+            .or_insert_with(|| server.load(crate::world::asset_path(dir, path)))
+            .clone();
+        if tile && let (Some(arrays), Some(pool)) = (self.arrays.as_mut(), self.images.as_ref()) {
+            Some(arrays.tile(source, pool))
+        } else {
+            Some(source)
+        }
+    }
+
     pub(super) fn clear(&mut self, preview: bool) {
         let Some(arrays) = self.arrays.as_mut() else {
             return;
@@ -215,22 +235,7 @@ impl Draw<'_> {
         }
         let texture = self
             .texture
-            .zip(textures.server.as_deref())
-            .map(|(path, server)| {
-                let source = cache
-                    .textures
-                    .entry(path.to_owned())
-                    .or_insert_with(|| server.load(crate::world::asset_path(dir, path)))
-                    .clone();
-                if self.tile
-                    && let (Some(arrays), Some(pool)) =
-                        (textures.arrays.as_mut(), textures.images.as_ref())
-                {
-                    arrays.tile(source, pool)
-                } else {
-                    source
-                }
-            });
+            .and_then(|path| textures.image(dir, cache, path, self.tile));
         let key = (bits, texture.as_ref().map(Handle::id), self.blend);
         let handle = cache
             .standard

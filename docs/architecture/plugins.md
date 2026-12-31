@@ -362,6 +362,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `MeshSubmission` wraps the same flat payload with an optional
   `tile_texture` flag. This gives a single texture repeating UVs and nearest
   magnification while other uses of the same file keep their own sampler.
+  At `world.start`, `preload_tiles` requests repeating images for surfaces
+  that first appear later. See [plugin texture sampling](rendering.md#plugin-texture-sampling).
   `blend` (opaque, cutout as `AlphaMode::Mask(0.5)`, translucent or guide as `Blend`)
   picks the alpha mode, and `texture_layers` plus a `layers` index per vertex
   draw through `plugin_arrays.rs` (an `ArrayMaterial`: the layer rides
