@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Drive the native bridge across independent processes in a disposable profile."""
 
+import hashlib
+from itertools import permutations
 import json
 import os
 from pathlib import Path
@@ -172,6 +174,49 @@ def evidence(player, root):
     print("Blocked binding, cancel, fresh readiness and ACK, spend once and return passed")
 
 
+def disk_failures(player, root):
+    run, heads = driver(player, root, "bridge")
+    family = heads.parent
+    run("save", "fork=Child", "break", new=True)
+    previous = heads.read_bytes()
+    staging = family / ".abandoned"
+    staging.write_bytes(previous)
+    if sys.platform.startswith("linux") and os.geteuid() != 0:
+        for target, mode, action in [(heads, 0, "save"), (family, 0o500, "delete=1")]:
+            original = target.stat().st_mode
+            target.chmod(mode)
+            try:
+                run(action, error="Checkpoint storage error")
+            finally:
+                target.chmod(original)
+            for _ in range(2):
+                assert run()[0]["branch"] == 2
+                assert heads.read_bytes() == previous
+        print("Denied actual reads and directory writes. Two reopens preserved the original bytes.")
+    else:
+        print("Filesystem permission checks require an unprivileged Linux account.")
+    run("delete=1")
+    retained = heads.read_bytes()
+    for _ in range(2):
+        child, = run()
+        assert child["room"]["broken"] and child["room"]["coins"] == 1
+        assert child["origin"] == {"Fork": {"branch": 1, "turn": 0}}
+    for missing in [True, False]:
+        data = json.loads(retained[32:])
+        if missing:
+            data["branches"][0]["checkpoints"] = []
+        else:
+            data["branches"][1]["origin"]["Fork"]["branch"] = 2
+        body = json.dumps(data, separators=(",", ":")).encode()
+        damaged = hashlib.sha256(body).digest() + body
+        heads.write_bytes(damaged)
+        for _ in range(2):
+            run("save", error="Invalid checkpoint history")
+        run(new=True, error="Cannot create")
+        assert heads.read_bytes() == damaged and staging.read_bytes() == previous
+    print("Retirement, missing pinned record and cycle checks passed. A valid abandoned file stayed untouched.")
+
+
 def occurrence(player, root):
     run, heads = driver(player, root, "bridge")
     rows = run("save", "fork=Twin", "save", "switch=1", "fork=Twin", "save",
@@ -261,6 +306,44 @@ def observed_moves(player, root):
     print("Opposite observations chose distinct local actions. Both sources and payouts stayed fixed.")
 
 
+def interleavings(player, root):
+    total = 0
+    # One import, plus either a cut and two ticks or four steps and one tick.
+    for move, count, ticks, coins, kind in [("cut", 1, 2, 1, "Diverted"),
+                                            ("right", 4, 1, 3, "Delivered")]:
+        for order in sorted(set(permutations([move] * count + ["advance"] * ticks + ["observe"]))):
+            total += 1
+            run, _ = driver(player, root / str(total), "supply")
+            keys = ["advance", "advance", "save", "fork=Copy"]
+            for action in order:
+                keys.extend(["archive", "import"] if action == "observe" else [action])
+            rows = run(*keys, "save", "fork=Copy", new=True)
+            past = rows[3]["room"]
+            state = rows[-1]["room"]
+            assert state == rows[-2]["room"] and state["coins"] == coins
+            assert state["supply"]["tick"] == 2 + ticks and state["supply"]["stock"] == 2
+            paid = state["route"][kind]
+            assert paid["point"] == {"branch": 2, "turn": len(order) - order[::-1].index(move)}
+            note = rows[-1]["observation"]
+            assert note == rows[-2]["observation"]
+            assert note["source"]["point"] == {"branch": 1, "turn": 2}
+            assert note["recipient"] == {"branch": 2, "turn": order.index("observe") + 1}
+            assert paid["id"] not in [note["id"], note["source"]["id"]]
+            travel = run("bind", "depart=1", "ready", "activate", "acknowledge", "spend",
+                         "depart=2", "ready", "activate", "acknowledge", "advance", "save",
+                         "depart=3", "ready", "activate", "acknowledge")
+            assert travel[5]["room"] == past and travel[6]["spent"] is not None
+            assert travel[10]["room"] == state and travel[11]["room"]["supply"]["tick"] == 3 + ticks
+            assert travel[-1]["room"] == state and travel[-1]["observation"] == note
+            cold, ack, archive, close = run("acknowledge", "evidence", "close")
+            assert cold["controls"] == 0 and ack["controls"] == close["controls"] == 1
+            assert close["observation"] == note and archive["display"] == past
+            assert close["spent"] == travel[6]["spent"] and close["room"] == state
+            run("acknowledge", "spend", error="Ticket unavailable")
+    assert total == 42
+    print("42 event orderings preserved payout, evidence and one spend across three branches")
+
+
 def supply(player, root):
     run, heads = driver(player, root, "supply")
     run("advance", "advance", "save", "fork=Depot", "advance", new=True)
@@ -288,8 +371,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="bridge-") as directory:
         root = Path(directory)
         check(player, root / "bridge")
+        disk_failures(player, root / "disk")
         evidence(player, root / "observation")
         occurrence(player, root / "occurrence")
         round_trips(player, root / "return")
         observed_moves(player, root / "decisions")
         supply(player, root / "supply")
+        if "--interleavings" in sys.argv[2:]:
+            interleavings(player, root / "orders")
