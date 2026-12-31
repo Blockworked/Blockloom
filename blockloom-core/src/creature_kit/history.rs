@@ -1,4 +1,6 @@
 //! Append-only revisions. A draft has one exact base and one frozen payload.
+mod files;
+use files::Files;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 use crate::{pack::GamePack, project};
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,9 @@ fn revision(path: &Path) -> Result<String> {
     if project::project_file(dir).try_exists()? {
         let p = project::read_project_dir(dir)?;
         hash(&mut h, &serde_json::to_vec(&p.scenes)?);
+        Files::read(dir)?.hash(&mut h);
+    } else if dir.join("surfaces.json").try_exists()? {
+        Files::read(dir)?.hash(&mut h);
     }
     Ok(format!("{:x}", h.finalize()))
 }
@@ -61,6 +66,7 @@ struct Snapshot {
     pack: String,
     rig: String,
     base: String,
+    files: Files,
 }
 impl Snapshot {
     fn read(dir: &Path) -> Result<Self> {
@@ -73,6 +79,7 @@ impl Snapshot {
             pack: read("game.pack")?,
             rig: read("rig.json")?,
             base: read("base.json")?,
+            files: Files::read(dir)?,
         })
     }
     fn digest(&self) -> String {
@@ -80,6 +87,7 @@ impl Snapshot {
         for s in [&self.source, &self.pack, &self.rig, &self.base] {
             hash(&mut h, s.as_bytes());
         }
+        self.files.hash(&mut h);
         format!("{:x}", h.finalize())
     }
     fn current(&self, dir: &Path, digest: &str) -> Result<()> {
@@ -91,6 +99,11 @@ impl Snapshot {
         }
         Ok(())
     }
+}
+
+/// Preserve project assets in a private draft, including earlier baked looks.
+pub fn copy_assets(from: &Path, draft: &Path) -> Result<()> {
+    Files::read(from)?.write(draft)
 }
 
 pub fn freeze(dir: &Path, base: Option<Base>, rig: &str) -> Result<String> {
@@ -122,6 +135,7 @@ pub fn stage(dir: &Path, digest: &str, out: &Path) -> Result<PathBuf> {
     fs::write(folder.join("recipe.json"), &review.source)?;
     fs::write(folder.join("rig.json"), &review.rig)?;
     fs::write(folder.join("base.json"), &review.base)?;
+    review.files.write(&folder)?;
     let loaded = project::read_project_dir(&folder)?;
     if loaded.scenes != game.project.scenes || loaded.physics != game.project.physics {
         return Err("Reopen mismatch: inspect the saved project".into());
@@ -182,6 +196,7 @@ pub fn undo(dir: &Path, out: &Path) -> Result<()> {
         fs::copy(previous.join("game.pack"), out.join("game.pack"))?;
     }
     base.check()?;
+    copy_assets(previous, out)?;
     let older = serde_json::from_slice(&fs::read(previous.join("base.json"))?)?;
     seal(out, older, &rig)?;
     Ok(())

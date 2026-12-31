@@ -4,6 +4,7 @@ pub mod family;
 pub mod history;
 pub mod provider;
 pub mod refs;
+pub mod surface;
 use crate::{project::Project, scene::Visual};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -76,6 +77,15 @@ impl Rig {
 
     /// Follow the actual persisted bindings through the selected scene.
     pub fn verify(&self, project: &Project, required: &[(&str, Function)]) -> Result<(), String> {
+        self.verify_surfaces(project, required, &BTreeSet::new())
+    }
+
+    fn verify_surfaces(
+        &self,
+        project: &Project,
+        required: &[(&str, Function)],
+        painted: &BTreeSet<String>,
+    ) -> Result<(), String> {
         use Profile::*;
         let scene = project.active_scene();
         if self.family.is_empty()
@@ -121,7 +131,8 @@ impl Rig {
                 || !a.components.colliders().all(|c| {
                     c.enabled
                         && !c.trigger
-                        && matches!(c.geometry, crate::physics::ColliderGeometry::FromLook)
+                        && (painted.contains(path)
+                            || matches!(c.geometry, crate::physics::ColliderGeometry::FromLook))
                 })
             {
                 return Err(format!(
@@ -139,6 +150,14 @@ impl Rig {
                 return Err(format!(
                     "Ambiguous actor for {path}: give it a unique name and id"
                 ));
+            }
+            if painted.contains(path) {
+                if !surface::binding(a, self.profile) {
+                    return Err(format!(
+                        "{path} lost its surface or solid: restore the matching sprite polygon or model mesh"
+                    ));
+                }
+                continue;
             }
             let supported = match (self.profile, a.visual()) {
                 (Smooth, Some(Visual::Cuboid { .. }))
