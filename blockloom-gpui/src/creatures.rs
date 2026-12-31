@@ -1,6 +1,7 @@
 //! Studio front end to the offline creature graph and the local review transaction.
 mod draft;
 mod stage;
+mod surfaces;
 mod view;
 use crate::{Editor, backend::Command, dialogs::Content, frame};
 use blockloom_core::creature_kit::family::Family;
@@ -39,7 +40,7 @@ enum FieldId {
 }
 enum Request {
     Load(String),
-    Preview(Family),
+    Preview(Value),
     Apply,
 }
 
@@ -56,7 +57,9 @@ pub(super) struct Panel {
     pending: Option<(u64, Request)>,
     review: String,
     copy: bool,
-    ready: Option<(Family, String, String)>,
+    ready: Option<(Value, String, String)>,
+    paint: Option<surfaces::Paint>,
+    paint_mode: bool,
     error: String,
     started: Instant,
     stopped: Option<f32>,
@@ -131,6 +134,9 @@ impl Panel {
             });
             cx.subscribe(&field, move |this, _, event: &ControlEvent, cx| {
                 if matches!(event, ControlEvent::Edited(_)) {
+                    if this.paint.is_some() {
+                        return;
+                    }
                     let value = this.text(id, cx);
                     this.edit(cx, |d| match id {
                         FieldId::Name => d.edit(|f, _| {
@@ -159,6 +165,8 @@ impl Panel {
             review: String::new(),
             copy: false,
             ready: None,
+            paint: None,
+            paint_mode: false,
             error: String::new(),
             started: Instant::now(),
             stopped: None,
@@ -204,6 +212,12 @@ impl Panel {
         }
         cx.notify();
     }
+    fn recipe(&self) -> Value {
+        match &self.paint {
+            Some(p) => json!(&p.book),
+            None => json!(&self.draft.family),
+        }
+    }
     fn request(&mut self, request: Request, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
@@ -213,7 +227,7 @@ impl Panel {
         let mut args = json!({"_creature":id,"review":self.review});
         let cmd = match &request {
             Request::Load(path) => {
-                args = json!({"_creature":id,"expectedProject":path});
+                args = json!({"_creature":id,"expectedProject":path,"surfaces":self.paint_mode});
                 "creature_status"
             }
             Request::Preview(f) => {
@@ -225,7 +239,7 @@ impl Panel {
                 let Some((family, token, _)) = &self.ready else {
                     return;
                 };
-                if family != &self.draft.family {
+                if *family != self.recipe() {
                     return;
                 }
                 args["family"] = json!(family);
@@ -257,16 +271,25 @@ impl Panel {
             Request::Load(_) => {
                 self.review = string("review")?;
                 self.copy = value["copy"] == true;
+                if value["surfaces"] == true {
+                    let paint = surfaces::Paint::open(&value)?;
+                    self.fill(FieldId::Seed, "25", cx);
+                    self.paint = Some(paint);
+                    return Ok(());
+                }
                 self.draft = Draft::new(
                     serde_json::from_value(value["family"].clone()).map_err(|e| e.to_string())?,
                 );
                 self.load_fields(cx);
             }
             Request::Preview(f) => {
-                if f != self.draft.family {
+                if f != self.recipe() {
                     return Err("Draft changed: review it again".into());
                 }
                 self.ready = Some((f, string("token")?, string("path")?));
+                if let Some(p) = &mut self.paint {
+                    p.cost = value["cost"].clone();
+                }
                 self.page = Page::Review;
             }
             Request::Apply => {
@@ -292,6 +315,9 @@ pub(super) fn size(window: &Window) -> (f64, f64) {
 
 impl Editor {
     pub(super) fn open_creatures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_kit(false, window, cx);
+    }
+    pub(super) fn open_kit(&mut self, surfaces: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some() || self.checkout_pending.is_some() {
             return;
         }
@@ -301,9 +327,15 @@ impl Editor {
             .unwrap_or_default()
             .to_owned();
         let body = cx.new(|cx| Panel::new(self.kit.clone(), self.commands.clone(), window, cx));
+        body.update(cx, |p, _| p.paint_mode = surfaces);
         let (width, content_height) = size(window);
         let spec = Dialog {
-            title: "Creature kit".into(),
+            title: if surfaces {
+                "Creature surfaces"
+            } else {
+                "Creature kit"
+            }
+            .into(),
             width,
             content_height,
             buttons: vec![],

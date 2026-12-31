@@ -4,25 +4,25 @@ use blockloom_core::creature_kit::family::{
 };
 use blockstitch_gpui::list_scroll::ListScroll;
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_wrap().gap_1().items_center()
 }
-fn stack() -> Div {
+pub(super) fn stack() -> Div {
     div().flex().flex_col().gap_2()
 }
-fn title(label: impl Into<SharedString>) -> Div {
+pub(super) fn title(label: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(label.into())
 }
 
 impl Panel {
-    fn caption(&self, label: impl Into<SharedString>) -> Div {
+    pub(super) fn caption(&self, label: impl Into<SharedString>) -> Div {
         div()
             .whitespace_normal()
             .text_size(px(12.))
             .text_color(self.kit.c("textDim"))
             .child(label.into())
     }
-    fn button(
+    pub(super) fn button(
         &self,
         id: impl Into<SharedString>,
         label: &'static str,
@@ -481,7 +481,8 @@ impl Panel {
 
     fn review(&self) -> Div {
         let mut page = stack().child(title("Save a new project"));
-        if let Some((f, _, path)) = &self.ready {
+        if let Some((_, _, path)) = &self.ready {
+            let f = &self.draft.family;
             page=page.child(div().whitespace_normal().child(path.clone()))
                 .child(self.caption(format!("{} parts, seed {}, {:?}.",f.parts.len(),f.seed,f.action)))
                 .child(self.caption(f.prompt()))
@@ -547,15 +548,18 @@ impl Panel {
             )
     }
 
-    fn footer(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn footer(&self, cx: &Context<Self>) -> Div {
         let verifying = self.page == Page::Review;
         let can = self.pending.is_none()
-            && self.draft.editable()
+            && self
+                .paint
+                .as_ref()
+                .map_or_else(|| self.draft.editable(), |p| p.ready())
             && !self.review.is_empty()
             && if verifying {
                 self.ready.is_some()
             } else {
-                !self.draft.family.parts.is_empty()
+                self.paint.is_some() || !self.draft.family.parts.is_empty()
             };
         let label = if verifying {
             "Accept and save"
@@ -591,7 +595,7 @@ impl Panel {
                         let request = if verifying {
                             Request::Apply
                         } else {
-                            Request::Preview(this.draft.family.clone())
+                            Request::Preview(this.recipe())
                         };
                         this.request(request, cx);
                     }))
@@ -605,6 +609,9 @@ impl Render for Panel {
         let (w, h) = super::size(window);
         let width = (w as f32 - 48.).max(266.);
         let height = (h as f32 - 124.).max(200.);
+        if self.paint.is_some() {
+            return self.paint_view(window, cx, width, height);
+        }
         let shown = self.draft.shown();
         let mut frame = stack()
             .size_full()
