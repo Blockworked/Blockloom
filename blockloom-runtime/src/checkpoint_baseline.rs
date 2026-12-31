@@ -13,25 +13,34 @@ use std::{env, fs, process::Command};
 
 // The ordinary save resolver reads the environment. Never change it in a test thread.
 fn isolated(name: &str, check: impl FnOnce()) {
+    isolated_runs(name, 1, |_| check());
+}
+
+fn isolated_runs(name: &str, runs: usize, check: impl FnOnce(usize)) {
     let Ok(token) = env::var("BLOCKLOOM_BASELINE_CHILD") else {
         let token = blockloom_core::sync::new_session();
         let root = env::temp_dir().join(format!("loom-baseline-{token}"));
         fs::create_dir(&root).unwrap();
-        let status = Command::new(env::current_exe().unwrap())
-            .args(["--exact", &format!("checkpoint_baseline::{name}")])
-            .env("BLOCKLOOM_BASELINE_CHILD", token)
-            .env("BLOCKLOOM_DATA_DIR", &root)
-            .status()
-            .unwrap();
-        assert!(status.success() && root.join("checked").is_file());
+        for run in 0..runs {
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--exact", &format!("checkpoint_baseline::{name}")])
+                .env("BLOCKLOOM_BASELINE_CHILD", &token)
+                .env("BLOCKLOOM_BASELINE_RUN", run.to_string())
+                .env("BLOCKLOOM_DATA_DIR", &root)
+                .status()
+                .unwrap();
+            assert!(status.success() && root.join(format!("checked-{run}")).is_file());
+        }
         fs::remove_dir_all(root).unwrap();
         return;
     };
     let root = env::temp_dir().join(format!("loom-baseline-{token}"));
     assert_eq!(blockloom_core::project::data_dir(), root.join("blockloom"));
     blockloom_core::init();
-    check();
-    fs::write(root.join("checked"), name).unwrap();
+    let run: usize = env::var("BLOCKLOOM_BASELINE_RUN").unwrap().parse().unwrap();
+    assert!(run < runs);
+    check(run);
+    fs::write(root.join(format!("checked-{run}")), name).unwrap();
 }
 
 fn loaded(project: &Project) -> Engine {
@@ -74,6 +83,60 @@ fn select(app: &mut App, branch: Option<&'static str>) {
         engine.save_branch = branch.map(str::to_owned);
         world::load_saved_data(&mut engine);
     }
+}
+
+#[test]
+fn ordinary_legacy_slots() {
+    isolated_runs("ordinary_legacy_slots", 3, |run| {
+        // Literal pre-checkpoint files, independent of today's serializer and path resolver.
+        let mut project = Project::starter("Depot", Mode::TwoD);
+        project.id = "bc24a7413a49475c997e3ba6e032a7df".into();
+        project.create_global("stock").unwrap();
+        let data = blockloom_core::project::data_dir();
+        let dir = data.join("saves");
+        let author = dir.join(format!("{}.json", project.id));
+        let night = dir.join(format!("{}__night.json", project.id));
+        let original = r#"{"globals":{"stock":{"kind":"Number","value":8.0}},"actors":{}}"#;
+        let named = r#"{"globals":{"stock":{"kind":"Number","value":12.0}},"actors":{"former":{"flag":{"kind":"Bool","value":true}}},"encounter_credits":{"former":9}}"#;
+        if run == 0 {
+            fs::create_dir_all(&dir).unwrap();
+            assert!(!author.exists() && !night.exists());
+            fs::write(&author, original).unwrap();
+            fs::write(&night, named).unwrap();
+        }
+        let mut engine = loaded(&project);
+        world::load_saved_data(&mut engine);
+        assert_eq!(engine.variables.read("", "stock"), Evaluated::Number(8.));
+        assert_eq!(engine.save_path, author);
+        assert_eq!(engine.save_slots, ["default", "night"]);
+        world::apply_save_slot_switch(&mut engine, "", "NIGHT");
+        assert_eq!(engine.save_path, night);
+        assert_eq!(
+            engine.variables.read("", "stock"),
+            Evaluated::Number(if run == 0 { 12. } else { 13. })
+        );
+        if run == 0 {
+            assert_eq!(fs::read_to_string(&night).unwrap(), named);
+            engine.running = true;
+            engine.variables.write("", "stock", Evaluated::Number(13.));
+            let mut app = App::new();
+            app.insert_engine(engine);
+            app.insert_resource(PendingEffects(vec![Effect::SaveVariable {
+                actor: String::new(),
+                name: "stock".into(),
+                clear: false,
+            }]));
+            app.add_systems(Update, world::apply_saved_data);
+            app.update();
+        }
+        let saved = save::read(&night).unwrap();
+        assert_eq!(saved.globals["stock"], Evaluated::Number(13.));
+        assert_eq!(saved.actors["former"]["flag"], Evaluated::Bool(true));
+        assert_eq!(saved.encounter_credits["former"], 9);
+        assert_eq!(fs::read_to_string(&author).unwrap(), original);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert!(!data.join("checkpoints").exists());
+    });
 }
 
 #[test]

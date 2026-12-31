@@ -284,13 +284,26 @@ fn travel(game: &mut Player, transfer: Transfer) {
 enum Probe {
     Mark,
     Departure,
+    SettledDeparture,
 }
 
 impl Probe {
     fn command(self, book: &SupplyBook) -> Change<Step> {
         match self {
             Self::Mark => Change::Save,
-            Self::Departure => Change::Travel(depart(book)),
+            Self::Departure | Self::SettledDeparture => Change::Travel(depart(book)),
+        }
+    }
+
+    fn endpoints(self, book: &mut SupplyBook, extra: u64) {
+        bind(book, extra);
+        if matches!(self, Self::SettledDeparture) {
+            for _ in 0..2 {
+                while book.live(book.selected).unwrap().state.pending_steps() > 0 {
+                    step(book, Change::Play(Step::Advance), Access::Import);
+                }
+                ride(book);
+            }
         }
     }
 
@@ -308,9 +321,9 @@ impl Probe {
         let n = cuts.len();
         let mark_size = match self {
             Self::Mark => size(cuts.last().unwrap()),
-            Self::Departure => 0,
+            Self::Departure | Self::SettledDeparture => 0,
         };
-        bind(&mut estimate, 0);
+        self.endpoints(&mut estimate, 0);
         let changing = |b: &SupplyBook| size(&(&b.ticket, &b.last_request, &b.custody, b.selected));
         let fixed = size(&estimate) + CHECKSUM - changing(&estimate);
         let mut journeys = 0;
@@ -336,7 +349,7 @@ impl Probe {
         for i in 0..n {
             mark(&mut actual, i, extra);
         }
-        bind(&mut actual, extra);
+        self.endpoints(&mut actual, extra);
         for _ in 0..journeys {
             ride(&mut actual);
         }
@@ -350,13 +363,17 @@ impl Probe {
 
     fn prepare(self, dir: &Path, project: &str, target: u64) {
         // Bootstrap below the ordinary reserve. Cross it with real on-disk departures.
-        let warmup = if matches!(self, Self::Departure) && target > NORMAL {
+        let ceiling = match self {
+            Self::SettledDeparture => CAP - 2 * disk::TRIP,
+            _ => NORMAL,
+        };
+        let warmup = if !matches!(self, Self::Mark) && target > ceiling {
             4
         } else {
             0
         };
         let actual = self.prefix(project, target, warmup);
-        assert!(size(&actual) + CHECKSUM <= NORMAL);
+        assert!(size(&actual) + CHECKSUM <= ceiling);
         drop(disk::Store::create(dir, &actual, &|| true).unwrap());
         drop(actual);
         if warmup != 0 {
@@ -478,6 +495,68 @@ fn deliver(game: &mut Player) {
         );
         let world = &game.head().state.supply;
         assert_eq!((world.tick(), world.stock()), (tick, stock));
+    }
+}
+
+#[test]
+#[ignore = "writes full 8 MiB families"]
+fn actual_final_departure_with_only_the_trip_reserve() {
+    let limit = CAP - disk::TRIP;
+    for target in [limit - 1, limit, limit + 1] {
+        let root = scratch();
+        let dir = root.path().join("family");
+        Probe::SettledDeparture.prepare(&dir, "test", target);
+        let mut game = open(&dir);
+        travel(&mut game, Acknowledge);
+        projected(&game, Probe::SettledDeparture, target);
+        let before = heads(&dir);
+        let states = serde_json::to_vec(game.branches()).unwrap();
+        let ticket = game.ticket();
+        let result = game.commit(&ticket, Change::Travel(depart(&game.book)));
+        if target > limit {
+            assert!(result.unwrap_err().contains("another trip"));
+            assert_eq!(game.ticket(), ticket);
+            assert!(heads(&dir) == before);
+            assert!(game.controlled() && game.spendable());
+            continue;
+        }
+        assert_eq!(result, Ok(Outcome::Applied));
+        assert_eq!(heads(&dir).len() as u64, target);
+        assert!(game.custody().holder().is_none() && !game.spendable());
+        drop(game);
+        let mut game = open(&dir);
+        travel(&mut game, Ready);
+        drop(game);
+        let mut game = open(&dir);
+        assert!(!game.ready());
+        travel(&mut game, Ready);
+        travel(&mut game, if target == limit { Activate } else { Cancel });
+        assert!(!game.controlled() && !game.spendable());
+        drop(game);
+        let mut game = open(&dir);
+        travel(&mut game, Acknowledge);
+        assert!(game.controlled() && game.spendable());
+        let expected = if target == limit { ROOT } else { CHILD };
+        assert_eq!(game.custody().holder(), Some(expected));
+        travel(&mut game, Spend);
+        let receipt = game.custody().spent_at().unwrap();
+        assert_eq!(receipt.point.branch, expected);
+        drop(game);
+        for _ in 0..2 {
+            let mut game = open(&dir);
+            travel(&mut game, Acknowledge);
+            assert_eq!(game.custody().spent_at(), Some(receipt));
+            assert!(game.controlled() && !game.spendable());
+            let ticket = game.ticket();
+            assert!(game.commit(&ticket, Change::Travel(Spend)).is_err());
+            assert!(
+                game.commit(&ticket, Change::Travel(depart(&game.book)))
+                    .is_err()
+            );
+            assert_eq!(game.ticket(), ticket);
+            assert_eq!(serde_json::to_vec(game.branches()).unwrap(), states);
+            assert!(heads(&dir).len() as u64 <= CAP);
+        }
     }
 }
 

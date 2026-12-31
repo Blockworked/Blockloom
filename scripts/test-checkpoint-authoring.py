@@ -54,6 +54,20 @@ def accepted(path, revision, key):
           f"{key} at revision {revision}")
 
 
+def check_hud(name, *phrases):
+    # Opt in to OCR when ImageMagick and Tesseract are available on the test host.
+    output = os.environ.get("LOOM_HUD_EVIDENCE")
+    if not output:
+        return
+    win, = window()
+    path = Path(output) / (name + ".png")
+    subprocess.run(["import", "-window", win, path], check=True)
+    text = subprocess.check_output(["tesseract", path, "stdout", "--psm", "6"],
+                                   text=True, timeout=15)
+    for phrase in phrases:
+        assert phrase in " ".join(text.lower().split()), (name, phrase, text)
+
+
 def bridge_window(player, root):
     heads = root / "blockloom/checkpoints/bridge/heads"
 
@@ -113,6 +127,37 @@ def bridge_window(player, root):
         finally:
             stop(child)
     print("Bridge keys, concurrent writer refusal and two more window launches preserved every branch.")
+    before = heads.read_bytes()
+    child = start()
+    try:
+        focus()
+        check_hud("unbound", "press t to set up travel")
+        press("t")
+        check_hud("before-bind", "permanently disables forks", "switching and deletion",
+                  "enter binds", "esc cancels", "only way to change branches")
+        assert heads.read_bytes() == before
+        press("Escape")
+        check_hud("after-decline", "press t to set up travel")
+        assert window() and heads.read_bytes() == before
+        press("t")
+        accepted(heads, revision + 1, "Return")
+        assert check(3, revision + 1) == branches
+        bound = heads.read_bytes()
+        assert book(heads)["custody"]["issued"]["point"]["branch"] == 3
+        # The current head has no bookmark. The permanent restriction still takes priority.
+        press("f")
+        check_hud("after-bind", "courier permanently bound", "no forks", "use t to travel")
+        assert heads.read_bytes() == bound
+        press("Escape")
+        assert child.wait(timeout=10) == 0
+    finally:
+        stop(child)
+    for command in ["fork=late", "switch=1", "delete=1"]:
+        result = subprocess.run([player, "--checkpoint-bridge", "--batch", command],
+                                capture_output=True, text=True, timeout=15)
+        assert result.returncode and "Courier permanently bound" in result.stderr, result
+        assert heads.read_bytes() == bound
+    print("Declining binding kept every byte. Bound forks, switches and deletion refused after restart.")
 
 
 def drive(shell, root):
@@ -372,4 +417,10 @@ if __name__ == "__main__":
                 proc.stdin.close()
                 proc.wait(timeout=20)
     else:
+        if "--verify-hud" in sys.argv:
+            sys.argv.remove("--verify-hud")
+            os.environ["LOOM_HUD_EVIDENCE"] = tempfile.mkdtemp(prefix="loom-hud-")
+            print("Courier prompt evidence in", os.environ["LOOM_HUD_EVIDENCE"], flush=True)
+        else:
+            os.environ.pop("LOOM_HUD_EVIDENCE", None)
         run(Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/blockloom-shell").resolve())
