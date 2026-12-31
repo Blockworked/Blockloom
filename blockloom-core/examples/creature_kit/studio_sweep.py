@@ -95,7 +95,7 @@ def main(opts):
                 for seed in ["control", *range(limit)]:
                     row = run_case(opts, form, seed, habitat, root)
                     if not writer:
-                        writer = csv.DictWriter(output, fieldnames=row)
+                        writer = csv.DictWriter(output, fieldnames=row, lineterminator="\n")
                         writer.writeheader()
                     writer.writerow(row)
                     output.flush()

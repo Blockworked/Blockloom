@@ -96,12 +96,13 @@ fn strand(a: &mut Actor, steps: Vec<K>) {
 fn on(a: &mut Actor, hat: K, steps: Vec<K>) {
     strand(a, [vec![hat], steps].concat())
 }
-fn run(a: &mut Actor, steps: Vec<K>) {
-    on(
-        a,
-        K::WhenSceneStarts,
-        vec![K::Forever { body: body(steps) }],
-    )
+const SENSE: &str = "Start sensing";
+const CARRY: &str = "Start handling";
+const BEAT: &str = "Start pulse";
+const FOLLOW: &str = "Start moving parts";
+
+fn run(a: &mut Actor, event: &str, steps: Vec<K>) {
+    on(a, listen(event), vec![K::Forever { body: body(steps) }])
 }
 fn set(name: &str, value: V) -> K {
     K::SetVariable {
@@ -203,15 +204,22 @@ pub(super) fn follow(a: &mut Actor, p: &Piece) {
             n(m.centre[i])
         }
     };
-    run(a, vec![go(axis(0), axis(1), n(p.depth))]);
+    run(a, FOLLOW, vec![go(axis(0), axis(1), n(p.depth))]);
 }
 pub(super) fn animate(a: &mut Actor) {
+    // Start readers and writers in explicit phases. Global hats can run in any actor order.
+    on(
+        a,
+        K::WhenSceneStarts,
+        [SENSE, CARRY, BEAT, FOLLOW].map(post).to_vec(),
+    );
     a.graph.variables.push(VariableDef {
         name: "Beat".into(),
         value: Evaluated::Number(0.),
     });
     run(
         a,
+        BEAT,
         vec![
             choose(
                 is("Phase", 6),
@@ -224,11 +232,12 @@ pub(super) fn animate(a: &mut Actor) {
     );
 }
 pub(super) fn support(a: &mut Actor, base: &str) {
-    run(a, vec![set("Firm ground", touching(base))]);
+    run(a, SENSE, vec![set("Firm ground", touching(base))]);
 }
 pub(super) fn eye(a: &mut Actor, item: &str, range: u16) {
     run(
         a,
+        SENSE,
         vec![set(
             "Eye in range",
             bin(Op::Lte, sensor("DistanceTo", vec![V::text(item)]), n(range)),
@@ -402,7 +411,7 @@ impl Plan<'_> {
         );
         // Legacy slots have just the checkpoint. Reject a recorded owner from a different rig.
         let known = |id: &str| either(is("Last holder", 0), eq(var("Last holder"), V::text(id)));
-        let mut init = vec![
+        let init = vec![
             K::WhenSceneStarts,
             set("Phase", n(0)),
             set("Extension", n(0)),
@@ -430,12 +439,18 @@ impl Plan<'_> {
                 all([is("Checkpoint", 2), known(self.dock)]),
                 [self.restore_at(self.end), vec![set("Phase", n(7))]].concat(),
             ),
-            wait(0.1),
         ];
-        init.push(K::Forever {
-            body: body(self.tick()),
-        });
         strand(seed, init);
+        on(
+            seed,
+            listen(CARRY),
+            vec![
+                wait(0.1),
+                K::Forever {
+                    body: body(self.tick()),
+                },
+            ],
+        );
         // The visible indication follows observed custody, including after reload.
         on(
             seed,

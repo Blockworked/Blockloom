@@ -210,3 +210,58 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    #[ignore = "build a native player and set BLOCKLOOM_KIT_PLAYER"]
+    fn freshly_bound_graphs_finish_on_the_same_ticks() -> Result<()> {
+        let player =
+            std::env::var_os("BLOCKLOOM_KIT_PLAYER").ok_or("Supply BLOCKLOOM_KIT_PLAYER")?;
+        let mut source: Family = serde_json::from_str(include_str!("books/bellroot.json"))?;
+        let scratch = tempfile::tempdir()?;
+        let path = scratch.path().join("game.pack");
+        let mut projects = std::collections::BTreeSet::new();
+        for (action, call) in [(Action::Lift, Call::Hold), (Action::Store, Call::Tap)] {
+            (source.action, source.call) = (action, call);
+            let mut reference = None;
+            for run in 0..5 {
+                let (mut game, _) = family::build(&source)?;
+                assert!(projects.insert(game.id.clone()));
+                if run % 2 == 1 {
+                    game.actors.reverse();
+                }
+                GamePack::new(game).write(&path)?;
+                let output = Command::new(&player)
+                    .env("BLOCKLOOM_DATA_DIR", scratch.path().join("profile"))
+                    .arg("--test")
+                    .arg(&path)
+                    .args(["--ticks", "1000"])
+                    .output()?;
+                let log = String::from_utf8(output.stdout)?;
+                assert!(
+                    output.status.success(),
+                    "{log} {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let mut ticks = Vec::new();
+                for line in log.lines().filter(|line| line.starts_with('{')) {
+                    let pass: Value = serde_json::from_str(line)?;
+                    assert_eq!(pass["passed"], true, "{log}");
+                    let t = pass["ticks"].as_u64().ok_or("Missing ticks")?;
+                    assert!(t > 0);
+                    ticks.push((pass["name"].as_str().unwrap().to_owned(), t));
+                }
+                ticks.sort();
+                assert_eq!(ticks.len(), 2);
+                assert_eq!(ticks[0].0, "Live response");
+                assert_eq!(ticks[1].0, "Unload and return");
+                assert_eq!(reference.get_or_insert_with(|| ticks.clone()), &ticks);
+            }
+        }
+        Ok(())
+    }
+}
