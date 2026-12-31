@@ -497,6 +497,15 @@ fn touches(shape: &dyn Shape, pose: &Pose, capsule: &Capsule) -> bool {
         let off = Vec3::new(a.x.abs() - half.x, over, a.z.abs() - half.z).max(Vec3::ZERO);
         return off.length_squared() <= capsule.radius * capsule.radius;
     }
+    // Parry has no answer for a whole Terrain, only for its triangles.
+    if let TypedShape::HeightField(field) = shape.as_typed_shape() {
+        let part = capsule.transform_by(&pose.inverse());
+        let mut found = false;
+        field.map_elements_in_local_aabb(&part.local_aabb(), &mut |_, triangle| {
+            found = found || touches(triangle, &Pose::IDENTITY, &part);
+        });
+        return found;
+    }
     // A pair parry can't answer for is taken for solid.
     query::intersection_test(pose, shape, &Pose::IDENTITY, capsule)
         .map_or(true, |found| found.intersecting)
@@ -619,6 +628,30 @@ fn faces(
 mod tests {
     use super::*;
     use bevy_rapier3d::rapier::parry::shape as query_shape;
+
+    #[test]
+    fn a_body_stands_on_terrain_and_not_in_it() {
+        use bevy_rapier3d::rapier::parry::utils::Array2;
+        // A slope of one in four.
+        let heights = (0..81).map(|n| (n / 9) as f32 * 0.25).collect();
+        let size = Vec3::new(8.0, 1.0, 8.0);
+        let field = query_shape::HeightField::new(Array2::new(9, 9, heights), size);
+        let pose = Pose::from_parts(Vec3::new(3.0, 1.0, 0.0), Quat::IDENTITY);
+        let body = Body {
+            radius: 0.35,
+            height: 1.7,
+            step: 0.3,
+            slope: 45.0,
+            drop: 1.0,
+        };
+        let mut found = Vec::new();
+        let aabb = Shape::compute_aabb(&field, &pose);
+        faces(&field, &pose, &aabb, 4.2, 0.3, 0, &mut found);
+        let top = found.iter().find(|f| f.up).unwrap();
+        let fits = |y: f32| !touches(&field, &pose, &upright([4.2, y, 0.3], &body, 0.0));
+        assert!(fits(top.y) && fits(top.y + 1.0));
+        assert!(!fits(top.y - 1.0));
+    }
 
     /// The short way for boxes says what parry says.
     #[test]
