@@ -1007,9 +1007,7 @@ pub fn sync(
                 #[cfg(feature = "plugins")]
                 handoff::probe::begin();
                 state.materials = default();
-                if let Some(arrays) = textures.arrays.as_mut() {
-                    arrays.clear();
-                }
+                textures.clear(engine.plugins.previewing());
                 state.quads.clear();
                 #[cfg(feature = "plugins")]
                 for key in state.members.keys() {

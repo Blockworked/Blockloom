@@ -144,6 +144,14 @@ GPU image. A level-zero write would misread a layer-major mip chain.
 Materials key on the image handle so smooth and tiled uses of one file
 can coexist.
 
+A stopped plugin preview can replace its surfaces on each slider update.
+Keep the previous preview's repeating images by source handle so the
+replacement can draw immediately. Between updates, keep at most 128 older
+tiles with at most 32 MiB of source and tile pixel data for surfaces that
+move back into view. The normal asset events still refresh a reimported
+image. A clear without a new preview drops these handles. First loads
+and cache misses still wait for the image.
+
 ## Replacing plugin geometry
 
 The optional `guide` blend on a plugin mesh uses an unlit material and

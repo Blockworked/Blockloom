@@ -11,9 +11,22 @@ use std::{collections::HashMap, ops::Range, path::Path};
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Textures<'w> {
     server: Option<Res<'w, AssetServer>>,
-    pub(super) arrays: Option<ResMut<'w, TextureArrays>>,
+    arrays: Option<ResMut<'w, TextureArrays>>,
     materials: Option<ResMut<'w, Assets<ArrayMaterial>>>,
     images: Option<ResMut<'w, Assets<Image>>>,
+}
+
+impl Textures<'_> {
+    pub(super) fn clear(&mut self, preview: bool) {
+        let Some(arrays) = self.arrays.as_mut() else {
+            return;
+        };
+        if preview && let Some(pool) = self.images.as_deref() {
+            arrays.restart_preview(pool);
+        } else {
+            arrays.clear();
+        }
+    }
 }
 
 #[derive(Default)]

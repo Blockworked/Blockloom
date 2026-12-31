@@ -227,6 +227,17 @@ pub struct PluginHost {
 }
 
 impl PluginHost {
+    pub(crate) fn previewing(&self) -> bool {
+        #[cfg(feature = "plugins")]
+        {
+            self.previewing.is_some()
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            false
+        }
+    }
+
     pub fn active(&self) -> bool {
         #[cfg(feature = "plugins")]
         {
@@ -2548,6 +2559,7 @@ mod tests {
         engine.plugins.loadout.plugins = vec![plugin(false)];
         preview_with(&mut engine, open);
         assert!(!engine.plugins.active());
+        assert!(!engine.plugins.previewing());
         assert_eq!(opened.get(), 0);
 
         // One that did draws its world, without saying anything.
@@ -2614,6 +2626,7 @@ mod tests {
         engine.project.plugin_resources.push(world(16));
         preview_with(&mut engine, open);
         assert_eq!(opened.get(), 2);
+        assert!(engine.plugins.previewing());
         let clear = engine
             .plugins
             .meshes
@@ -2648,6 +2661,7 @@ mod tests {
         engine.running = false;
         preview_with(&mut engine, open);
         assert!(!engine.plugins.active());
+        assert!(!engine.plugins.previewing());
     }
 }
 
