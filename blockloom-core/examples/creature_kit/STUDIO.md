@@ -100,6 +100,13 @@ families with the same display name have different IDs.
 From Projects choose **Creature kit**, enter a name and use **Single part**.
 Choose Body, Support, Limb or Contact, a medium and diameter. **Shape this
 part** opens the same editor. Review the part and copy its look reference.
+
+**Fit** sets the exact width, height and depth, since a body wears a part only at its own
+size. It can make the right side of a body, allow stretching between limits you choose,
+and add, rename or remove more parts. All of them are saved in one look. Give each part its
+use when you add it, because that can't change later. Review shows the checked size of the
+selected part and what an older look had that this one doesn't.
+See [Wearing a kit look](../../../docs/creature-wearing.md).
 [Marsh shoe](interop/README.md) is a working 140 mm example. See
 [stable references](../../../docs/creature-references.md) and the
 [515 handoff](../../../docs/creature-515-handoff.md) before using it on

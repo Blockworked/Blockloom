@@ -522,6 +522,7 @@ models. Planar parts use separate sprites and outlines.
 by family, profile and digest. Its files are content-addressed.
 [A part reference](../creature-references.md) resolves against a specific
 edition. Physics, poses and actor IDs remain with the consuming project.
+That project [asks by slot, side and size](../creature-wearing.md).
 A part reference alone does not identify a live occurrence.
 
 The [kit](../../blockloom-core/examples/creature_kit/README.md) keeps its

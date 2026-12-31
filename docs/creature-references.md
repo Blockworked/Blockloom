@@ -55,5 +55,5 @@ availability bit from a test, saves and reopens both realizations and runs
 the same encounter against each. This is the 530 side of the boundary.
 For a real 515 event, see the separate
 [consumer fixture](../blockloom-core/examples/creature_kit/interop/README.md).
-The [integration guide](creature-515-handoff.md) distinguishes a stable
+The [integration guide](creature-515-handoff.md) and [Wearing a kit look](creature-wearing.md) distinguish a stable
 slot from each path and number that wears it.

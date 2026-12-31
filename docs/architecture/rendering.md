@@ -434,8 +434,10 @@ actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale` and
 turned half a turn about up, since a glTF model faces +Z and an actor faces -Z
 (`model::scene_transform`). It
 loops the animation the look names (the file's first when empty). The
-authored box stands in until the scene is ready, stays for OBJ/FBX or a file
-that won't load, and is always what the actor collides as. `ModelCache` keeps
+actor's own collider stands in until the scene is ready (`dim3::stand_in`), when it is
+one box, sphere or upright capsule at its middle. Otherwise the authored box does. It stays
+for OBJ/FBX or a file that won't load. A collider that follows the look is always the
+authored box. `ModelCache` keeps
 loaded files alive across rebuilds so an edit doesn't flash the box.
 
 A model with an Animation component is driven by the same animator as 2D

@@ -3,6 +3,8 @@
 Checked against artificial-life `21e74c0489ae349b865fbc575c2499c6dfd17c34`.
 The [reference guide](creature-references.md) covers editable identities.
 The kit does not decide whether an individual or part exists.
+[Wearing a kit look](creature-wearing.md) is newer. It replaces the fixed size, the
+single side and the owner that every request needed here.
 
 ## Answers to the seven integration questions
 
