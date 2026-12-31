@@ -33,6 +33,8 @@ def run(app, bus, out, player, scale, reopen):
         image = ImageGrab.grab(xdisplay=os.environ["DISPLAY"], bbox=(x, y, x+w, y+h))
         image.save(out / f"{name}.png")
 
+    path = Path(f"/proc/{app.pid}/exe").readlink()
+    assert path == (exe if config["pack"] else exe.parent / ".blockloom-player")
     if config["mode"] == "refit":
         time.sleep(3.3)
         with movie(out / "capture.mp4", window):
@@ -48,14 +50,12 @@ def run(app, bus, out, player, scale, reopen):
             time.sleep(config["seconds"])
             still()
     elif config["mode"] == "timing":
-        time.sleep(config["seconds"] + 4.)
-        still()
-        assert list(out.glob("*.csv")), "MangoHud did not log"
+        assert app.wait(timeout=config["seconds"] + 40) == 0
+        stats = json.loads((out / "profile.json").read_text())
+        assert stats["frames"] > 0 and stats["seconds"] >= config["seconds"]
     else:
         time.sleep(config["seconds"])
         still()
-    path = Path(f"/proc/{app.pid}/exe").readlink()
-    assert path == exe
     (out / "binary.json").write_text(json.dumps(binary(path), indent=2))
 
 
@@ -73,14 +73,16 @@ if __name__ == "__main__":
     exe = args.binary.resolve()
     request = out / "shot.json"
     if args.private:
+        os.environ["GIO_USE_VFS"] = "local"
         config = json.loads(request.read_bytes())
         if config["mode"] == "timing":
-            os.environ["MANGOHUD"] = "1"
-            os.environ["MANGOHUD_CONFIG"] = (
-                "no_display,permit_upload=0,autostart_log=1,log_interval=0,"
-                f"log_duration={int(config['seconds'])},output_folder={out}")
-        session(args.private, exe, out, False, 1, run, ["--play", config["pack"]])
+            os.environ.update(BLOCKLOOM_PROFILE_SECONDS=str(config["seconds"]),
+                              BLOCKLOOM_PROFILE_WARMUP="1", BLOCKLOOM_PROFILE_MEMORY="1",
+                              BLOCKLOOM_PROFILE_OUT=str(out / "profile.json"),
+                              BLOCKLOOM_PROFILE_PASSES="0")
+        argv = ["--play", config["pack"]] if config["pack"] else []
+        session(args.private, exe, out, False, 1, run, argv)
     else:
-        request.write_text(json.dumps({"pack": str(args.pack.resolve(strict=True)),
+        request.write_text(json.dumps({"pack": str(args.pack.resolve(strict=True)) if args.pack else None,
                                       "mode": args.mode, "seconds": args.seconds}))
         launch(exe, out, False, 1, __file__)

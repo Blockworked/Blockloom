@@ -4,10 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import time
 
-from creature_evidence import frame, movie, running, studio
+from creature_evidence import frame, movie, running, snapshot, studio
 from room_layout import accessible, capture, launch, session, xdo
 
 
@@ -62,7 +61,7 @@ def exercise(app, bus, out, player, scale, reopen):
     body = json.loads((home / "surfaces.json").read_bytes())["parts"]["part/1"]
     assert body["seed"] == 25 and body["protect_size"] and body["stencil"]["locked"]
     (out / "copied.json").write_text(json.dumps(copied, indent=2))
-    shutil.copytree(home, out / "created")
+    snapshot(home, out / "created")
     return home, None
 
 

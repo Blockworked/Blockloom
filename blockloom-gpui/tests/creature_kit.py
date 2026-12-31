@@ -4,10 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import time
 
-from creature_evidence import frame, movie, running, studio
+from creature_evidence import frame, movie, running, snapshot, studio
 from room_layout import accessible, capture, launch, session, xdo
 
 
@@ -69,7 +68,7 @@ def exercise(app, bus, out, player, scale, reopen):
             assert len(changed) == 1 and changed[0]["id"] == 3
             assert changed[0]["lock_mark"] and changed[0]["pattern"] == "Chevron"
             assert changed[0]["ink"] == "Rose"
-            shutil.copytree(new, out / "variant")
+            snapshot(new, out / "variant")
         return
     see("Creature kit")
     with movie(out / "create-play.mp4", window):
@@ -163,7 +162,7 @@ def exercise(app, bus, out, player, scale, reopen):
     wait(lambda:any(v["name"]=="Play" for v in accessible(bus)), "Stop Play")
     click("All projects")
     see("Room layout")
-    shutil.copytree(home, out / "created")
+    snapshot(home, out / "created")
     return (home, None)
 
 

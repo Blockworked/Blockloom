@@ -4,10 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import time
 
-from creature_evidence import frame, movie, running, studio
+from creature_evidence import frame, movie, running, snapshot, studio
 from room_layout import capture, launch, session, xdo
 
 
@@ -113,13 +112,15 @@ def exercise(app, bus, out, player, scale, reopen):
         assert grip["materials"][0]["grain"]=="Keratin"
     else:
         assert before == (source / "surfaces.json").read_bytes()
-        a, b = [v["parts"]["wing"] for v in [original, updated]]
+        protected, = [k for k, v in original["parts"].items()
+                      if v.get("stencil") and v["stencil"]["locked"]]
+        a, b = [v["parts"][protected] for v in [original, updated]]
         assert a["stencil"]["locked"] and a["stencil"] == b["stencil"]
         assert a["span"] + 5 == b["span"] and a["seed"] != b["seed"] == 25
         a.update(seed=25, span=b["span"])
         changed = 0
         for i, (x, y) in enumerate(zip(a["layers"], b["layers"])):
-            if "bend" not in x:
+            if not x.get("bend"):
                 continue
             left, right = x["bend"], y["bend"]
             assert abs(right["offset"]) <= left["limit"]
@@ -133,7 +134,7 @@ def exercise(app, bus, out, player, scale, reopen):
         assert json.loads((new / file).read_text()) == json.loads((source / file).read_text())
     assert set(file.name for file in (new / "assets/creatures").iterdir()) - set(
         file.name for file in (source / "assets/creatures").glob("*"))
-    shutil.copytree(new, out / "copy")
+    snapshot(new, out / "copy")
     return new, None
 
 
@@ -149,11 +150,12 @@ if __name__ == "__main__":
     exe = args.binary.resolve()
     src = destination / "source"
     if args.private:
+        os.environ["GIO_USE_VFS"] = "local"
         graph = not (src/"surfaces.json").exists()
         source = Path(os.environ["BLOCKLOOM_DATA_DIR"]) / "blockloom/projects/Original"
-        shutil.copytree(src, source)
+        snapshot(src, source)
         session(args.private, exe, destination, False, 1, exercise, ["--project", source])
     else:
-        shutil.copytree(args.project.resolve(strict=True), src)
+        snapshot(args.project.resolve(strict=True), src)
         os.environ["BLOCKLOOM_TEST_PLAY"] = "1"
         launch(exe, destination, False, 1, __file__)

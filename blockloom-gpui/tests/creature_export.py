@@ -70,12 +70,21 @@ def play(first, bus, out, player, scale, reopen):
             return sp.Popen([exe], stdout=log, stderr=sp.STDOUT)
 
     assert not list(saves.glob("*.json"))
-    held_text, done_text = "Seed held", "One seed delivered"
+    instructions = json.dumps(game["scenes"][0])
+    tap = "Tap F to catch the seed" in instructions
+    store = "hold S to store it" in instructions
+    direction = "s" if store else "w"
+    held_text = "Seed held"
+    done_text = "One seed stored" if store else "One seed delivered"
     focus()
     waiting = shot("01-wait", "catch the seed")
     key("m")
     moved = shot("02-moved", "catch the seed")
-    key("space", 3.)
+    if tap:
+        key("f")
+        time.sleep(2.9)
+    else:
+        key("space", 3.)
     held_y = shot("03-held", held_text)
     assert 5 <= waiting - moved <= 9 and 14 <= moved - held_y <= 19
     held = save("held", 0)
@@ -92,7 +101,7 @@ def play(first, bus, out, player, scale, reopen):
             key("r")
             time.sleep(.6)
             assert shot(f"return{i}", status) == start
-            key("w", 3.)
+            key(direction, 3.)
             shot(f"receiver{i}", done_text)
             if i == 2:
                 delivered = save("delivered", 1)
@@ -116,11 +125,11 @@ def play(first, bus, out, player, scale, reopen):
             focus()
             if i == 4:
                 assert shot("legacy", held_text) == held_y
-                key("w", 3.)
+                key(direction, 3.)
                 shot("migrated", done_text)
                 assert save("migrated", 1) == delivered
             else:
-                key("w", .5)
+                key(direction, .5)
                 shot("stale", "Saved owner changed")
                 assert json.loads(file.read_bytes()) == old
         finally:
@@ -139,6 +148,7 @@ if __name__ == "__main__":
     out.mkdir(parents=True, exist_ok=True)
     exe = args.binary.resolve()
     if args.private:
+        os.environ["GIO_USE_VFS"] = "local"
         session(args.private, exe, out, False, 1, play)
     else:
         launch(exe, out, False, 1, __file__)

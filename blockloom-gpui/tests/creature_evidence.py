@@ -7,12 +7,20 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess as sp
 
 import numpy as np
 from PIL import ImageGrab
 from room_layout import PROPS, accessible, xdo
+
+
+def snapshot(source, dest):
+    # A separate private project must not inherit another Studio process's lock or session.
+    def skip(folder, _):
+        return [".blockloom"] if Path(folder) == source else []
+    shutil.copytree(source, dest, ignore=skip)
 
 
 def binary(exe):
