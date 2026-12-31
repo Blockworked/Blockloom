@@ -125,7 +125,8 @@ pub(crate) fn slot(field: &str, key: &str, boolean: bool, index: Option<usize>) 
     }
 }
 
-fn verb_row(spec: &verbs::VerbSpec) -> Option<Row> {
+fn verb_row(spec: &verbs::VerbSpec, bridge: bool) -> Option<Row> {
+    let checkpoint = spec.name.starts_with("checkpoint_");
     let mut row = Row {
         icon: Some(spec.icon.into()),
         ..Default::default()
@@ -145,9 +146,11 @@ fn verb_row(spec: &verbs::VerbSpec) -> Option<Row> {
             *options = Some(Options::List(
                 names
                     .iter()
-                    .map(|&s| Choice {
+                    .copied()
+                    .filter(|s| !bridge || !checkpoint || !matches!(*s, "depot_full" | "advance"))
+                    .map(|s| Choice {
                         value: s.into(),
-                        label: if spec.name.starts_with("checkpoint_") {
+                        label: if checkpoint {
                             s.replace('_', " ")
                         } else {
                             s.into()
@@ -220,7 +223,7 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
         let name = crate::palette::verb_name(spec);
         match spec.shape {
             verbs::Shape::Statement | verbs::Shape::Waits { .. } => {
-                if let Some(row) = verb_row(spec) {
+                if let Some(row) = verb_row(spec, inputs.checkpoint_bridge()) {
                     registry.rows.insert(name, row);
                 }
             }
@@ -236,6 +239,11 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
         }
     }
     registry.resolver = Some(Resolver(Rc::new(move |ty, ins| {
+        if let Some(name) = ty.strip_prefix("Verb:")
+            && name.starts_with("checkpoint_")
+        {
+            return verb_row(verbs::find(name)?, inputs.checkpoint_bridge());
+        }
         if let Some(row) = crate::palette::resolve(ty, ins, &inputs) {
             return Some(row);
         }
@@ -247,7 +255,7 @@ pub(crate) fn registry_for(inputs: crate::palette::Inputs) -> Rc<Registry> {
         if ty == "Verb"
             && let Some(spec) = verbs::find(name)
         {
-            return verb_row(spec);
+            return verb_row(spec, inputs.checkpoint_bridge());
         }
         row.head.push(label(name.replace('_', " ")));
         for i in 0..ins["args"].as_array()?.len() {
@@ -266,6 +274,34 @@ mod tests {
     use blockstitch_view::layout::{Context as Layout, Kind, Node};
     use blockstitch_view::measure::TextMeasure;
     use serde_json::json;
+
+    #[test]
+    fn only_supply_has_depot_and_tick_choices_in_the_palette_and_on_the_canvas() {
+        let inputs = crate::palette::Inputs::default();
+        let registry = registry_for(inputs.clone());
+        for room in ["Bridge", "Supply", "Bridge"] {
+            inputs.sync(&json!({"checkpoint":{"scenario":room}}), "controls");
+            for verb in ["checkpoint_decision", "checkpoint_command"] {
+                for ty in ["Verb", &format!("Verb:{verb}")] {
+                    let row = registry.resolve(ty, &json!({"verb":verb})).unwrap();
+                    for piece in row.head {
+                        if let Piece::Value {
+                            options: Some(Options::List(choices)),
+                            ..
+                        } = piece
+                        {
+                            assert_eq!(
+                                choices
+                                    .iter()
+                                    .any(|c| matches!(c.value.as_str(), "advance" | "depot_full")),
+                                room == "Supply"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn checkpoint_choices_keep_the_wire_value_and_read_like_words() {
