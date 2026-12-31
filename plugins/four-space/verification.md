@@ -408,8 +408,9 @@ With 128 parts and hints the first submission used 4684642 bytes,
 followed by at most 2766 per update. With 128 identically textured balls
 the maximum update fell from 13582531 bytes before chart sharing to
 110613 bytes. Changing the period for every ball deliberately defeats
-sharing and costs up to 13631109 bytes. That workload alone exceeds a
-16.67 ms frame budget. The 128 part admission bound is not a frame guarantee.
+sharing and cost up to 13631109 bytes, because every step sent each whole
+sphere again. The integration review below replaced that with new texture
+coordinates only. The 128 part admission bound is not a frame guarantee.
 
 ## Exported frame cost
 
@@ -457,3 +458,31 @@ over the sample. It fell behind real time. Reusing one chart yielded
 28.68 ms per frame at p95 respectively. Matching style and mapping matter
 more than triangle count here. Neither this nor the GPU time by itself
 qualifies a 60 Hz release budget.
+
+## Integration review of the distinct mapping cost
+
+The rows above predate this change. A section of a mapped ball keeps its
+sphere, so only its texture coordinates differ from one offset to the next.
+The `mesh_uvs` effect sends those and leaves the geometry, material and
+copies in place. A chart that changes image, tint or roughness still sends
+the whole mesh. `examples/scaling.rs` measured 128 distinct periods at
+1533171 bytes and 1.95 ms p95 per step, against 13631109 bytes and 28.4 ms.
+
+Exported games compared both versions in turn, three rounds each, on an RTX
+5080 Laptop at 960 by 720 with 4x MSAA, VSync off, a focused window, three
+seconds of warm-up and five of sampling. The display was a private Xwayland
+on the GPU rather than Xvfb, whose own p95 interval is near 29 ms with an
+empty scene. Other work ran on the machine. Values are the range of p95
+milliseconds over the rounds.
+
+| 128 textured balls | Frame | Main | Fixed | GPU |
+| --- | ---: | ---: | ---: | ---: |
+| Same chart, before | 2.78 to 4.81 | 2.03 to 3.12 | 0.94 to 1.23 | 0.43 to 1.22 |
+| Same chart, after | 2.57 to 4.62 | 1.89 to 3.00 | 0.81 to 1.04 | 0.43 to 0.45 |
+| Distinct periods, before | 101.18 to 125.33 | 96.50 to 119.29 | 88.29 to 108.00 | 0.78 to 1.99 |
+| Distinct periods, after | 14.02 to 15.03 | 7.00 to 7.81 | 4.50 to 5.04 | 0.45 to 0.47 |
+
+Holding the offset still with the same meshes, materials and draws took 2.4
+to 2.6 ms before the change, so drawing was never the cost. Each step took
+longer than its 16.67 ms tick, and catching up then ran several per frame. A
+held offset drawn by both versions matched pixel for pixel.
