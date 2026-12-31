@@ -1,4 +1,5 @@
 //! Offline authoring shared by native primitive rigs. No runtime registration.
+pub mod appearance;
 pub mod family;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod history;

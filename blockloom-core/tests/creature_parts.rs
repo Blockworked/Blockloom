@@ -106,3 +106,110 @@ fn saved_unfitted_contact_cannot_grasp_and_refitted_contact_keeps_its_marks_afte
     }
     exercise(&saved, true);
 }
+
+fn painted(player: bool) {
+    use blockloom_core::creature_kit::surface::{self, Book, Grain, Stencil, Surface};
+    blockloom_core::init();
+    let f = control();
+    let (game, rig) = family::build(&f).unwrap();
+    let slot = rig.reference("part/4").unwrap();
+    let host = slot.resolve(&rig).unwrap();
+    let reference = slot.field(Trait::Stencil);
+    let mut book = Book::blank(&rig);
+    let size = f
+        .qualify()
+        .unwrap()
+        .pieces
+        .into_iter()
+        .find(|p| p.path == slot.path)
+        .unwrap()
+        .size;
+    let mut face = Surface::panel(size.to_array(), [71, 99, 149]);
+    face.materials[0].grain = Grain::Fold;
+    face.stencil = Some(Stencil {
+        points: vec![[-9., -4.], [9., 3.], [-5., 4.]],
+        ink: [252, 210, 124],
+        locked: true,
+    });
+    book.parts.insert(slot.path.clone(), face);
+    let baked = book.bake(&game, &rig).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = project::create_project(&baked.project, dir.path()).unwrap();
+    baked.write(&book, &base).unwrap();
+    let off = slot
+        .fit_painted_contact(&f, &rig, &baked.project, &base, false)
+        .unwrap();
+    let saved = project::create_project(&off, dir.path()).unwrap();
+    baked.write(&book, &saved).unwrap();
+    let keys = serde_json::to_vec(&(&f, &rig, &reference)).unwrap();
+    let off = project::read_project_dir(&saved).unwrap();
+    for id in std::iter::once(&host.actor).chain(&host.markings) {
+        let a = off.actor(id).unwrap();
+        assert!(!a.visible() && !a.components.colliders().any(|c| c.enabled));
+    }
+    if player {
+        exercise(&saved, false);
+    }
+    let (f, rig, address): (Family, _, TraitRef) = serde_json::from_slice(&keys).unwrap();
+    let saved_book = surface::load(&saved).unwrap();
+    assert_eq!(address, reference);
+    let (path, s) = address.part.surface(&rig, &saved_book).unwrap();
+    assert_eq!(path, slot.path);
+    assert_eq!(s.stencil, book.parts[&slot.path].stencil);
+    let fitted = address
+        .part
+        .fit_painted_contact(&f, &rig, &off, &saved, true)
+        .unwrap();
+    let final_dir = project::create_project(&fitted, dir.path()).unwrap();
+    blockloom_core::creature_kit::history::copy_assets(&saved, &final_dir).unwrap();
+    let on = project::read_project_dir(&final_dir).unwrap();
+    surface::verify(&final_dir, &on, &rig, &saved_book).unwrap();
+    saved_book.review_family(&f, &on, &rig).unwrap();
+    assert_eq!(host, slot.resolve(&rig).unwrap());
+    for id in std::iter::once(&host.actor).chain(&host.markings) {
+        let a = on.actor(id).unwrap();
+        assert!(a.visible() && a.components.colliders().all(|c| c.enabled));
+        assert_eq!(a.visual(), baked.project.actor(id).unwrap().visual());
+    }
+    if player {
+        exercise(&final_dir, true);
+    }
+    let path = saved.join(baked.assets.keys().next().unwrap());
+    std::fs::write(path, b"edited").unwrap();
+    assert!(
+        slot.fit_painted_contact(&f, &rig, &off, &saved, true)
+            .is_err()
+    );
+}
+
+#[test]
+fn fitted_surface_keeps_the_locked_stencil_and_bound_collision() {
+    painted(false);
+}
+
+#[test]
+#[ignore = "set BLOCKLOOM_KIT_PLAYER to a built player and run with --ignored"]
+fn reopened_overlay_cannot_grasp_without_its_host_and_works_after_refit() {
+    painted(true);
+}
+
+#[test]
+fn joint_traits_are_bounded_and_locks_cover_caller_supplied_values() {
+    let mut f = control();
+    let (_, rig) = family::build(&f).unwrap();
+    let width = rig.reference("part/3").unwrap().field(Trait::Width);
+    f.parts[2].lock_size = false;
+    let wider = width.propose_dimension(&f, 48).unwrap();
+    assert_eq!(wider.parts[2].width, 48);
+    assert_eq!(wider.parts[2].height, 48);
+    assert!(width.propose_dimension(&f, -1).is_err());
+    f.parts[2].lock_size = true;
+    assert!(width.propose_dimension(&f, 48).is_err());
+    assert!(
+        rig.reference("part/4")
+            .unwrap()
+            .field(Trait::Travel)
+            .dimension(&f)
+            .is_err()
+    );
+}

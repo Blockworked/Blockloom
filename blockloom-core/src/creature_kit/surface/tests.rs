@@ -205,3 +205,5 @@ fn disconnected_layers_and_an_off_host_stencil_cannot_replace_the_accepted_look(
     );
     rig.verify(&game, &[]).unwrap();
 }
+
+mod edition;

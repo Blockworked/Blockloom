@@ -1,9 +1,12 @@
 //! References to an authored slot survive a rebuild. Actor IDs belong to one realization.
+mod ranges;
 use super::{
     Function, Rig,
     family::{self, Family, Part, Role},
+    surface::{self, Book, Surface},
 };
 use crate::project::Project;
+pub use ranges::{Range, Unit};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -27,6 +30,8 @@ pub enum Trait {
     Shape,
     Grain,
     Material,
+    SpanPercent,
+    HeightPercent,
     TextureScale,
     Stencil,
 }
@@ -112,6 +117,17 @@ impl PartRef {
         Ok(p)
     }
 
+    /// A reflected side owns its logical path but shares the primary surface.
+    pub fn surface<'a>(&self, rig: &Rig, book: &'a Book) -> Result<(&'a str, &'a Surface), String> {
+        self.resolve(rig)?;
+        book.validate(rig)?;
+        book.parts
+            .iter()
+            .find(|(path, face)| **path == self.path || face.mate.as_ref() == Some(&self.path))
+            .map(|(path, face)| (path.as_str(), face))
+            .ok_or_else(|| missing(&self.path))
+    }
+
     /// Prepare a project copy with one terminal contact fitted or parked.
     /// The caller owns the decision, revision check and activation at a safe boundary.
     pub fn fit_contact(
@@ -120,6 +136,35 @@ impl PartRef {
         rig: &Rig,
         source: &Project,
         fitted: bool,
+    ) -> Result<Project, String> {
+        self.set_contact(family, rig, source, fitted, |p| {
+            family::review_project(family, p, rig)
+        })
+    }
+
+    /// Use an accepted surface as-is. No generation runs during a refit.
+    pub fn fit_painted_contact(
+        &self,
+        family: &Family,
+        rig: &Rig,
+        source: &Project,
+        assets: &std::path::Path,
+        fitted: bool,
+    ) -> Result<Project, String> {
+        let book = surface::load(assets)?;
+        self.set_contact(family, rig, source, fitted, |p| {
+            surface::verify(assets, p, rig, &book)?;
+            book.review_family(family, p, rig)
+        })
+    }
+
+    fn set_contact(
+        &self,
+        family: &Family,
+        rig: &Rig,
+        source: &Project,
+        fitted: bool,
+        check: impl FnOnce(&Project) -> Result<(), String>,
     ) -> Result<Project, String> {
         if self.part(family)?.role != Role::Grip {
             return Err("Expected a terminal contact: select the sliding grip".into());
@@ -148,7 +193,7 @@ impl PartRef {
         };
         // Validate the complete realization before disabling a contact and all its inlays.
         set(&mut project, true)?;
-        family::review_project(family, &project, rig)?;
+        check(&project)?;
         if !fitted {
             set(&mut project, false)?
         }

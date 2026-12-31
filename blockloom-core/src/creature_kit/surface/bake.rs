@@ -1,3 +1,4 @@
+use super::super::appearance::Edition;
 use super::{loft::Form, sweep::Shape, *};
 use crate::{
     physics::{ColliderGeometry, ColliderShape},
@@ -21,6 +22,7 @@ pub struct Metrics {
 pub struct Baked {
     pub project: Project,
     pub assets: BTreeMap<String, Vec<u8>>,
+    pub edition: Edition,
     pub metrics: Metrics,
     /// Local cell address sets for import and provider checks.
     pub cells: BTreeMap<String, Vec<[i16; 3]>>,
@@ -40,6 +42,7 @@ pub fn load(dir: &Path) -> Result<Book, String> {
 impl Baked {
     /// Only write inside a fresh, private stage.
     pub fn write(&self, book: &Book, stage: &Path) -> Result<(), String> {
+        self.edition.write(stage, book)?;
         let dir = stage.join("assets/creatures");
         fs::create_dir_all(&dir).map_err(file_error)?;
         for (path, bytes) in &self.assets {
@@ -77,6 +80,7 @@ impl Book {
         let mut shapes = BTreeMap::new();
         let mut assets = BTreeMap::new();
         let mut grids = BTreeMap::new();
+        let mut bounds = BTreeMap::new();
         for (slot, s) in &self.parts {
             for key in std::iter::once(slot).chain(&s.mate) {
                 let role = &rig.roles[key];
@@ -113,6 +117,10 @@ impl Book {
                     metrics.triangles += triangles;
                     metrics.primitives += m.regions();
                     metrics.filled_cells += m.cells.len();
+                    let mm = |p: Vec3| p.to_array().map(|x| (x * 10.).round() as i32);
+                    let low = m.points().fold(Vec3::splat(f32::INFINITY), Vec3::min);
+                    let high = m.points().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+                    bounds.insert(key.clone(), [mm(low), mm(high)]);
                     let data = m.glb(s)?;
                     let path = name(&data, "glb");
                     let texture = m
@@ -120,8 +128,8 @@ impl Book {
                         .as_ref()
                         .map_or(0, |img| (img.width() * img.height() * 4) as usize);
                     if grid {
-                        min = m.points().fold(Vec3::splat(f32::INFINITY), Vec3::min);
-                        max = m.points().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
+                        min = low;
+                        max = high;
                         cells = m.cells;
                         grids.insert(key.clone(), cells.clone());
                     }
@@ -170,7 +178,9 @@ impl Book {
         sweep::validate(self, &project, rig, &shapes)?;
         add_sensors(self, &mut project, rig)?;
         rig.verify_surfaces(&project, &[], &self.keys())?;
+        let edition = Edition::make(&project, rig, self, bounds)?;
         Ok(Baked {
+            edition,
             project,
             metrics,
             cells: grids,
@@ -221,6 +231,9 @@ pub fn verify(dir: &Path, game: &Project, rig: &Rig, book: &Book) -> Result<(), 
                 pad.target
             ));
         }
+    }
+    if dir.join("looks.json").try_exists().map_err(file_error)? {
+        return Edition::current(dir)?.check(game, rig, book);
     }
     for key in keys {
         let missing = || format!("Missing or changed {key}: restore the reviewed surface file");

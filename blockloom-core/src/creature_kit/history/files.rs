@@ -8,7 +8,11 @@ pub(super) struct Files(BTreeMap<PathBuf, Vec<u8>>);
 impl Files {
     pub fn read(dir: &Path) -> Result<Self> {
         let mut files = Self::default();
-        let mut pending = vec![PathBuf::from("surfaces.json"), PathBuf::from("assets")];
+        let mut pending = vec![
+            PathBuf::from("looks.json"),
+            PathBuf::from("surfaces.json"),
+            PathBuf::from("assets"),
+        ];
         let mut remaining = 128 * 1024 * 1024;
         while let Some(name) = pending.pop() {
             let file = dir.join(&name);
