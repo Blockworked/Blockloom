@@ -5,6 +5,10 @@ senses and steering, **approach** blocks for getting somewhere and knowing it,
 **Job spots** for sharing work, and **Narrow passages** for doorways.
 [characters.md](architecture/characters.md) has how it works inside.
 
+To try two complete work routines on a disposable 2D floor, see
+[Skill Lab](skill-lab.md). You can author the choice by hand, compare
+it with an offline fit and keep the ordinary blocks you prefer.
+
 ## A third-person adventure
 
 Start from the **Third person** sample (3D only) or apply the **Third person
