@@ -1,0 +1,296 @@
+{
+  "id": "fbb027cfffb254d7a4154281c01c5503",
+  "name": "Depot",
+  "format": 1,
+  "components": [
+    {
+      "component": "Dimension",
+      "mode": "ThreeD"
+    },
+    {
+      "component": "Physics",
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ],
+      "fixed_rate": 60
+    }
+  ],
+  "actors": [
+    {
+      "id": "8a6803ff2f9558699a86248763771b58",
+      "name": "Mira",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              1,
+              0.98,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Capsule",
+            "radius": 0.33,
+            "height": 1.8,
+            "color": "#FFDC72"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "CharacterController",
+          "controller": {
+            "id": "45d8b9aae185505fbffc03f0833765ea",
+            "radius": 0.33,
+            "height": 1.8
+          }
+        },
+        {
+          "component": "CharacterMotor",
+          "motor": {
+            "id": "0ffd24670f9358d88ef39b6db0a524d2",
+            "owner": "Ai"
+          }
+        },
+        {
+          "component": "Pathfinder",
+          "pathfinder": {}
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "bd83734c16ed5490a36484fbbd98258e",
+      "name": "Blue beacon",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -4.5,
+              0.75,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.45,
+              1.5,
+              0.45
+            ],
+            "color": "#4395EF"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "5376c865f9b75ab2a6120938a8384549",
+      "name": "Amber beacon",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              4.5,
+              0.75,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.45,
+              1.5,
+              0.45
+            ],
+            "color": "#FF8E56"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "d854b97c9b4b53fab4b9485f620a15a9",
+      "name": "Shelf",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              -0.5,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              14,
+              1,
+              9
+            ],
+            "color": "#547F64"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "83eebe3a2d27591ea16553e12daf3641",
+      "name": "Cut",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              2.8,
+              1.7,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.55,
+              3.4,
+              10
+            ],
+            "color": "#96705F"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "fdfa9e8d007651a786e697c97f2c26a9",
+      "name": "Step",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -3,
+              0.07,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              1.5,
+              0.14,
+              7
+            ],
+            "color": "#A69571"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    }
+  ]
+}
