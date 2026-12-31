@@ -857,6 +857,10 @@ fn additions(id: &str, three: bool, parts: &[Part]) -> Vec<(&'static str, Comman
             choices.push(("Rigidbody", command));
         }
         choices.push(("Collider", add(id, three, true)));
+        if three && parts.is_empty() {
+            let ground = Part::Body(json!({"body":"Static"}));
+            choices.push(("Static body", ground.save(id)));
+        }
     }
     for (kind, label) in [(LinkKind::Joint, "Joint"), (LinkKind::Brain, "Brain")] {
         if !parts
@@ -909,7 +913,15 @@ mod tests {
                 .map(|(label, _)| label)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(labels(&[]), ["Rigidbody", "Collider", "Joint", "Brain"]);
+        assert_eq!(
+            labels(&[]),
+            ["Rigidbody", "Collider", "Static body", "Joint", "Brain"]
+        );
+        let (_, (_, command)) = &super::additions("a", true, &[])[2];
+        let body: blockloom_core::components::ActorComponent =
+            serde_json::from_value(command["component"].clone()).unwrap();
+        assert_eq!(body.name(), "Body");
+        assert!(!labels(&[Part::Collider(json!({}))]).contains(&"Static body"));
         let controller = Part::Player(super::Kind::Controller, json!({}));
         let with_controller = super::additions("a", true, &[controller]);
         assert_eq!(
