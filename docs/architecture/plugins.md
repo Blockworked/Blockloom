@@ -362,7 +362,7 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `MeshSubmission` wraps the same flat payload with an optional
   `tile_texture` flag. This gives a single texture repeating UVs and nearest
   magnification while other uses of the same file keep their own sampler.
-  `blend` (opaque, cutout as `AlphaMode::Mask(0.5)`, translucent as `Blend`)
+  `blend` (opaque, cutout as `AlphaMode::Mask(0.5)`, translucent or guide as `Blend`)
   picks the alpha mode, and `texture_layers` plus a `layers` index per vertex
   draw through `plugin_arrays.rs` (an `ArrayMaterial`: the layer rides
   `UV_1`, the array is filled once every source image settles, at the
@@ -375,6 +375,8 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   made while the array was white would keep drawing flat vertex colors; the
   shader has its own depth-only prepass entry for cutout holes and shadows;
   `opaque_and_cutout_faces_show_the_filled_array` renders both on lavapipe).
+  Use `"blend":"guide"` for unlit depth-tested overlays without cast shadows.
+  Send them as separate visual CPU meshes without bodies or texture arrays.
   `plugins::apply` queues a `MeshOp` on `engine.plugins.meshes` (a 2D game
   reports that only 3D can show one) and `plugin_meshes::sync` (Update, 3D)
   carries them out with one root per (plugin, name) with `Mesh3d`, a standard

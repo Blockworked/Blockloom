@@ -207,7 +207,7 @@ pub(crate) fn alpha_mode(blend: MeshBlend) -> AlphaMode {
     match blend {
         MeshBlend::Opaque => AlphaMode::Opaque,
         MeshBlend::Cutout => AlphaMode::Mask(0.5),
-        MeshBlend::Translucent => AlphaMode::Blend,
+        MeshBlend::Translucent | MeshBlend::Guide => AlphaMode::Blend,
     }
 }
 
@@ -649,6 +649,7 @@ pub fn sync(
                     old.remove::<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>()
                         .remove::<MeshMaterial3d<StandardMaterial>>()
                         .remove::<MeshMaterial3d<crate::plugin_quads::QuadMaterial>>()
+                        .remove::<bevy::light::NotShadowCaster>()
                         .remove::<bevy::camera::primitives::Aabb>();
                     old
                 } else {
@@ -1846,6 +1847,36 @@ pub(crate) mod tests {
         );
         push(&mut app, vec![member(4, true), MeshOp::Clear]);
         assert_eq!(count::<With<Mesh3d>>(&mut app), 0);
+    }
+
+    #[test]
+    fn depth_guides_dont_cast_shadows_or_change_ordinary_glass() {
+        let mut app = app();
+        let mut data = cube("wire", [0.; 3], false);
+        for (blend, guide) in [
+            (MeshBlend::Translucent, false),
+            (MeshBlend::Guide, true),
+            (MeshBlend::Opaque, false),
+        ] {
+            data.blend = blend;
+            push(&mut app, vec![put(data.clone())]);
+            let world = app.world();
+            let root = world.resource::<PluginMeshes>().live[&("p".into(), "wire".into())];
+            assert_eq!(
+                world.get::<bevy::light::NotShadowCaster>(root).is_some(),
+                guide
+            );
+            let handle = &world
+                .get::<MeshMaterial3d<StandardMaterial>>(root)
+                .unwrap()
+                .0;
+            let material = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(handle)
+                .unwrap();
+            assert_eq!(material.unlit, guide);
+            assert_eq!(material.alpha_mode, alpha_mode(blend));
+        }
     }
 
     #[test]

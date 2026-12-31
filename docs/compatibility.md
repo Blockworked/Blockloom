@@ -60,6 +60,12 @@ an addition included, means rebuilding what was built against the old one.
 Compiled logic ABI 43 carries records and lists across variable and reporter
 calls. Rebuild native compiled logic built against ABI 42 for a newer player.
 
+Plugins declaring the `edit_scene_component` command or using the `guide`
+mesh blend need an editor and player that understand those variants.
+Rebuild the desktop player alongside the editor. Existing plugin commands,
+opaque and translucent meshes keep their encodings. These additions use
+the plugin JSON interface and leave the native calling convention intact.
+
 Compiled logic ABI 44 adds emitter controls and score intensity. Rebuild
 compiled logic with the matching editor. Editor protocol 43 carries these
 blocks and their soundscape settings in project loads. LAN schema 8 carries

@@ -354,10 +354,7 @@ fn material_replacement_hidden_projection_slot_retirement_and_restart() {
                     None => 0,
                 }
             );
-            assert_eq!(
-                cache.values().any(|m| m.blend == MeshBlend::Translucent),
-                hints
-            );
+            assert_eq!(cache.values().any(|m| m.blend == MeshBlend::Guide), hints);
         }
     }
     apply(

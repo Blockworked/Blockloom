@@ -25,6 +25,7 @@ pub(crate) struct Materials {
 
 pub(crate) enum Material {
     Standard(Handle<StandardMaterial>),
+    Guide(Handle<StandardMaterial>),
     Array(Handle<ArrayMaterial>),
 }
 
@@ -39,6 +40,9 @@ impl Surface {
         match &self.material {
             Material::Standard(handle) => {
                 entity.insert(MeshMaterial3d(handle.clone()));
+            }
+            Material::Guide(handle) => {
+                entity.insert((MeshMaterial3d(handle.clone()), bevy::light::NotShadowCaster));
             }
             Material::Array(handle) => {
                 entity.insert(MeshMaterial3d(handle.clone()));
@@ -166,6 +170,7 @@ impl Draw<'_> {
             perceptual_roughness: self.data.roughness.clamp(0.05, 1.0),
             emissive: LinearRgba::rgb(r, g, b),
             alpha_mode: alpha_mode(self.blend),
+            unlit: self.blend == MeshBlend::Guide,
             ..default()
         };
         if self.array
@@ -214,17 +219,20 @@ impl Draw<'_> {
                 }
             });
         let key = (bits, texture.as_ref().map(Handle::id), self.blend);
-        Material::Standard(
-            cache
-                .standard
-                .entry(key)
-                .or_insert_with(|| {
-                    materials.add(StandardMaterial {
-                        base_color_texture: texture,
-                        ..base()
-                    })
+        let handle = cache
+            .standard
+            .entry(key)
+            .or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color_texture: texture,
+                    ..base()
                 })
-                .clone(),
-        )
+            })
+            .clone();
+        if self.blend == MeshBlend::Guide {
+            Material::Guide(handle)
+        } else {
+            Material::Standard(handle)
+        }
     }
 }

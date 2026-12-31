@@ -216,8 +216,7 @@ impl Mesh {
             out["tile_texture"] = json!(true);
         }
         if hint {
-            out["blend"] = json!("translucent");
-            out["emission"] = json!([0.08, 0.22, 0.4]);
+            out["blend"] = json!("guide");
         }
         out
     }

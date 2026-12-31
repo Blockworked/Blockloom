@@ -146,6 +146,12 @@ can coexist.
 
 ## Replacing plugin geometry
 
+The optional `guide` blend on a plugin mesh uses an unlit material and
+`NotShadowCaster`. It participates in the depth test so solid surfaces
+can hide guides. Replacing it with a solid removes the shadow override.
+The [Four space plugin](../../plugins/four-space) submits actual sections
+as ordinary opaque meshes and reserves guides for projected edges.
+
 `plugin_meshes/handoff.rs` keeps a temporary draw of the old static
 surfaces using their existing mesh and material handles. Only the named
 live meshes have physics. In render cleanup, the render world checks
