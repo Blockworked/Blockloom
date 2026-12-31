@@ -1,5 +1,6 @@
 //! Host declared text, resource forms and command buttons without loading plugin UI code.
 use super::{Page, Plugins, Request, frame, preview, records, rows, text, view::heading};
+mod scene;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
@@ -155,6 +156,10 @@ impl Call {
         self.apply.is_none() && output(&self.panel, self.index)
     }
 
+    pub(super) fn is_scene(&self) -> bool {
+        scene::inspector(&self.panel).is_some()
+    }
+
     pub(super) fn is_edit(&self) -> bool {
         self.command.is_some()
     }
@@ -248,6 +253,7 @@ fn output(panel: &Value, j: usize) -> bool {
 }
 
 struct Draft {
+    preset: Value,
     version: u64,
     latest: u64,
     offer: Option<Offer>,
@@ -257,6 +263,7 @@ struct Draft {
 
 #[derive(Default)]
 pub(super) struct Panels {
+    scene: scene::Inspector,
     pub(super) selected: usize,
     // Separate drafts for repeated commands, including those in different panels.
     drafts: HashMap<(usize, usize), Draft>,
@@ -300,6 +307,9 @@ impl Panels {
         token: u64,
         answer: &Value,
     ) -> Result<(), String> {
+        if self.scene.is_current(call, token) {
+            self.scene.set(&answer["sheet"]);
+        }
         let mut picture = picture(answer)?;
         if let Some(image) = &mut picture {
             image.caption = call.caption(token, answer)?;
@@ -328,6 +338,7 @@ impl Panels {
     }
 
     pub(super) fn submitted(&mut self, call: &Call, token: u64) {
+        self.scene.submitted(call, token);
         if let Some(scope) = &call.scope
             && let Some(draft) = self.drafts.get_mut(&(scope.panel, call.index))
         {
@@ -338,6 +349,9 @@ impl Panels {
     }
 
     pub(super) fn accepts(&self, call: &Call, token: u64, folder: &std::path::Path) -> bool {
+        if scene::is_read(call) {
+            return !self.playing && self.scene.is_current(call, token);
+        }
         let Some(scope) = &call.scope else {
             return true;
         };
@@ -400,6 +414,7 @@ impl Plugins {
             cx.notify();
             return;
         }
+        let inspect = panels.scene.refresh(state, definitions, panels.playing);
         let mut previous = std::mem::take(&mut panels.drafts);
         for (i, panel) in definitions.iter().enumerate() {
             let before = panels.definitions.iter().position(|p| p == panel);
@@ -407,13 +422,23 @@ impl Plugins {
                 let Some(mut form) = command_form(state, panel, j) else {
                     continue;
                 };
+                let preset = panels.scene.preset(panel, j);
                 if let Some(draft) = before.and_then(|n| previous.remove(&(n, j))) {
                     let old = &draft.view.read(cx).form;
-                    if old.fields == form.fields {
+                    if old.fields == form.fields && draft.preset == preset {
                         panels.drafts.insert((i, j), draft);
                         continue;
                     }
-                    form.value = old.value.clone();
+                    if draft.preset == preset {
+                        form.value = old.value.clone();
+                    }
+                }
+                if let Some(values) = preset.as_object() {
+                    for (k, v) in values {
+                        if form.value.get(k).is_some() {
+                            form.value[k] = v.clone();
+                        }
+                    }
                 }
                 let view = cx.new(|_| {
                     super::picker::form(
@@ -447,6 +472,7 @@ impl Plugins {
                 panels.drafts.insert(
                     (i, j),
                     Draft {
+                        preset,
                         version: preview::next_version(),
                         latest: 0,
                         offer: None,
@@ -462,6 +488,9 @@ impl Plugins {
             .and_then(|old| definitions.iter().position(|p| p == old))
             .unwrap_or(0);
         panels.definitions = definitions.to_vec();
+        if let Some(call) = inspect {
+            self.send(Request::Panel(call), cx);
+        }
         self.load_graphs(cx);
         self.load_solids(state, cx);
         cx.notify();
@@ -575,7 +604,7 @@ impl Plugins {
     pub(super) fn only_proposals(&self) -> bool {
         self.pending
             .values()
-            .all(|r| matches!(r, Request::Panel(call) if call.is_proposal()))
+            .all(|r| matches!(r, Request::Panel(call) if call.is_proposal() || call.is_scene()))
     }
 
     fn working(&self, panel: &Value, j: usize) -> bool {
@@ -752,12 +781,18 @@ impl Plugins {
                 continue;
             }
             if selected {
+                if let Some(sheet) = self.scene_panel(panel, column, cx) {
+                    group = group.child(sheet);
+                }
                 let description = text(&panel["panel"]["description"]);
                 if !description.is_empty() {
                     group = group.child(self.note(description.to_owned(), false));
                 }
                 let mut resources = HashSet::new();
                 for (j, item) in items(panel).iter().enumerate() {
+                    if !panels.scene.shows(panel, j) {
+                        continue;
+                    }
                     let mut row = div()
                         .id(("panel-item", j))
                         .flex_none()

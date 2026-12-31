@@ -305,6 +305,7 @@ impl Plugins {
         let available = self.form_width(width).max(200.);
         let column = paired_width(available, self.panels.definitions.get(self.panels.selected));
         self.resize_forms(column.map_or(available - 16., |w| w + 16.).max(200.), cx);
+        self.scene_slider(column.unwrap_or(available), window, cx);
         let kit = &self.kit;
         let mut body = div().w_full().flex().flex_col().gap_1();
         if !self.error.is_empty() {

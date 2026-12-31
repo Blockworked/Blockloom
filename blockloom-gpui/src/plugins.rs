@@ -496,7 +496,9 @@ impl Plugins {
                         Request::Panel(call) => {
                             self.panels.answered(&call, token, &value)?;
                             self.board_answer(&call, &value, cx)?;
-                            self.message = format!("Completed {}.", call.name());
+                            if !call.is_scene() {
+                                self.message = format!("Completed {}.", call.name());
+                            }
                             cx.emit(Action::ShowData);
                         }
                         Request::Record(change) => {

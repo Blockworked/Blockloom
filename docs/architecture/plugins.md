@@ -1503,7 +1503,8 @@ sample this field, and there is no change to the guest ABI.
 
 A command with `{"do":"edit_scene_component","component":"Space","op":"edit.box"}`
 edits the one actor carrying that plugin component in the active scene.
-The editor adds `$source` with the owner actor ID, schema version and payload.
+The editor adds `$source` with project, scene and owner actor IDs, schema version,
+payload and a fresh `next_generation` for edits that need distinct undo branches.
 The module returns a replacement `payload` or omits it for inspection.
 The editor validates the replacement, checks that the stopped scene, owner,
 source data and plugin package still match, then records one undo step.

@@ -593,6 +593,9 @@ fn panel_json(plugin: &str, name: &str, panel: &PanelSchema, owner: &Contributio
             {
                 description["inspect"] = json!(id::qualified(plugin, component));
             }
+            if let CommandAction::AddComponent { component } = &c.action {
+                description["attaches"] = json!(id::qualified(plugin, component));
+            }
             if let Some(output) = &c.editor_output {
                 description["editor_output"] = json!(output);
             }

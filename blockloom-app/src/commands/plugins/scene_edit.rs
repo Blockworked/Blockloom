@@ -53,6 +53,9 @@ pub(super) fn apply(
     };
     args["$source"] = json!({
         "actor": before.actor,
+        "project": before.project,
+        "scene": before.scene,
+        "next_generation": uuid::Uuid::new_v4().simple().to_string(),
         "schema_version": before.record.schema_version,
         "payload": before.record.payload,
     });
@@ -66,7 +69,9 @@ pub(super) fn apply(
     }
     if let Some(payload) = answer.as_object_mut().and_then(|o| o.remove("payload")) {
         if op == "edit.inspect" {
-            return Err("Read-only inspection: use a separate command to edit the component".into());
+            return Err(
+                "Read-only inspection: use a separate command to edit the component".into(),
+            );
         }
         let record = make_record(active(&s)?, &name, Some(payload), false)?;
         if record != before.record {
