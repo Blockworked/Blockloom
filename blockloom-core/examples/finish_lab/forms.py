@@ -54,6 +54,49 @@ def save(name,*mats):
         +text+struct.pack("<II",len(data),0x004e4942)+data)
     parts.clear()
 
+def beacon():
+    """A stable center slot with visible source revisions in the base rail."""
+    slots = [(name, [.88,.83,.69], .13, .23) for name in ("Port", "Opal", "Starboard")]
+    for j, material in enumerate(slots):
+        x = (j-1)*1.54
+        grid(material, 32, 20,
+             lambda u,v: (x+.67*sin((u-.5)*pi), 1.9*v-.95, .47*cos((u-.5)*pi)),
+             lambda u,v: (sin((u-.5)*pi), 0, cos((u-.5)*pi)))
+        grid(material, 1, 1, lambda u,v: (x+u*1.25-.625, v*.09+1.1+j*.14, .1))
+    grid(gold, 1, 1, lambda u,v: (u*4.6-2.3, v*.12-1.07, .3))
+    save("initial", *slots, gold)
+    data = (out/"initial.glb").read_bytes()
+    size = struct.unpack_from("<I", data, 12)[0]
+    order = [1, 3, 0, 2]
+    rails = {"reorder":[.01,.95,.15,1], "duplicate":[.95,.09,.01,1],
+             "missing":[.01,.11,.96,1], "removed":[.98,.18,.84,1]}
+    for name, color in rails.items():
+        doc = json.loads(data[20:20+size])
+        doc["materials"] = [doc["materials"][i] for i in order]
+        for prim in doc["meshes"][0]["primitives"]:
+            prim["material"] = order.index(prim["material"])
+        if name == "missing":
+            doc["materials"][0]["name"] = "Ivory"
+        if name == "duplicate":
+            doc["materials"][2]["name"] = "Opal"
+        doc["materials"][1]["pbrMetallicRoughness"]["baseColorFactor"] = color
+        if name == "removed":
+            # Merge the center into Port. Gilt takes the old index.
+            doc["materials"].pop(0)
+            for prim in doc["meshes"][0]["primitives"]:
+                index = prim["material"]
+                prim["material"] = index-1 if index else 1
+        blob = json.dumps(doc).encode()
+        blob += b" "*(-len(blob)%4)
+        header = struct.pack("<4sIIII", b"glTF", 2, len(data)+len(blob)-size, len(blob), 0x4e4f534a)
+        (out/(name+".glb")).write_bytes(header+blob+data[20+size:])
+
+
+if sys.argv[2:] == ["--beacon"]:
+    beacon()
+    sys.exit(0)
+
+
 def ring(m,r,R,z):
     grid(m,128,1,lambda u,v:((R-v*(R-r))*cos(2*pi*u),(R-v*(R-r))*sin(2*pi*u),z))
 
