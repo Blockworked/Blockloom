@@ -499,6 +499,17 @@ impl Settings {
             };
             match result {
                 Ok(cmds)
+                    if matches!(group, "checkpoint" | "checkpoint_script")
+                        && !cmds.is_empty()
+                        && editor.state["running"] == true =>
+                {
+                    self.error =
+                        "Checkpoint room is running: stop Play before changing its settings."
+                            .into();
+                    cx.notify();
+                    return None;
+                }
+                Ok(cmds)
                     if editor.state["running"] == true
                         && !cmds.is_empty()
                         && (matches!(group, "director" | "weather" | "environment" | "layers")

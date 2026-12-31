@@ -515,6 +515,22 @@ byte-identical and Undo restored the recipe. This check covers desktop
 authoring and persistence. See [material qualification](material-validation.md)
 for the separate performance work.
 
+### Checkpoint rooms
+
+New project offers Checkpoint bridge and Checkpoint supply in 2D.
+Checkpoints edits viewing, importing, travel and archive access in
+offline builds. The input script page can create, attach or detach
+`assets/scripts/controls.rs`. Detach preserves the file. Use Code to edit
+the Controls actor's [key handlers](blocks-and-scripts.md#checkpoint-commands).
+
+Play checks the current saved owner and revision, then launches the local
+runtime in a separate window. Stop closes its input pipe. Losing the
+owner, changing the revision or changing a required permission ends
+the preview. The editor never installs a checkpoint room in the ordinary
+world host. Build only offers the host desktop and packages the saved
+recipe. Shell commands `create-checkpoint-project` and `set-checkpoint-room`
+use these same checks.
+
 ### Simulation graph
 
 **Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while

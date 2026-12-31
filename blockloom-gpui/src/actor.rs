@@ -147,7 +147,11 @@ fn verb_row(spec: &verbs::VerbSpec) -> Option<Row> {
                     .iter()
                     .map(|&s| Choice {
                         value: s.into(),
-                        label: s.into(),
+                        label: if spec.name.starts_with("checkpoint_") {
+                            s.replace('_', " ")
+                        } else {
+                            s.into()
+                        },
                     })
                     .collect(),
             ));
@@ -262,6 +266,20 @@ mod tests {
     use blockstitch_view::layout::{Context as Layout, Kind, Node};
     use blockstitch_view::measure::TextMeasure;
     use serde_json::json;
+
+    #[test]
+    fn checkpoint_choices_keep_the_wire_value_and_read_like_words() {
+        let registry = registry();
+        for (verb, value) in [
+            ("checkpoint_decision", "bridge_intact"),
+            ("checkpoint_command", "next_point"),
+        ] {
+            assert!(registry.rows[&format!("Verb:{verb}")].head.iter().any(|piece| {
+                matches!(piece, Piece::Value { options: Some(Options::List(choices)), .. }
+                    if choices.iter().any(|c| c.value == value && c.label == value.replace('_', " ")))
+            }));
+        }
+    }
 
     #[test]
     fn local_collections_shadow_shared_cards() {

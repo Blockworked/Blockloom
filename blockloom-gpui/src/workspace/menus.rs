@@ -144,7 +144,13 @@ impl Editor {
                 rows.push((Choice::Command(id), self.command_item(id)));
             }
         };
+        let checkpoint = !self.state["project"]["checkpoint"].is_null();
         match menu {
+            Menu::Project if checkpoint => {
+                group(&["editor.projectSettings", "editor.appSettings"]);
+                group(&["save_project", "editor.export", "editor.build"]);
+                group(&["close_project"]);
+            }
             Menu::Project => {
                 group(&["editor.projectSettings", "editor.appSettings"]);
                 group(&["editor.multiplayer"]);
@@ -187,6 +193,9 @@ impl Editor {
                     rows.push(item(Choice::Shape(shape), format!("{name} actor"), icon));
                 }
             }
+            Menu::Tools if checkpoint => {
+                group(&["editor.projectSettings", "editor.shortcuts"]);
+            }
             Menu::Tools => {
                 group(&[
                     "editor.scripts",
@@ -206,7 +215,11 @@ impl Editor {
                 let plugins = PanelKey::declared(&self.state)
                     .into_iter()
                     .map(PanelId::plugin);
-                let panels: Vec<_> = PanelId::BUILTINS.into_iter().chain(plugins).collect();
+                let panels: Vec<_> = PanelId::BUILTINS
+                    .into_iter()
+                    .chain(plugins)
+                    .filter(|panel| self.panel_available(panel))
+                    .collect();
                 for panel in &panels {
                     if let Some(title) = panel.title(&self.state)
                         && !self.workspace.dock.windows.contains_key(panel)

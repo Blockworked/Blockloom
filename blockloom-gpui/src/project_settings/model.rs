@@ -1,3 +1,4 @@
+mod checkpoint;
 pub(super) mod multiplayer;
 
 use crate::backend::Command;
@@ -181,6 +182,7 @@ pub(super) struct Page {
     pub note: &'static str,
     pub fields: Vec<Setting>,
     search: String,
+    checkpoint: Option<checkpoint::Expected>,
 }
 
 impl Page {
@@ -196,7 +198,18 @@ impl Page {
             note,
             fields,
             search: words.to_lowercase(),
+            checkpoint: None,
         }
+    }
+
+    pub fn visible(&self, key: &str) -> bool {
+        if self.group == "checkpoint" && matches!(key, "import" | "export_archive") {
+            return self
+                .fields
+                .iter()
+                .any(|f| f.key == "archive" && f.draft == "true");
+        }
+        self.multiplayer_visible(key)
     }
 
     pub fn matches(&self, query: &str) -> bool {
@@ -294,6 +307,9 @@ fn world_fields(
 
 pub(super) fn pages(project: &Value) -> Vec<Page> {
     use Kind::*;
+    if !project["checkpoint"].is_null() {
+        return checkpoint::pages(project);
+    }
     let section = |name: &str, defaults: Value| {
         if project[name].is_null() {
             defaults
@@ -832,6 +848,7 @@ pub(super) fn commands(
         group
     };
     let command = match page.group {
+        "checkpoint" | "checkpoint_script" => checkpoint::command(page, project, changes, folder)?,
         "project" => {
             let scene = &changes["default_scene"];
             if !project["scenes"]

@@ -14,6 +14,82 @@ fn edit<'a>(forms: &'a mut [Page], group: &str, key: &str, text: &str) -> &'a Pa
 }
 
 #[test]
+fn checkpoint_policy_requires_the_same_room_and_disables_dependent_access() {
+    let folder = Path::new("rooms/test");
+    let spec = json!({"scenario":"Supply","archive":true,"import":true,
+        "travel":true,"export_archive":true});
+    let room = blockloom_core::checkpoint_room::create(
+        "Tide",
+        serde_json::from_value(spec.clone()).unwrap(),
+    )
+    .unwrap();
+    let project = json!(blockloom_core::project::FrontendView {
+        project: &room,
+        actors: false
+    });
+    let mut forms = pages(&project);
+    assert_eq!(forms.len(), 2);
+    assert!(forms[0].matches("supply archive"));
+    assert!(commands(&forms[0], &project, folder).unwrap().is_empty());
+    let form = edit(&mut forms, "checkpoint", "archive", "false");
+    assert!(!form.visible("import"));
+    assert!(!form.visible("export_archive"));
+    let calls = commands(form, &project, folder).unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "set_checkpoint_room");
+    assert_eq!(
+        calls[0].1,
+        json!({"path":folder,"expected":spec,"spec":{
+            "scenario":"Supply","archive":false,"import":false,"travel":true,"export_archive":false
+        }})
+    );
+    assert!(commands(form, &json!({}), folder).is_err());
+    let mut changed = project.clone();
+    changed["checkpoint"]["travel"] = json!(false);
+    assert!(commands(form, &changed, folder).is_err());
+    let form = edit(&mut forms, "checkpoint", "archive", "true");
+    assert!(form.visible("import") && form.visible("export_archive"));
+    assert!(commands(form, &project, folder).unwrap().is_empty());
+}
+
+#[test]
+fn checkpoint_script_starts_with_one_example_and_detaches_without_a_file_delete() {
+    let folder = Path::new("rooms/test");
+    let mut room = blockloom_core::checkpoint_room::create("Bridge", Default::default()).unwrap();
+    let project = json!(blockloom_core::project::FrontendView {
+        project: &room,
+        actors: true
+    });
+    let mut forms = pages(&project);
+    let create = edit(&mut forms, "checkpoint_script", "script", "create");
+    assert_eq!(
+        commands(create, &project, folder).unwrap(),
+        [("create_system", json!({"id":"controls"}))]
+    );
+    let attach = edit(&mut forms, "checkpoint_script", "script", "attach");
+    let systems = json!([{"id":"controls","path":"assets/scripts/controls.rs"}]);
+    assert_eq!(
+        commands(attach, &project, folder).unwrap(),
+        [("set_systems", json!({"systems":systems}))]
+    );
+    room.systems = serde_json::from_value(systems).unwrap();
+    let linked = json!(blockloom_core::project::FrontendView {
+        project: &room,
+        actors: true
+    });
+    assert!(commands(attach, &linked, folder).is_err());
+    let mut forms = pages(&linked);
+    let create = edit(&mut forms, "checkpoint_script", "script", "create");
+    assert!(commands(create, &linked, folder).is_err());
+    let detach = edit(&mut forms, "checkpoint_script", "script", "detach");
+    assert_eq!(
+        commands(detach, &linked, folder).unwrap(),
+        [("set_systems", json!({"systems":[]}))]
+    );
+    assert!(commands(detach, &project, folder).is_err());
+}
+
+#[test]
 fn settings_pages_search_and_only_submit_the_changed_fields() {
     let mut project = json!(Project::starter("Draft", Mode::TwoD));
     let mut forms = pages(&project);

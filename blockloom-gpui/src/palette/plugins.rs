@@ -143,6 +143,48 @@ impl Plugins {
         self.registry.clone()
     }
 
+    pub fn project_config(
+        &self,
+        registry: &Registry,
+        doc: &Document,
+        three_d: bool,
+        checkpoint: bool,
+    ) -> Config {
+        const COMMAND: &str = "Verb:checkpoint_command";
+        const DECISION: &str = "Verb:checkpoint_decision";
+        const KEY: &str = "WhenKeyPressed";
+        let mut config = self.config(registry, doc, three_d);
+        if !checkpoint {
+            let ordinary = |name: &String| name != COMMAND && name != DECISION;
+            config.instruction_types.retain(ordinary);
+            config.sections.retain_mut(|s| {
+                let empty = s.items.is_empty();
+                s.items.retain(ordinary);
+                empty || !s.items.is_empty()
+            });
+            config.prefabs.remove(COMMAND);
+            config.prefabs.remove(DECISION);
+            return config;
+        }
+        // Put both parts of a binding together in the initially open Events section.
+        let keys = vec![KEY.to_owned(), COMMAND.to_owned(), DECISION.to_owned()];
+        config.prefabs.retain(|name, _| keys.contains(name));
+        config.prefabs.insert(KEY.into(), json!({"key":"r"}));
+        Config {
+            wrap_entries: true,
+            accordion_category: "events".into(),
+            prefabs: config.prefabs,
+            instruction_types: keys.clone(),
+            sections: vec![SectionSpec {
+                category: "events".into(),
+                title: "Checkpoint controls".into(),
+                items: keys,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
     pub fn config(&self, registry: &Registry, doc: &Document, three_d: bool) -> Config {
         let mut config = super::config(registry, doc, three_d);
         self.inputs.prefill(&mut config);
@@ -458,6 +500,58 @@ mod tests {
             .iter()
             .map(|block| json!({"plugin":"com.example.tally","block":block}))
             .collect()
+    }
+
+    #[test]
+    fn checkpoint_palette_drops_make_a_playable_binding() {
+        use blockloom_core::{blocks::Strand, checkpoint_room};
+        let plugins = Plugins::default();
+        let registry = plugins.registry();
+        let doc = Document::default();
+        let ordinary = plugins.project_config(&registry, &doc, false, false);
+        for verb in ["Verb:checkpoint_command", "Verb:checkpoint_decision"] {
+            assert!(!ordinary.prefabs.contains_key(verb));
+            assert!(!ordinary.instruction_types.iter().any(|name| name == verb));
+            assert!(
+                !ordinary
+                    .sections
+                    .iter()
+                    .any(|section| section.items.iter().any(|name| name == verb))
+            );
+        }
+        let config = plugins.project_config(&registry, &doc, false, true);
+        let palette = Palette {
+            registry: &registry,
+            config: &config,
+        };
+        assert_eq!(
+            palette.all_instruction_types(),
+            [
+                "WhenKeyPressed",
+                "Verb:checkpoint_command",
+                "Verb:checkpoint_decision"
+            ]
+        );
+        for verb in ["Verb:checkpoint_command", "Verb:checkpoint_decision"] {
+            let binding: Vec<Instruction> = ["WhenKeyPressed", verb]
+                .into_iter()
+                .map(|name| {
+                    let ins = crate::edits::instruction_args(&palette.prefab(name));
+                    wire::from_wire::<Instruction>(ins).unwrap()
+                })
+                .collect();
+            let mut room = checkpoint_room::create("Test", Default::default()).unwrap();
+            room.actors[0].push_strand(Strand::with_instructions(24, 550, binding));
+            let rules = checkpoint_room::bindings(&room).unwrap();
+            if verb == "Verb:checkpoint_command" {
+                assert_eq!(rules["r"].command(), Some("save"));
+            } else {
+                assert!(matches!(
+                    &rules["r"],
+                    checkpoint_room::Binding::Decision { .. }
+                ));
+            }
+        }
     }
 
     #[test]
