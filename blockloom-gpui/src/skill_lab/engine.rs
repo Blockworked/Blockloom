@@ -39,9 +39,17 @@ pub struct Draft {
     pub rows: [Choice; 2],
     pub fallback: Choice,
     pub budget: u16,
+    pub speeds: [u8; 2],
     pub raise: bool,
     pub roles: Vec<Role>,
     pub pause: bool,
+}
+
+pub fn marker(a: &Actor) -> bool {
+    a.components.visual().is_some()
+        && a.components
+            .iter()
+            .all(|c| matches!(c.name(), "Place" | "Look" | "Render" | "JobSpot"))
 }
 
 impl Draft {
@@ -49,7 +57,7 @@ impl Draft {
         let mut targets = p
             .actors
             .iter()
-            .filter(|a| a.id != worker && a.components.get("Body").is_none())
+            .filter(|a| a.id != worker && marker(a))
             .map(|a| a.id.clone());
         Self {
             ids: [
@@ -61,6 +69,7 @@ impl Draft {
             rows: [Left, Right],
             fallback: Wait,
             budget: 180,
+            speeds: [5; 2],
             raise: true,
             roles: p
                 .scenes
@@ -97,6 +106,7 @@ pub struct Pair {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Report {
+    pub practice: Vec<Pair>,
     pub pairs: Vec<Pair>,
     pub fit: Option<[Choice; 2]>,
     pub veto: Option<String>,
@@ -224,7 +234,48 @@ fn project(p: &Project, s: &Scene, d: &Draft) -> Result<Project> {
         "Unsupported simulation: use an ordinary scene of at most 256 actors without systems or plugins"
     );
     let ids = bind(p, s, d)?;
+    let worker = s.actor(&ids[0]).unwrap();
+    ensure!(
+        worker
+            .components
+            .character_motor()
+            .is_none_or(|m| m.enabled && m.owner == blockloom_core::physics::motor::MotorOwner::Ai)
+            && (!s.world.mode.is_3d()
+                || worker
+                    .components
+                    .character_controller()
+                    .is_some_and(|c| c.enabled && c.detect_collisions)
+                    && worker.components.character_motor().is_some()),
+        "Unsupported worker: select an AI motor with a colliding 3D character controller"
+    );
+    ensure!(
+        worker
+            .graph
+            .variables
+            .iter()
+            .all(|v| !v.name.starts_with("Service ")),
+        "Local name conflict: rename worker variables starting with Service"
+    );
     for a in &s.actors {
+        if let Some(r) = a.components.plugin_records().next() {
+            anyhow::bail!(
+                "Cannot isolate {} on {}: choose a scene without plugin components",
+                r.name(),
+                a.name
+            );
+        }
+        if let Some(t) = a.components.terrain() {
+            ensure!(
+                s.world.mode.is_3d()
+                    && t.heights.is_empty()
+                    && t.holes.is_empty()
+                    && t.splat.is_empty()
+                    && t.scatter.is_empty()
+                    && t.grass.is_empty()
+                    && t.resolution <= 257,
+                "Terrain requires external data: use flat terrain up to 257 samples without foliage"
+            );
+        }
         ensure!(
             a.graph.strands.is_empty()
                 && a.components.iter().all(|c| matches!(
@@ -236,31 +287,35 @@ fn project(p: &Project, s: &Scene, d: &Draft) -> Result<Project> {
                         | "CharacterController"
                         | "CharacterMotor"
                         | "Pathfinder"
-                        | "Brain"
+                        | "Terrain"
+                        | "JobSpot"
                 )),
             "Unsupported behavior on {}: use a stock scene without scripts, plugins or competing strands",
             a.name
         );
         ensure!(
-            matches!(
-                a.components.visual(),
-                Some(
-                    Visual::Cuboid { .. }
-                        | Visual::Plane { .. }
-                        | Visual::Capsule { .. }
-                        | Visual::Sphere { .. }
-                        | Visual::Rect { .. }
-                        | Visual::Circle { .. }
-                )
-            ),
+            a.components.terrain().is_some()
+                || matches!(
+                    a.components.visual(),
+                    Some(
+                        Visual::Cuboid { .. }
+                            | Visual::Plane { .. }
+                            | Visual::Capsule { .. }
+                            | Visual::Sphere { .. }
+                            | Visual::Rect { .. }
+                            | Visual::Circle { .. }
+                    )
+                ),
             "Unsupported asset on {}: choose primitive actors",
             a.name
         );
+        ensure!(
+            a.components.job_spot().is_none() || ids[1..].contains(&a.id),
+            "Other jobs in this scene: choose a layout with only the two bound jobs"
+        );
         if ids[1..].contains(&a.id) {
             ensure!(
-                a.components
-                    .iter()
-                    .all(|c| matches!(c.name(), "Place" | "Look" | "Render")),
+                marker(a),
                 "Station {} moves on service: choose a marker without physics or behavior",
                 a.name
             )
@@ -315,18 +370,30 @@ fn lower(
         ));
     }
     let mut valid = vec![];
+    let mut keys = std::collections::HashSet::new();
     for (i, side) in [(1, Left), (2, Right)] {
         let id = &ids[i];
-        let key = format!("service-{id}");
-        let msg = format!("Received {id}");
         let station = doc.actor_mut(id).unwrap();
-        station.components.insert(ActorComponent::JobSpot {
-            job_spot: JobSpotSpec {
-                job: key.clone(),
-                closed: false,
-                finished: msg.clone(),
-            },
-        });
+        let mut spot = station
+            .components
+            .job_spot()
+            .cloned()
+            .unwrap_or_else(|| JobSpotSpec {
+                job: format!("service-{id}"),
+                ..Default::default()
+            });
+        let key = spot.key(&station.name);
+        ensure!(
+            !key.is_empty() && keys.insert(key.clone()),
+            "Repeated job: give each station its own job key"
+        );
+        if spot.finished.is_empty() {
+            spot.finished = format!("Received {id}");
+        }
+        let msg = spot.finished.clone();
+        station
+            .components
+            .insert(ActorComponent::JobSpot { job_spot: spot });
         strand(
             station,
             0,
@@ -364,7 +431,7 @@ fn lower(
                             "approach",
                             vec![
                                 txt(id),
-                                num(5. * scale),
+                                num(f64::from(d.speeds[i - 1]) * scale),
                                 num(0.8 * scale),
                                 op(Op::Sub, vec![num(limit), clock()]),
                             ],
@@ -389,6 +456,11 @@ fn lower(
         valid.push(and(vec![
             chosen,
             eq(position(id), op(Op::Add, vec![var(start), num(shift)])),
+            eq(
+                position(&ids[3 - i]),
+                var(if i == 1 { "Service B" } else { "Service A" }),
+            ),
+            eq(reporter("my_claim", &[]), txt("")),
         ]));
     }
     steps.extend([
@@ -462,6 +534,8 @@ fn run(
     ctl: &Control,
     progress: &Progress,
 ) -> Result<String> {
+    let child_home = tempfile::tempdir_in(dir)?;
+    let dir = child_home.path();
     let path = dir.join("scene.pack");
     GamePack::new(doc)
         .write(&path)
@@ -479,6 +553,9 @@ fn run(
         .arg(path)
         .args(["--name", CHECK, "--ticks", "480"])
         .env("HOME", dir)
+        .env("APPDATA", dir)
+        .env("LOCALAPPDATA", dir)
+        .env("XDG_CACHE_HOME", dir)
         .env("BLOCKLOOM_DATA_DIR", dir)
         .env("XDG_DATA_HOME", dir)
         .env("XDG_CONFIG_HOME", dir)
@@ -497,8 +574,14 @@ fn run(
             let _ = child.wait();
             anyhow::bail!("Practice stopped. Disposable world retired.")
         }
-        if child.try_wait()?.is_some() {
-            break;
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
         }
         if pause
             && !held
@@ -599,35 +682,95 @@ fn attempt(
     })
 }
 
-fn geometry(scene: &Scene, ids: &[String; 3]) -> Result<(String, String, String)> {
+#[derive(Debug)]
+struct Family {
+    topology: Vec<String>,
+    body: String,
+    goal: i64,
+    lineage: Vec<String>,
+}
+
+// Ignore world origin, names, paint, orientation and marker ordering.
+fn geometry(scene: &Scene, ids: &[String; 3]) -> Result<Family> {
     let shape = |a: &Actor| -> Result<String> {
+        if let Some(t) = a.components.terrain() {
+            let mut size = t.size;
+            size.sort_by(f32::total_cmp);
+            return Ok(format!("terrain {size:?}"));
+        }
         let mut v = serde_json::to_value(a.components.visual())?;
         v.as_object_mut().context("Missing visual")?.remove("color");
+        if let Some(size) = v["size"].as_array_mut() {
+            size.sort_by_key(|x| x.to_string());
+        }
         Ok(format!("{} {}", a.components.placement().scale, v))
     };
-    let at = |a: &Actor| a.components.placement().position.map(f32::abs);
-    let mut walls = vec![];
+    let worker = scene.actor(&ids[0]).unwrap();
+    let body = if let Some(c) = worker.components.character_controller() {
+        format!(
+            "{} {} {}",
+            worker.components.placement().scale,
+            c.radius,
+            c.height
+        )
+    } else {
+        shape(worker)?
+    };
+    let mut topology = vec![];
     for a in &scene.actors {
-        if a.components.get("Body").is_some() && !ids.contains(&a.id) {
-            walls.push(format!("{:?} {}", at(a), shape(a)?))
+        if a.components.terrain().is_some()
+            || (a.components.get("Body").is_some() && !ids.contains(&a.id))
+        {
+            topology.push(shape(a)?)
         }
     }
-    walls.sort();
-    let mut goals = ids[1..]
-        .iter()
-        .map(|id| format!("{:?}", at(scene.actor(id).unwrap())))
-        .collect::<Vec<_>>();
-    goals.sort();
-    Ok((
-        walls.join(","),
-        shape(scene.actor(&ids[0]).unwrap())?,
-        goals.join(","),
-    ))
+    topology.sort();
+    let [a, b] = [1, 2].map(|i| {
+        scene
+            .actor(&ids[i])
+            .unwrap()
+            .components
+            .placement()
+            .position
+    });
+    let distance = a
+        .into_iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    let mut lineage = ids.to_vec();
+    lineage.push(scene.id.clone());
+    Ok(Family {
+        topology,
+        body,
+        goal: (distance * 100.).round() as i64,
+        lineage,
+    })
+}
+
+fn distinct(a: &Family, b: &Family) -> bool {
+    a.topology != b.topology
+        && a.body != b.body
+        && a.goal != b.goal
+        && !a.lineage.iter().any(|id| b.lineage.contains(id))
 }
 
 pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) -> Result<Report> {
-    let dir = std::env::temp_dir().join(format!("blockloom-practice-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&dir)?;
+    ensure!(
+        d.roles.len() == p.scenes.len()
+            && p.scenes
+                .iter()
+                .zip(&d.roles)
+                .any(|(s, r)| s.id == p.active_scene && *r == Role::Check)
+            && (60..=300).contains(&d.budget)
+            && d.speeds.iter().all(|speed| (1..=8).contains(speed))
+            && (p.world.mode.is_3d() || d.axis != Axis::Z),
+        "Invalid saved choices: start a new comparison with the current scene"
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("blockloom-practice-")
+        .tempdir()?;
     let result = (|| {
         let mut plans = Vec::new();
         for (i, s) in p
@@ -639,10 +782,8 @@ pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) ->
             project(p, s, d)?;
             let geo = geometry(s, &bind(p, s, d)?)?;
             for (prior, other) in &plans {
-                let other: &(String, String, String) = other;
                 ensure!(
-                    d.roles[*prior] == d.roles[i]
-                        || (other.0 != geo.0 && other.1 != geo.1 && other.2 != geo.2),
+                    d.roles[*prior] == d.roles[i] || distinct(other, &geo),
                     "Overlapping layouts: separate practice geometry, worker body and station positions"
                 )
             }
@@ -650,21 +791,34 @@ pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) ->
         }
         ensure!(plans.len() <= 16, "Too many scenes: select up to 16");
         let mut examples = vec![];
+        let mut practice = vec![];
         let mut pause = d.pause;
         for &(i, _) in &plans {
             if d.roles[i] != Role::Practice {
                 continue;
             }
             progress(format!("Practising in {}", p.scenes[i].name));
+            let mut traces = vec![];
             for c in [Left, Right] {
-                let t = attempt(&dir, p, &p.scenes[i], d, [c; 2], pause, &ctl, &progress)?;
+                let t = attempt(
+                    dir.path(),
+                    p,
+                    &p.scenes[i],
+                    d,
+                    [c; 2],
+                    pause,
+                    &ctl,
+                    &progress,
+                )?;
                 pause = false;
                 examples.push((
                     (t.observed != 0.).then_some(usize::from(t.observed > 0.)),
                     c,
                     t.won,
                 ));
+                traces.push(t);
             }
+            practice.push(Pair { scene: i, traces });
         }
         let fit = (!examples.is_empty()).then(|| skill::fit(examples, d.fallback));
         let mut pairs = vec![];
@@ -676,7 +830,7 @@ pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) ->
             let mut traces = vec![];
             for (j, rows) in arms(d, fit).into_iter().enumerate() {
                 progress(format!("Checking {} / {}", s.name, ARMS[j]));
-                traces.push(attempt(&dir, p, s, d, rows, pause, &ctl, &progress)?);
+                traces.push(attempt(dir.path(), p, s, d, rows, pause, &ctl, &progress)?);
                 pause = false;
             }
             pairs.push(Pair { scene: i, traces })
@@ -689,8 +843,96 @@ pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) ->
                 }))
             })
             .map(str::to_string);
-        Ok(Report { pairs, fit, veto })
+        Ok(Report {
+            practice,
+            pairs,
+            fit,
+            veto,
+        })
     })();
-    let _ = fs::remove_dir_all(dir);
+    dir.close()
+        .context("Cannot retire practice files: check temporary folder access")?;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signal() -> (Project, Draft) {
+        let p = blockloom_core::project::read_project_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/skills/signal"),
+        )
+        .unwrap();
+        let d = Draft::new(&p, &p.actors[0].id);
+        (p, d)
+    }
+
+    #[test]
+    fn projection_keeps_authored_jobs_and_terrain_without_editing_source() {
+        let (p, d) = signal();
+        let copy = project(&p, p.active_scene(), &d).unwrap();
+        assert!(copy.actors[3].components.terrain().unwrap().collision);
+        let out = changes(&p, &d, [Right, Left]).unwrap();
+        assert!(out[0].graph.strands.len() == 2 && p.actors[0].graph.strands.is_empty());
+        for i in [1, 2] {
+            assert_eq!(
+                p.actors[i].components.job_spot(),
+                out[i].components.job_spot()
+            );
+            assert_eq!(out[i].graph.strands.len(), 1);
+        }
+    }
+
+    #[test]
+    fn cosmetic_relayout_and_reused_ids_are_not_independent() {
+        let (p, d) = signal();
+        let a = geometry(p.active_scene(), &d.ids).unwrap();
+        let mut copy = p.active_scene().clone();
+        copy.actors.reverse();
+        for actor in &mut copy.actors {
+            actor.name.push_str(" copy");
+        }
+        let mut b = geometry(&copy, &d.ids).unwrap();
+        b.lineage.clear();
+        assert!(!distinct(&a, &b));
+        let pass = &p.scenes[1];
+        let mut second = geometry(pass, &bind(&p, pass, &d).unwrap()).unwrap();
+        assert!(distinct(&a, &second));
+        second.lineage.push(a.lineage[0].clone());
+        assert!(!distinct(&a, &second));
+    }
+
+    #[test]
+    fn refuse_voxel_viewer_before_starting_a_player() {
+        let (mut p, d) = signal();
+        p.actors[0].components.insert(ActorComponent::Plugin {
+            record: blockloom_plugin_api::record::PluginRecord::new(
+                "com.blockworked.voxel",
+                "viewer",
+                1,
+                serde_json::json!({}),
+            ),
+        });
+        let error = project(&p, p.active_scene(), &d).err().unwrap().to_string();
+        assert!(error.contains("com.blockworked.voxel/viewer"), "{error}");
+    }
+
+    #[test]
+    fn cheaper_tie_and_each_local_loss_block_adoption() {
+        assert!(skill::veto([([true, false], true), ([false, true], false)]).is_some());
+        assert!(skill::veto([([true, false], true), ([false, false], false)]).is_some());
+        assert!(skill::veto([([true, false], true), ([false, true], true)]).is_none());
+        assert_eq!(
+            skill::fit::<2>(
+                [
+                    (Some(0), Left, true),
+                    (Some(0), Right, true),
+                    (None, Right, true)
+                ],
+                Wait
+            ),
+            [Wait, Wait]
+        );
+    }
 }

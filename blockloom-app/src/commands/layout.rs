@@ -135,6 +135,14 @@ fn stale() -> String {
 }
 
 fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
+    check_exclusive(s, open)?;
+    if open.loaded_revision() == 0 {
+        return Err("The project changed on disk: review the changes and reopen it".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_exclusive(s: &AppState, open: &OpenProject) -> Result<(), String> {
     let ours = sync::read_lock(&open.dir)
         .is_some_and(|l| l.session == s.session_id && l.pid == sync::own_pid());
     if !ours
@@ -145,13 +153,13 @@ fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
     {
         return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
     }
-    if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
+    if sync::read_revision(&open.dir) != open.loaded_revision() {
         return Err("The project changed on disk: review the changes and reopen it".into());
     }
     Ok(())
 }
 
-pub(super) fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
+fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
     check_access(s, open)?;
     if open.dirty.load(Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
         return Err("There are unsaved changes: save them before reviewing the layout".into());

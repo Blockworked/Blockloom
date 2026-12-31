@@ -98,6 +98,9 @@ impl Panel {
             {
                 draft = prior
             }
+            if self.pending.as_ref().is_some_and(|old| !old.is_empty()) {
+                draft = self.draft.clone().unwrap();
+            }
             self.draft = Some(draft);
             let path = file(&base);
             self.status = if first {
@@ -112,6 +115,7 @@ impl Panel {
                     serde_json::from_slice::<(String, Vec<Actor>, Draft)>(&bytes)
                 && hash == key(&base["disk"])
             {
+                self.status = "Saved skill verified against the current files.".into();
                 self.prior = Some(prior);
                 self.draft = Some(draft);
             }
@@ -137,6 +141,27 @@ impl Panel {
         }
         cx.notify();
     }
+    fn save_results(&self) -> Result<PathBuf, String> {
+        let path = data_dir()
+            .join("skill-reviews")
+            .join(format!("{}.json", uuid::Uuid::new_v4()));
+        let p = self.doc.as_ref().unwrap();
+        let labels = if self.report.as_ref().unwrap().fit.is_some() {
+            5
+        } else {
+            4
+        };
+        let record = json!({
+            "version":1, "source":self.base["disk"], "draft":self.draft,
+            "layouts":p.scenes.iter().map(|scene|&scene.name).collect::<Vec<_>>(),
+            "candidates":&engine::ARMS[..labels], "results":self.report
+        });
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        blockloom_core::files::write_atomic(&path, bytes)?;
+        Ok(path)
+    }
+
     fn export(&self) -> anyhow::Result<PathBuf> {
         use blockloom_core::pack::{GamePack, prepare_for_export};
         let base = self.base["path"].as_str().unwrap();
@@ -207,12 +232,15 @@ impl Panel {
         }
         match engine::changes(p, d, rows) {
             Ok(actors) => {
+                let mut applied = d.clone();
+                applied.rows = rows;
                 self.pending = Some(
                     d.ids
                         .iter()
                         .map(|id| p.actor(id).unwrap().clone())
                         .collect(),
                 );
+                self.draft = Some(applied);
                 self.send(actors)
             }
             Err(e) => self.status = e.to_string(),
@@ -357,7 +385,7 @@ impl Render for Panel {
                         "Bound stations   A  {}     B  {}",
                         name(1),
                         name(2)
-                    ));
+                    )).child(format!("Own {:?} position     negative {}     positive {}     zero {}     {} ticks",d.axis,label(d.rows[0]),label(d.rows[1]),label(d.fallback),d.budget));
                 actions = actions
                     .child(self.button("Roll back", false, cx, |s, _| {
                         s.pending = Some(vec![]);
@@ -408,9 +436,14 @@ impl Render for Panel {
                     label(d.fallback),
                     d.budget
                 ));
-                content = content.child(
-                    "A and B are fixed choices. Side uses A for negative and B for positive.",
-                );
+                content = content.child(format!(
+                    "{}   A  {} at {}    B  {} at {}    Side chooses A below zero and B above.",
+                    if d.raise { "Raise" } else { "Lower" },
+                    name(1),
+                    d.speeds[0],
+                    name(2),
+                    d.speeds[1]
+                ));
                 if let Some(t) = report.fit {
                     content = content.child(format!(
                         "Fit   negative {} to {}     positive {} to {}",
@@ -443,7 +476,13 @@ impl Render for Panel {
                             t.before[k],
                             t.after[k],
                             t.ticks,
-                            if t.won { "Completed" } else { "No service" }
+                            if t.won {
+                                "Completed"
+                            } else if t.choice == "wait" {
+                                "Abstained"
+                            } else {
+                                "No service"
+                            }
                         )));
                     }
                 }
@@ -466,6 +505,12 @@ impl Render for Panel {
                     actions =
                         actions.child(self.button("Accept fit", true, cx, |s, _| s.apply(true)))
                 }
+                actions = actions.child(self.button("Save results", false, cx, |s, _| {
+                    s.status = match s.save_results() {
+                        Ok(path) => format!("Saved {}", path.display()),
+                        Err(e) => e,
+                    }
+                }));
             } else {
                 let mut binds = row();
                 for (i, title) in [(1, "Station A"), (2, "Station B")] {
@@ -478,21 +523,58 @@ impl Render for Panel {
                                 .cycle()
                                 .skip(start + 1)
                                 .take(p.actors.len())
-                                .find(|a| a.id != d.ids[0] && a.components.get("Body").is_none())
+                                .find(|a| a.id != d.ids[0] && engine::marker(a))
                             {
                                 d.ids[i] = a.id.clone()
                             }
                         }))
                         .child(name(i));
                 }
-                content=content.child(binds).child("Each routine claims its own job, walks to the station and requests service on arrival.")
-                    .child(row().child(self.edit("Observe",cx,|d,p|d.axis=if d.axis!=Axis::X{Axis::X}else if p.world.mode.is_3d(){Axis::Z}else{Axis::Y})).child(format!("Own {:?} position",d.axis))
-                    .child(self.edit("Goal",cx,|d,_|d.raise=!d.raise)).child(if d.raise{"Raise station"}else{"Lower station"})
-                    .child(self.edit("Budget",cx,|d,_|d.budget=if d.budget==300{60}else{d.budget+60})).child(format!("{} ticks",d.budget)))
-                    .child(row().child(self.edit("Negative",cx,|d,_|d.rows[0]=cycle(d.rows[0]))).child(label(d.rows[0]))
-                    .child(self.edit("Positive",cx,|d,_|d.rows[1]=cycle(d.rows[1]))).child(label(d.rows[1]))
-                    .child(self.edit("Zero fallback",cx,|d,_|d.fallback=cycle(d.fallback))).child(label(d.fallback)))
-                    .child(self.edit(if d.pause{"Pause on claim: on"}else{"Pause on claim: off"},cx,|d,_|d.pause=!d.pause))
+                let options = row()
+                    .child(self.edit("Observe", cx, |d, p| {
+                        d.axis = match d.axis {
+                            Axis::X if p.world.mode.is_3d() => Axis::Z,
+                            Axis::X => Axis::Y,
+                            _ => Axis::X,
+                        }
+                    }))
+                    .child(format!("Own {:?} position", d.axis))
+                    .child(self.edit("Goal", cx, |d, _| d.raise = !d.raise))
+                    .child(if d.raise {
+                        "Raise station"
+                    } else {
+                        "Lower station"
+                    })
+                    .child(self.edit("Budget", cx, |d, _| {
+                        d.budget = if d.budget == 300 { 60 } else { d.budget + 60 }
+                    }))
+                    .child(format!("{} ticks", d.budget));
+                let rules = row()
+                    .child(self.edit("Negative", cx, |d, _| d.rows[0] = cycle(d.rows[0])))
+                    .child(label(d.rows[0]))
+                    .child(self.edit("Positive", cx, |d, _| d.rows[1] = cycle(d.rows[1])))
+                    .child(label(d.rows[1]))
+                    .child(self.edit("Zero fallback", cx, |d, _| d.fallback = cycle(d.fallback)))
+                    .child(label(d.fallback));
+                let speeds = row()
+                    .child(self.edit("Speed A", cx, |d, _| d.speeds[0] = d.speeds[0] % 8 + 1))
+                    .child(d.speeds[0].to_string())
+                    .child(self.edit("Speed B", cx, |d, _| d.speeds[1] = d.speeds[1] % 8 + 1))
+                    .child(d.speeds[1].to_string())
+                    .child(if p.world.mode.is_3d() {
+                        "metres per second"
+                    } else {
+                        "units of 60 pixels per second"
+                    });
+                let pause = if d.pause {
+                    "Pause on claim: on"
+                } else {
+                    "Pause on claim: off"
+                };
+                content=content.child(binds)
+                    .child("Each routine claims its own job, walks to the station and requests service on arrival.")
+                    .child(options).child(rules).child(speeds)
+                    .child(self.edit(pause,cx,|d,_|d.pause=!d.pause))
                     .child("Use only your own scenes. Match actor names across independent practice and check layouts.");
                 for (i, scene) in p.scenes.iter().enumerate() {
                     let mut line = row().child(scene.name.clone());

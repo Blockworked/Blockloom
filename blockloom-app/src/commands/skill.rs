@@ -8,7 +8,16 @@ fn snapshot(s: &AppState) -> Result<Json, String> {
         return Err("Editor busy: stop Play and finish editing first".into());
     }
     let open = s.open.as_ref().ok_or("No project: open a project")?;
-    layout::check_owner(s, open)?;
+    layout::check_exclusive(s, open)?;
+    if open.loaded_revision() == 0 && blockloom_core::sync::revision_path(&open.dir).exists() {
+        return Err("Unreadable revision: save and reopen the project".into());
+    }
+    if open.dirty.load(std::sync::atomic::Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
+        return Err("Unsaved edits: save before opening Skill Lab".into());
+    }
+    if !open.plugins.is_empty() {
+        return Err("Plugin code cannot run in private practice: choose a stock project".into());
+    }
     let p = &open.project;
     if p.multiplayer.enabled || p.multiplayer.cohort.is_some() {
         return Err("Shared simulation: use a single-player project".into());
