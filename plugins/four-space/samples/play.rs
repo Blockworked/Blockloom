@@ -64,16 +64,40 @@ fn mark(me: &Actor, id: &str, color: &str, x: f64, w: f64, hx: f64, hw: f64) {
         "",
     );
 }
-fn projected(me: &Actor, id: &str, color: &str) {
+#[derive(Default, Clone, Copy)]
+struct Step {
+    delta: [f64; 4],
+    angle: f64,
+}
+fn project_step(me: &Actor, id: &str, color: &str, step: Step) {
+    let [dx, _, _, dw] = step.delta;
+    let (s, c) = step.angle.to_radians().sin_cos();
+    let w = at(me, id, "W");
+    let (center, hw) = if step.angle == 0. {
+        (w + dw, half(me, id, "W"))
+    } else {
+        let origin = at(me, TOOL, "W");
+        let height = at(me, id, "Y") - at(me, TOOL, "Y");
+        let extent = read(
+            me,
+            "extent_along",
+            &[id.into(), 0.into(), s.into(), 0.into(), c.into()],
+        );
+        (origin + c * (w - origin) + s * height, extent)
+    };
+
     mark(
         me,
         id,
         color,
-        at(me, id, "X"),
-        at(me, id, "W"),
+        at(me, id, "X") + dx,
+        center,
         half(me, id, "X"),
-        half(me, id, "W"),
+        hw,
     );
+}
+fn projected(me: &Actor, id: &str, color: &str) {
+    project_step(me, id, color, Step::default());
 }
 fn init(me: &Actor) {
     me.set_data("follow", if PASSAGES { 1. } else { 0. });
@@ -174,125 +198,35 @@ fn event(me: &Actor, event: &Event) {
     }
 }
 
-fn tick(me: &Actor, _dt: f32) {
-    let [x, y, z, w] = ["X", "Y", "Z", "W"].map(|axis| at(me, TOOL, axis));
-    let flat = read(me, "dimensions", &[]) == 3.;
-    let follow = me.data("follow") != 0.;
-    let held = words(me, "held_root", &[]) == TOOL;
-    let slice = read(me, "slice", &[]);
-    let desired = if follow {
-        w
-    } else if PASSAGES {
-        -200.
-    } else {
-        0.
-    };
-    if slice != desired {
-        view(me, desired);
-    }
-    let last = words(me, "last", &[]);
-    let blocked = last.contains("Interior");
-    let turn = if PASSAGES {
-        read(me, "basis", &[TOOL.into(), "Y".into(), "W".into()])
-    } else {
-        0.
-    };
-    let contact = if PASSAGES {
-        ["Key", "Receiver"]
-    } else {
-        ["Tip", "Seat"]
-    };
-    let won = words(me, "contact", &[contact[0].into(), contact[1].into()])
-        == (if PASSAGES { "Interior" } else { "Touch" })
-        && if PASSAGES {
-            w == 200. && turn.abs() > 0.95
-        } else {
-            w == 0. && y == 0. && z == 0.
-        };
-    if won && me.data("won") == 0. {
-        me.set_data("won", 1.);
-        me.log(&format!("Seated at {x} {y} {z} {w}"));
-    }
-    let mode = if flat { "3D" } else { "4D" };
-    let state = if held { "held" } else { "free" };
-    let frame = format!("{mode} {state}   X {x}  Y {y}  Z {z}  W {w}   Slice {slice}");
-    let key = format!("{frame}/{turn}");
-    if me.data_text("frame") != key {
-        me.set_data_text("frame", &key);
-        me.set_ui_text("readout", UiProp::Text, &frame);
-        mark(me, "cut", "#CFDFFF", 0., slice, 470., 1.);
-        projected(me, TOOL, "#FFC158");
-        projected(me, GRIP, "#BD9DFF");
-        if !PASSAGES {
-            projected(me, "Tip", "#FFFFFF");
-        }
-    }
-    let note = if won {
-        "Seated!   R to try again".into()
-    } else if !held {
-        if (slice - w).abs() <= half(me, GRIP, "W") {
-            "G to grab the visible handle".into()
-        } else {
-            "Press F to follow the handle, then G to grab it".into()
-        }
-    } else if flat {
-        "3D only. Try the peg. Press C to restart in 4D.".into()
-    } else if last.contains("Unknown") {
-        "Clearance uncertain. Back up before trying again.".into()
-    } else if blocked {
-        format!(
-            "{} blocked   /   {}",
-            last.split(':').next().unwrap_or("Move"),
-            if PASSAGES {
-                "Back up left, lift, then turn with T"
-            } else if x > 150. {
-                "Hold Space to center, then slide right"
-            } else {
-                "Lift farther with E, then slide right"
-            }
-        )
-    } else if PASSAGES {
-        if w < 200. {
-            "At the left end, hold E to reach the blue passage.".into()
-        } else if turn.abs() < 0.95 {
-            "Hold T to turn the key from Y into W before the gate.".into()
-        } else {
-            "Slide right through the opening to the green dock".into()
-        }
-    } else if x > 150. {
-        "Hold Space for W 0, then D to seat the tip.".into()
-    } else if w.abs() < half(me, "Peg", "W") + half(me, GRIP, "W").max(half(me, TOOL, "W")) {
-        "Try D against the peg. Hold E to lift in W.".into()
-    } else {
-        "Clear in W. Hold D to cross. Press F to follow the tool.".into()
-    };
-    if me.data_text("hint") != note {
-        me.set_data_text("hint", &note);
-        me.set_ui_text("note", UiProp::Text, &note);
-    }
-    if !held || won {
-        return;
-    }
+// Statements run after this tick. Draw the plan for the same request
+// as the mesh. Only the plugin commits motion or supplies the goal test.
+fn drive(me: &Actor, [x, y, z, w]: [f64; 4], turn: f64, flat: bool) -> Step {
     let axis = |neg, pos| (me.action_down(pos) as i32 - me.action_down(neg) as i32) as f64;
     let direction = axis("Reverse", "Turn");
     if PASSAGES && direction != 0. {
         let cosine = read(me, "basis", &[TOOL.into(), "Y".into(), "Y".into()]);
         let current = turn.atan2(cosine).to_degrees().round();
         let angle = (current + direction * 5.).clamp(0., 90.) - current;
-        if angle != 0. {
-            me.plugin_call(
-                PLUGIN,
-                "twist",
-                &[
-                    "YW".into(),
-                    angle.into(),
-                    "XZ".into(),
-                    0.into(),
-                    "World".into(),
-                ],
-            );
+        if angle == 0. {
+            return Step::default();
         }
-        return;
+        let input = [
+            TOOL.into(),
+            "YW".into(),
+            angle.into(),
+            "XZ".into(),
+            0.into(),
+            "World".into(),
+        ];
+        let test = words(me, "test_turn", &input);
+        me.plugin_call(PLUGIN, "twist", &input[1..]);
+        if test == "Clear" || test.ends_with(": Touch") {
+            return Step {
+                angle,
+                ..Step::default()
+            };
+        }
+        return Step::default();
     }
     let step = |v: f64, d: f64, min: f64, max: f64| (v + d * 5.).clamp(min, max) - v;
     let center = me.action_down("Center");
@@ -325,12 +259,119 @@ fn tick(me: &Actor, _dt: f32) {
     } else {
         step(z, axis("Back", "Forward"), -35., 35.)
     };
-    if [dx, dy, dz, dw] != [0.; 4] {
-        me.plugin_call(
-            PLUGIN,
-            "carry",
-            &[dx.into(), dy.into(), dz.into(), dw.into()],
-        );
+    let delta = [dx, dy, dz, dw];
+    if delta != [0.; 4] {
+        let input = [TOOL.into(), dx.into(), dy.into(), dz.into(), dw.into()];
+        let test = words(me, "test_slide", &input);
+        me.plugin_call(PLUGIN, "carry", &input[1..]);
+        if test == "Clear" || test.ends_with(": Touch") {
+            return Step { delta, angle: 0. };
+        }
+    }
+    Step::default()
+}
+
+fn tick(me: &Actor, _dt: f32) {
+    let [x, y, z, w] = ["X", "Y", "Z", "W"].map(|axis| at(me, TOOL, axis));
+    let flat = read(me, "dimensions", &[]) == 3.;
+    let follow = me.data("follow") != 0.;
+    let held = words(me, "held_root", &[]) == TOOL;
+    let turn = if PASSAGES {
+        read(me, "basis", &[TOOL.into(), "Y".into(), "W".into()])
+    } else {
+        0.
+    };
+    let contact = if PASSAGES {
+        ["Key", "Receiver"]
+    } else {
+        ["Tip", "Seat"]
+    };
+    let won = words(me, "contact", &[contact[0].into(), contact[1].into()])
+        == (if PASSAGES { "Interior" } else { "Touch" })
+        && if PASSAGES {
+            w == 200. && turn.abs() > 0.95
+        } else {
+            w == 0. && y == 0. && z == 0.
+        };
+    if won && me.data("won") == 0. {
+        me.set_data("won", 1.);
+        me.log(&format!("Seated at {x} {y} {z} {w}"));
+    }
+    let motion = if held && !won {
+        drive(me, [x, y, z, w], turn, flat)
+    } else {
+        Step::default()
+    };
+    let [dx, dy, dz, dw] = motion.delta;
+    let [x, y, z, w] = [x + dx, y + dy, z + dz, w + dw];
+    let slice = if follow && !flat {
+        w
+    } else if PASSAGES {
+        -200.
+    } else {
+        0.
+    };
+    if read(me, "slice", &[]) != slice {
+        view(me, slice);
+    }
+    let last = words(me, "last", &[]);
+    let blocked = last.ends_with(": Interior");
+    let mode = if flat { "3D" } else { "4D" };
+    let state = if held { "held" } else { "free" };
+    let frame = format!("{mode} {state}   X {x}  Y {y}  Z {z}  W {w}   Slice {slice}");
+    let key = format!("{frame}/{turn}/{}", motion.angle);
+    if me.data_text("frame") != key {
+        me.set_data_text("frame", &key);
+        me.set_ui_text("readout", UiProp::Text, &frame);
+        mark(me, "cut", "#CFDFFF", 0., slice, 470., 1.);
+        project_step(me, TOOL, "#FFC158", motion);
+        project_step(me, GRIP, "#BD9DFF", motion);
+        if !PASSAGES {
+            project_step(me, "Tip", "#FFFFFF", motion);
+        }
+    }
+    let note = if won {
+        "Seated!   R to try again".into()
+    } else if !held {
+        if (slice - w).abs() <= half(me, GRIP, "W") {
+            "G to grab the visible handle".into()
+        } else {
+            "Press F to follow the handle, then G to grab it".into()
+        }
+    } else if flat {
+        "3D only. Try the peg. Press C to restart in 4D.".into()
+    } else if last.ends_with(": Unknown") {
+        "Clearance uncertain. Back up before trying again.".into()
+    } else if blocked {
+        format!(
+            "{} blocked   /   {}",
+            last.split(':').next().unwrap_or("Move"),
+            if PASSAGES {
+                "Back up left, lift, then turn with T"
+            } else if x > 150. {
+                "Hold Space to center, then slide right"
+            } else {
+                "Lift farther with E, then slide right"
+            }
+        )
+    } else if PASSAGES {
+        if w < 200. {
+            "At the left end, hold E to reach the blue passage.".into()
+        } else if turn.abs() < 0.95 {
+            "Hold T to turn the key from Y into W before the gate.".into()
+        } else {
+            "Slide right through the opening to the green dock".into()
+        }
+    } else if x > 150. {
+        "Hold Space for W 0, then D to seat the tip.".into()
+    } else if w.abs() < half(me, "Peg", "W") + half(me, GRIP, "W").max(half(me, TOOL, "W")) {
+        "Try D against the peg. Hold E to lift in W.".into()
+    } else {
+        "Clear in W. Hold D to cross. Press F to follow the tool.".into()
+    };
+    if me.data_text("hint") != note {
+        me.set_data_text("hint", &note);
+        me.set_ui_text("note", UiProp::Text, &note);
     }
 }
 blockloom::export!(start = start, tick = tick, event = event);

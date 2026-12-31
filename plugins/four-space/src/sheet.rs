@@ -61,6 +61,7 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&P
             json!({"slice":space.slice,"hints":!space.hints}),
         ),
     ];
+    let mut hide = vec![];
     let mut detail =
         "Add a box or ball. Blue wireframes show hidden objects and cannot be picked.".to_owned();
     for (l, row) in leaves.iter().zip(rows) {
@@ -87,10 +88,17 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&P
         let local = node.local.at;
         let parent = &node.parent;
         let role = node.role;
-        let half = match node.shape {
-            Shape::Ball { radius } => DVec4::splat(radius),
-            Shape::Box { half } => half,
-        };
+        match node.shape {
+            Shape::Box { half } => {
+                defaults["size"] =
+                    json!({"object":id,"hx":half.x,"hy":half.y,"hz":half.z,"hw":half.w});
+                hide.push("radius");
+            }
+            Shape::Ball { radius } => {
+                defaults["radius"] = json!({"object":id,"radius":radius});
+                hide.push("size");
+            }
+        }
         detail = format!(
             "{id}   {role:?}, {visibility}\nWorld XYZW   {:.2}   {:.2}   {:.2}   {:.2} cm\nW range   {:.2} to {:.2} cm",
             p.x,
@@ -124,7 +132,7 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&P
         });
         defaults["place"] = json!({"object":id,"x":local.x,"y":local.y,"z":local.z,"w":local.w});
         defaults["parent"] = json!({"object":id,"parent":parent});
-        defaults["size"] = json!({"object":id,"hx":half.x,"hy":half.y,"hz":half.z,"hw":half.w});
+        defaults["assign"] = json!({"object":id,"role":role});
         defaults["paint"] = json!({"object":id,"color":node.color});
         defaults["tilt"] = json!({"pivot":id});
         defaults["material"] = json!({"object":id,"plane":node.surface.plane,
@@ -135,22 +143,22 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&P
             control("Reveal selection", "focus", json!({"object":id})),
         );
     }
-    let hide = if leaves.is_empty() {
-        json!([
+    if leaves.is_empty() {
+        hide.extend([
             "place",
             "turn",
             "select",
             "focus",
             "size",
+            "radius",
+            "assign",
             "parent",
             "duplicate",
             "remove",
             "paint",
-            "material"
-        ])
-    } else {
-        json!([])
-    };
+            "material",
+        ]);
+    }
     let axis = if space.frame == Pose::IDENTITY {
         "Slice W"
     } else {

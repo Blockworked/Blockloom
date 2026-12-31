@@ -35,6 +35,47 @@ fn slide(d: &mut Domain, id: &str, x: i32, w: i32) -> String {
 }
 
 #[test]
+fn ball_size_and_role_edits_check_shape_and_preserve_compound() {
+    let mut d = level(true);
+    let radius = json!({"object":"Beacon","radius":18.0});
+    assert!(
+        d.call(
+            "run.size",
+            &json!({"object":"Beacon","hx":8,"hy":6,"hz":2,"hw":12})
+        )
+        .is_err()
+    );
+    assert!(
+        d.call("run.radius", &json!({"object":"Key","radius":1}))
+            .is_err()
+    );
+    d.call("run.radius", &radius).unwrap();
+    d.call("run.select", &json!({"object":"Beacon"})).unwrap();
+    // The sensor is in the other passage. Explicitly reveal it before selection.
+    assert_eq!(d.scene.selected, "Key");
+    d.call("run.focus", &radius).unwrap();
+    d.call("run.select", &radius).unwrap();
+    let result = d.scene.inspect().unwrap();
+    assert_eq!(result["sheet"]["defaults"]["radius"], radius);
+    assert_eq!(result["sheet"]["hide"], json!(["size"]));
+    let role = json!({"object":"Handle","role":"Fixed"});
+    d.call("run.assign", &role).unwrap();
+    for id in ["Key", "Handle"] {
+        assert_eq!(
+            d.call("read.role", &json!({"object":id})).unwrap()["value"],
+            "Fixed"
+        );
+    }
+    assert!(d.call("run.remove", &json!({"object":"Key"})).is_err());
+    d.call("run.assign", &json!({"object":"Key","role":"Moving"}))
+        .unwrap();
+    d.call("run.focus", &role).unwrap();
+    d.call("run.grab", &role).unwrap();
+    assert!(d.call("run.assign", &role).is_err());
+    assert_eq!(d.call("read.role", &role).unwrap()["value"], "Moving");
+}
+
+#[test]
 fn tip_clears_but_shaft_hits_and_later_grip_hits() {
     for (w, part) in [(56, "Shaft"), (65, "Grip")] {
         let mut d = level(false);
@@ -88,6 +129,39 @@ fn ghost_cannot_be_grabbed_and_slice_does_not_move_it() {
     d.call("run.select", &json!({"object":"Grip"})).unwrap();
     assert_eq!(d.scene.selected, "Grip");
     assert_eq!(d.scene.nodes, nodes);
+}
+
+#[test]
+fn predicted_plan_bounds_follow_the_whole_turn() {
+    let mut d = level(true);
+    assert!(
+        d.call(
+            "read.extent_along",
+            &json!({"object":"Key","x":0,"y":0,"z":0,"w":0})
+        )
+        .is_err()
+    );
+    for degrees in [5., 20., 65., -90.] {
+        let (s, c) = f64::to_radians(degrees).sin_cos();
+        let extent = |d: &mut Domain, id: &str| {
+            let a = json!({"object":id,"x":0,"y":3.*s,"z":0,"w":3.*c});
+            d.call("read.extent_along", &a).unwrap()["value"]
+                .as_f64()
+                .unwrap()
+        };
+        let before = [extent(&mut d, "Key"), extent(&mut d, "Handle")];
+        let turn = json!({"object":"Key","plane":"YW","angle":degrees,"second":"XZ","degrees":0,"frame":"World"});
+        assert_eq!(d.call("read.test_turn", &turn).unwrap()["value"], "Clear");
+        d.call("run.turn", &turn).unwrap();
+        for (id, expected) in ["Key", "Handle"].into_iter().zip(before) {
+            let actual = d
+                .call("read.extent", &json!({"object":id,"axis":"W"}))
+                .unwrap()["value"]
+                .as_f64()
+                .unwrap();
+            assert!((actual - expected).abs() < 1e-10);
+        }
+    }
 }
 
 #[test]

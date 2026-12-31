@@ -221,6 +221,12 @@ impl Domain {
                 json!(piece.pose.basis.col(axis(text(a, "from")?)?)[axis(text(a, "axis")?)?])
             }
             "extent" => json!(piece.support(DVec4::AXES[axis(text(a, "axis")?)?])),
+            "extent_along" => {
+                let direction = vector(a, "")?.try_normalize().ok_or(
+                    "Invalid direction: use a finite nonzero XYZW direction of unit scale",
+                )?;
+                json!(piece.support(direction))
+            }
             "visible" => json!(s.in_view(piece).cut(s.slice).visible()),
             "contains" => match piece.segment(vector(a, "")?, DVec4::ZERO)? {
                 contact::Sweep::Unknown => {
@@ -235,6 +241,7 @@ impl Domain {
                 json!(format!("{result:?}"))
             }
             "root" => json!(part.root.id),
+            "role" => json!(part.root.role),
             "contact" | "sweep" => {
                 let other = leaves[s.find(text(a, "other")?)?].solid;
                 let (da, db) = if op == "sweep" {
@@ -329,7 +336,9 @@ impl Domain {
                 if self.comparison {
                     return Err("3D comparison: switch back to edit four-space".into());
                 }
-                if self.grip.is_some() && matches!(op, "parent" | "remove" | "size") {
+                if self.grip.is_some()
+                    && matches!(op, "parent" | "remove" | "size" | "radius" | "assign")
+                {
                     let current = self.scene.leaves()?[self.scene.find(text(a, "object")?)?];
                     if self
                         .grip

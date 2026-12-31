@@ -2,11 +2,11 @@
 
 import hashlib
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 ID = "com.blockworked.fourspace"
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,23 +25,28 @@ def field(name, default="", **limits):
 
 
 def schema():
-    scene = dict(nodes=[], selected="", revision=0, slice=0, hints=False)
-    component = dict(
-        type_id="Space",
-        display_name="Four space",
-        fields=[
-            dict(name="scene", type="opaque", default=scene),
-            dict(name="textures", type="map", value=dict(type="asset", kind="image"), default={}),
+    scene = {"nodes": [], "selected": "", "revision": 0, "slice": 0, "hints": False}
+    component = {
+        "type_id": "Space",
+        "display_name": "Four space",
+        "fields": [
+            {"name": "scene", "type": "opaque", "default": scene},
+            {
+                "name": "textures",
+                "type": "map",
+                "value": {"type": "asset", "kind": "image"},
+                "default": {},
+            },
         ],
-    )
+    }
     commands, blocks, items = (
         [],
         [],
         [
-            dict(
-                kind="text",
-                text="In a 3D scene add Four space to one actor at the origin. Use centimetres. Leave object blank for the selection. Blue wire outlines are projections.",
-            )
+            {
+                "kind": "text",
+                "text": "In a 3D scene add Four space to one actor at the origin. Use centimetres. Leave object blank for the selection. Blue wire outlines are projections.",
+            }
         ],
     )
     obj = [field("object")]
@@ -68,21 +73,27 @@ def schema():
     def command(name, title, args, panel=False, returns=None, editor_only=False):
         if panel or editor_only:
             commands.append(
-                dict(
-                    name=name,
-                    summary=title,
-                    args=args,
-                    action={"do": "edit_scene_component", "component": "Space", "op": "edit." + name},
-                )
+                {
+                    "name": name,
+                    "summary": title,
+                    "args": args,
+                    "action": {
+                        "do": "edit_scene_component",
+                        "component": "Space",
+                        "op": "edit." + name,
+                    },
+                }
             )
             if panel:
                 items.append(
-                    dict(
-                        kind="command",
-                        command=name,
-                        label={
+                    {
+                        "kind": "command",
+                        "command": name,
+                        "label": {
                             "place": "Position",
                             "size": "Dimensions",
+                            "radius": "Radius",
+                            "assign": "Role",
                             "turn": "Turn",
                             "duplicate": "Duplicate",
                             "parent": "Parent",
@@ -94,37 +105,66 @@ def schema():
                             "align": "Reset view",
                             "material": "Material",
                         }.get(name, title),
-                    )
+                    }
                 )
         if editor_only:
             return
         op = ("read." if returns else "run.") + name
         commands.append(
-            dict(name="game_" + name, summary=title, args=args, action={"do": "module", "op": op})
+            {
+                "name": "game_" + name,
+                "summary": title,
+                "args": args,
+                "action": {"do": "module", "op": op},
+            }
         )
-        short = {"turn": "Turn", "view": "Slice offset"}.get(name, title)
-        label = short + "".join(" " + f["name"] + " {" + f["name"] + "}" for f in args)
-        block = dict(
-            type_id=name,
-            kind="reporter" if returns else "statement",
-            label=label,
-            category="Four space",
-            slots=args,
-            command="game_" + name,
-        )
+        short = {
+            "place": "Place",
+            "turn": "Turn",
+            "size": "Set half sizes of",
+            "material": "Set material of",
+            "duplicate": "Duplicate",
+            "slide": "Slide",
+            "parent": "Reparent",
+            "select": "Select",
+            "focus": "Center slice on",
+            "tilt": "Turn slice around",
+            "remove": "Remove",
+            "grab": "Grab",
+            "arc": "Move and turn",
+            "test_slide": "Test slide of",
+            "test_turn": "Test turn of",
+            "test_arc": "Test move and turn of",
+        }.get(name, title)
+        label = short
+        for f in args:
+            slot = f["name"]
+            if slot not in ("object", "pivot"):
+                label += " " + slot
+            label += " {" + slot + "}"
+        if name == "view":
+            label = "Set slice to {slice} cm   projections {hints}"
+        block = {
+            "type_id": name,
+            "kind": "reporter" if returns else "statement",
+            "label": label,
+            "category": "Four space",
+            "slots": args,
+            "command": "game_" + name,
+        }
         if returns:
             block["returns"] = {"type": returns}
         blocks.append(block)
 
     commands.append(
-        dict(
-            name="attach",
-            summary="Choose an empty actor at the origin in a 3D scene.",
-            args=[dict(name="actor", type="actor", default="")],
-            action={"do": "add_component", "component": "Space"},
-        )
+        {
+            "name": "attach",
+            "summary": "Choose an empty actor at the origin in a 3D scene.",
+            "args": [{"name": "actor", "type": "actor", "default": ""}],
+            "action": {"do": "add_component", "component": "Space"},
+        }
     )
-    items.append(dict(kind="command", command="attach", label="Create 4D scene"))
+    items.append({"kind": "command", "command": "attach", "label": "Create 4D scene"})
     command("inspect", "List objects and W ranges", [], True, editor_only=True)
     command("view", "Set slice offset in centimetres", [field("slice", 0), field("hints", True)], True)
     command("tilt", "Rotate slice around a pivot ID or the origin", [field("pivot")] + angle, True)
@@ -138,14 +178,16 @@ def schema():
         obj + angle,
         True,
     )
-    command("size", "Set half sizes or ball radius (hx)", obj + half, True)
+    command("size", "Set four box half sizes in centimetres", obj + half, True)
+    command("radius", "Set ball radius in cm", obj + [field("radius", 25, min=1, max=10000)], True)
+    command("assign", "Set role for the whole compound", obj + [props[1]], True)
     command("paint", "Color", obj + [field("color", "#58B8DA")], True)
     command(
         "material",
         "Set local UV plane, tile period in cm and roughness in percent",
         obj
         + [
-            dict(name="image", type="asset", kind="image", default=""),
+            {"name": "image", "type": "asset", "kind": "image", "default": ""},
             field("plane", "Faces", options=["Faces"] + planes),
             field("period", 100, min=1, max=100000),
             field("roughness", 65, min=5, max=100),
@@ -167,6 +209,7 @@ def schema():
     command("held_root", "Held root", [], returns="text")
     command("hold_point", "Grip position in world cm", [axis], returns="number")
     command("root", "Root of part", obj, returns="text")
+    command("role", "Role of part", obj, returns="text")
     command("sweep", "Test two parts moving together", pair, returns="text")
     command("slide", "Move by", obj + xyz)
     command("arc", "Move and turn together", obj + xyz + angle)
@@ -182,6 +225,12 @@ def schema():
     command("coordinate", "World position", obj + [axis], returns="number")
     command("basis", "World basis", obj + [field("from", "X", options=axes), axis], returns="number")
     command("extent", "World half extent", obj + [axis], returns="number")
+    command(
+        "extent_along",
+        "Half extent along direction of",
+        obj + xyz[:3] + [field("w", 1)],
+        returns="number",
+    )
     command("slice", "Slice offset", [], returns="number")
     command("normal", "Slice normal", [axis], returns="number")
     command("slice_center", "Slice origin", [axis], returns="number")
@@ -207,21 +256,21 @@ def schema():
         returns="text",
     )
     command("hit_coordinate", "Hit in world cm (ray in metres)", ray + [axis], returns="number")
-    return dict(
-        components=[component],
-        commands=commands,
-        blocks=blocks,
-        panels=[dict(name="space", title="Four space", items=items)],
-        tools=[
-            dict(
-                name="pick",
-                title="Pick 4D section",
-                cast="cast",
-                command="pick",
-                args={k: "$hit." + k for k in hit},
-            )
+    return {
+        "components": [component],
+        "commands": commands,
+        "blocks": blocks,
+        "panels": [{"name": "space", "title": "Four space", "items": items}],
+        "tools": [
+            {
+                "name": "pick",
+                "title": "Pick 4D section",
+                "cast": "cast",
+                "command": "pick",
+                "args": {k: "$hit." + k for k in hit},
+            }
         ],
-    )
+    }
 
 
 def package():
@@ -229,40 +278,50 @@ def package():
     lib = {"win32": "blockloom_four_space.dll", "darwin": "libblockloom_four_space.dylib"}.get(
         sys.platform, "libblockloom_four_space.so"
     )
-    manifest = dict(
-        format=1,
-        id=ID,
-        name="Four space",
-        version="0.1.0",
-        description="Bounded XYZW scenes with sections and swept motion.",
-        license="AGPL-3.0-or-later",
-        engine=">=0.0.1",
-        tier="native",
-        abi=1,
-        sdk="^0.0",
-        capabilities=["native-execution"],
-        editor=dict(preview=True),
-        runtime=dict(native={host: dict(library="native/" + lib)}),
-        contributions=["schemas/space.json"],
-    )
+    manifest = {
+        "format": 1,
+        "id": ID,
+        "name": "Four space",
+        "version": "0.1.0",
+        "description": "Bounded XYZW scenes with sections and swept motion.",
+        "license": "AGPL-3.0-or-later",
+        "engine": ">=0.0.1",
+        "tier": "native",
+        "abi": 1,
+        "sdk": "^0.0",
+        "capabilities": ["native-execution"],
+        "editor": {"preview": True},
+        "runtime": {"native": {host: {"library": "native/" + lib}}},
+        "contributions": ["schemas/space.json"],
+    }
     PACKAGE.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PACKAGE.parent) as td:
         stage = Path(td)
         (stage / "schemas").mkdir()
         (stage / "native").mkdir()
         shutil.copy2(TARGET / "release" / lib, stage / "native" / lib)
+        shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
+        guide = Path(__file__).with_name("README.md").read_text().split("## Blocks and scripts")[0]
+        (stage / "README.md").write_text(guide)
         catalog = json.dumps(schema(), indent=2)
         # Local packages are immutable, including after a rebuild in the same checkout.
         content = hashlib.sha256((stage / "native" / lib).read_bytes())
         content.update(catalog.encode())
         content.update(json.dumps(manifest).encode())
+        for file in ["LICENSE", "README.md"]:
+            content.update((stage / file).read_bytes())
         if "--local" in sys.argv:
             manifest["version"] += "-local.g" + content.hexdigest()[:16]
         (stage / "plugin.json").write_text(json.dumps(manifest, indent=2))
         (stage / "schemas/space.json").write_text(catalog)
-        subprocess.run(
-            [SHELL, "--no-state", "--eval", "plugin-seal path=" + json.dumps(str(stage))], check=True
+        result = json.loads(
+            subprocess.check_output(
+                [SHELL, "--no-state", "--eval", "plugin-seal path=" + json.dumps(str(stage))]
+            )
         )
+        if not result["ok"]:
+            raise RuntimeError(result["error"])
+        print("Sealed", result["result"]["id"], result["result"]["version"])
         if PACKAGE.exists():
             shutil.rmtree(PACKAGE)
         stage.rename(PACKAGE)

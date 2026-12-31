@@ -519,6 +519,17 @@ _stage-release-player:
 replace jobs="": prepare-patched-deps
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/replace.py {{jobs}}
 
+# Build the optional Four space component and its editor panel for this host.
+four-space-plugin: prepare-patched-deps
+    cargo build --locked -p blockloom-app --bin blockloom-shell
+    cargo build --locked --release -p blockloom-four-space
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/four-space/package.py --local
+    just prune-target
+
+# Create editable 4D projects in a new folder. Add --level Blank to start empty.
+four-space-samples out *args: four-space-plugin
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/four-space/samples/build.py "{{out}}" {{args}}
+
 # Package the optional room surface blocks for a project's own player.
 meta-room-plugin:
     rm -rf target/plugins/com.blockworked.meta-room

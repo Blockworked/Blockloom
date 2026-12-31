@@ -23,6 +23,11 @@ pub fn vector(a: &Value, prefix: &str) -> Result<DVec4> {
     Ok(v)
 }
 
+fn role(a: &Value) -> Result<Role> {
+    serde_json::from_value(a["role"].clone())
+        .map_err(|_| "Invalid role: choose Fixed, Moving or Sensor".into())
+}
+
 pub fn turn(a: &Value) -> Result<(Turn, bool)> {
     let turn = Turn::new(
         text(a, "plane")?,
@@ -112,8 +117,6 @@ impl Space {
                         radius: number(a, "radius")?,
                     }
                 };
-                let role: Role = serde_json::from_value(a["role"].clone())
-                    .map_err(|_| "Invalid role: choose Fixed, Moving or Sensor")?;
                 self.nodes.push(Node {
                     id: id.clone(),
                     parent: text(a, "parent")?.into(),
@@ -122,7 +125,7 @@ impl Space {
                         ..Pose::IDENTITY
                     },
                     shape,
-                    role,
+                    role: role(a)?,
                     color: text(a, "color")?.into(),
                     surface: Surface::default(),
                 });
@@ -141,6 +144,13 @@ impl Space {
             }
             "remove" => {
                 let i = find()?;
+                if self
+                    .nodes
+                    .iter()
+                    .any(|child| child.parent == self.nodes[i].id)
+                {
+                    return Err("Parent still in use: reparent or remove its children first".into());
+                }
                 if self.selected == self.nodes[i].id {
                     self.selected.clear();
                 }
@@ -172,15 +182,35 @@ impl Space {
                     }
                 }
             }
-            "size" => {
+            "assign" => {
                 let i = find()?;
-                self.nodes[i].shape = match self.nodes[i].shape {
-                    Shape::Box { .. } => Shape::Box {
+                let value = role(a)?;
+                let leaves = self.leaves()?;
+                let group: Vec<_> = leaves
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| l.root.id == leaves[i].root.id)
+                    .map(|(index, _)| index)
+                    .collect();
+                for index in group {
+                    self.nodes[index].role = value;
+                }
+            }
+            "size" | "radius" => {
+                let i = find()?;
+                self.nodes[i].shape = match (self.nodes[i].shape, op) {
+                    (Shape::Box { .. }, "size") => Shape::Box {
                         half: vector(a, "h")?,
                     },
-                    Shape::Ball { .. } => Shape::Ball {
-                        radius: number(a, "hx")?,
+                    (Shape::Ball { .. }, "radius") => Shape::Ball {
+                        radius: number(a, "radius")?,
                     },
+                    (Shape::Ball { .. }, _) => {
+                        return Err("A ball has one radius: use Radius to resize it".into());
+                    }
+                    (Shape::Box { .. }, _) => {
+                        return Err("A box has four half sizes: use Dimensions to resize it".into());
+                    }
                 };
             }
             "parent" => {
