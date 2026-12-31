@@ -157,3 +157,28 @@ readable. A typed look field on the living side would be an optional
 addition to a versioned recipe. Agree on migration and its digest before
 changing the stored fields. Reserve any further pack or protocol number
 only when that change needs one.
+
+### Follow-up on the newer 515 tip
+
+After the supplied note, artificial-life advanced to
+`9b9d0ddcdf7c5bfce8b2c03c631663841a39f0a6`, including published master
+`81f043bf5f9facbef043d1ddb1b1f1c3dad1389a`. The kit worktree stays on
+Ethan's requested local base. I compared the two newer trees against
+`30e533ca` again. I checked the contents using each published blob ID.
+There are now 85 paths changed by 515 itself. The same 11 intersect
+the kit. The only coincident insertions are still the two in the table.
+
+The captured-workshop changes on that master also touch those 11 files
+and `docs/architecture/rendering.md` at disjoint ranges. Keep the capture
+registration, commands, panel and rendering notes as well. The shared
+app state now has an additional review path to keep distinct. Published
+master has pack 11 and protocol 55. The 515 tip has 12 and 56.
+In `living/bodies.rs` the difference from the tested source removes
+a placement clone. This is a source comparison. The joint executable
+results above remain pinned to the version in the uploaded note.
+
+With both revisions available locally, use the same comparison script
+with `--life-base 81f043bf --life 9b9d0ddc`. After reconciling, build
+both Studio and its player. Check that changing a captured asset,
+editing a visible part and adopting a living variant cannot approve one
+another's drafts or erase one another's data.
