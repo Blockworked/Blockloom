@@ -1,0 +1,40 @@
+sample,profile,generation_us,clearance_us,native_ms,outcome,reason
+control,Smooth,10091,8245,1310,delivered,
+0,Smooth,45186,2124,,unplayed,key strikes gate at tick 203: widen the port or reduce the load
+1,Smooth,2018,3023,961,delivered,
+2,Smooth,2323,2999,858,delivered,
+3,Smooth,2310,2943,722,delivered,
+4,Smooth,1801,1387,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+5,Smooth,1732,1778,,unplayed,key strikes gate at tick 203: widen the port or reduce the load
+6,Smooth,1640,1241,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+7,Smooth,1517,1087,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+8,Smooth,1574,2488,713,delivered,
+9,Smooth,1619,1161,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+10,Smooth,1723,1333,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+11,Smooth,1555,2763,828,delivered,
+control,Cubic,1647,2521,951,delivered,
+0,Cubic,1817,1900,,unplayed,key strikes gate at tick 203: widen the port or reduce the load
+1,Cubic,1806,2975,871,delivered,
+2,Cubic,2132,3061,1011,delivered,
+3,Cubic,1861,2889,893,delivered,
+4,Cubic,1826,1714,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+5,Cubic,1606,1832,,unplayed,key strikes gate at tick 203: widen the port or reduce the load
+6,Cubic,1671,1240,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+7,Cubic,1443,1059,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+8,Cubic,1754,2526,823,delivered,
+9,Cubic,1468,1444,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+10,Cubic,1783,1346,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+11,Cubic,1573,2505,771,delivered,
+control,Planar,6646,2902,895,delivered,
+0,Planar,1898,1885,,unplayed,key strikes gate at tick 203: widen the port or reduce the load
+1,Planar,1795,2873,1042,delivered,
+2,Planar,2146,3181,906,delivered,
+3,Planar,2161,3072,889,delivered,
+4,Planar,1802,1332,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+5,Planar,1800,1915,,unplayed,key strikes gate at tick 203: widen the port or reduce the load
+6,Planar,1683,1274,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+7,Planar,1506,1150,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+8,Planar,1512,2820,804,delivered,
+9,Planar,1647,1150,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+10,Planar,2180,1420,,unplayed,key strikes gate at tick 139: widen the port or reduce the load
+11,Planar,1634,2687,749,delivered,
