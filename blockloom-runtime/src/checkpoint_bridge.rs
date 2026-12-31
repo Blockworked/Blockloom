@@ -174,6 +174,10 @@ impl Snapshot for Room {
         self.supply.as_ref().map_or(Ok(()), LivingRoom::can_retire)
     }
 
+    fn pending_steps(&self) -> u8 {
+        self.supply.as_ref().map_or(0, LivingRoom::pending_steps)
+    }
+
     fn landing(&self) -> Result<(), String> {
         if self.player.abs() < 2 || self.player == self.cart {
             return Err("Landing blocked: cancel and choose a free bank".into());

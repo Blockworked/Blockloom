@@ -1,13 +1,16 @@
 //! A single replace commits the selection, full independent copies and retry receipt.
 
-use super::{Book, Result, Snapshot};
+use super::{Book, Phase, Result, Snapshot};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-const LIMIT: u64 = 8 * 1024 * 1024;
+pub(super) const LIMIT: u64 = 8 * 1024 * 1024;
+// Departure can add 425 bytes. Landing, re-ACK and spend can add another 315.
+pub(super) const TRIP: u64 = 512;
+pub(super) const STEP: u64 = 128;
 const INVALID: &str = "Invalid checkpoint file: restore a verified copy";
 const STALE: &str = "Checkpoint file changed: close and reopen the family";
 
@@ -40,7 +43,7 @@ pub(super) fn copy<T: Serialize + DeserializeOwned>(value: &T) -> Result<T> {
     serde_json::from_slice(&serde_json::to_vec(value).map_err(io)?).map_err(io)
 }
 
-fn encode<S: Snapshot>(book: &Book<S>) -> Result<Vec<u8>> {
+pub(super) fn encode<S: Snapshot>(book: &Book<S>) -> Result<Vec<u8>> {
     let mut bytes = vec![0; 32];
     serde_json::to_writer(&mut bytes, book).map_err(io)?;
     if bytes.len() as u64 > LIMIT {
@@ -81,6 +84,71 @@ fn sync_directory(dir: &Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+// Save one visit per pending head and the maximum growth of all remaining steps.
+pub(super) fn reserve<S: Snapshot>(book: &Book<S>) -> Result<u64> {
+    let mut reserve = book
+        .branches
+        .iter()
+        .filter_map(|b| b.head())
+        .map(|cut| u64::from(cut.state.pending_steps()))
+        .filter(|steps| *steps > 0)
+        .map(|steps| TRIP + STEP * steps)
+        .sum::<u64>();
+    if book.custody.phase() != Phase::Transit {
+        reserve += 2 * TRIP;
+    } else {
+        // A settled depot can use the destination's own visit. Recount every cancelled trip.
+        let to = book.custody.destination().ok_or(INVALID)?;
+        if book.live(book.selected)?.state.pending_steps() != 0
+            || book.live(to.branch)?.state.pending_steps() == 0
+        {
+            reserve += TRIP;
+        }
+    }
+    Ok(reserve.max(TRIP))
+}
+
+fn admit<S: Snapshot>(old: Option<&Book<S>>, book: &Book<S>, bytes: u64) -> Result<()> {
+    // The hard codec limit applies even to recovery of a trip admitted by an older writer.
+    if bytes + reserve(book)? <= LIMIT {
+        return Ok(());
+    }
+    if let Some(old) = old {
+        if old.custody.bound()
+            && (!old.custody.controlled() || book.custody.resolves_at(book.ticket.revision))
+        {
+            return Ok(());
+        }
+        if !book.custody.bound() && old.branches == book.branches {
+            return Ok(());
+        }
+        if old.selected == book.selected && old.custody == book.custody {
+            let before = old.live(old.selected)?;
+            let after = book.live(book.selected)?;
+            let steps = before
+                .state
+                .pending_steps()
+                .saturating_sub(after.state.pending_steps());
+            if steps > 0 {
+                let size = |head| serde_json::to_vec(head).map(|v| v.len() as u64).map_err(io);
+                if size(after)? <= size(before)? + STEP * u64::from(steps) {
+                    return Ok(());
+                }
+                return Err("Delivery exceeds its reserve: restore the matching provider".into());
+            }
+        }
+    }
+    if book.custody.phase() == Phase::Transit {
+        let next = if book.live(book.selected)?.state.pending_steps() > 0 {
+            "finish deliveries here and try again"
+        } else {
+            "keep the courier here or start a new family"
+        };
+        return Err(format!("Not enough space for another trip: {next}"));
+    }
+    Err("Checkpoint reserve reached: finish pending deliveries or start a new family".into())
 }
 
 impl Store {
@@ -196,19 +264,8 @@ impl Store {
     ) -> Result<()> {
         book.validate()?;
         let bytes = encode(book)?;
+        admit(old, book, bytes.len() as u64)?;
         let checked = decode::<S>(&bytes)?;
-        // A fresh installation also needs room to renew its ACK after a completed trip.
-        let resolving = old.is_some_and(|b| {
-            b.custody.bound()
-                && (!b.custody.controlled() || book.custody.resolves_at(book.ticket.revision))
-        });
-        #[cfg(test)]
-        let limit = WRITE_LIMIT.get();
-        #[cfg(not(test))]
-        let limit = LIMIT;
-        if bytes.len() as u64 > limit.saturating_sub(if resolving { 0 } else { 1024 }) {
-            return Err("Checkpoint reserve reached: keep the current family".into());
-        }
         if checked != *book {
             return Err("Lossy checkpoint codec: use an exact snapshot representation".into());
         }
@@ -245,7 +302,6 @@ impl Store {
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static WRITE_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(LIMIT) };
     pub(super) static FAULT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
 }
 

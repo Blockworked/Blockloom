@@ -32,6 +32,10 @@ impl LivingRoom {
         self.tick
     }
 
+    pub fn pending_steps(&self) -> u8 {
+        LAST.saturating_sub(self.tick)
+    }
+
     pub fn stock(&self) -> i64 {
         self.stock
     }

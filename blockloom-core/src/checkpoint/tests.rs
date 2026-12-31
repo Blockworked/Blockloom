@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
 
+mod capacity;
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Counter {
@@ -764,38 +766,6 @@ fn lost_reply_after_activation_disarms_the_old_installation() {
     assert!(!reopened.controlled());
     apply(&mut reopened, operation("ack"));
     assert!(reopened.controlled());
-}
-
-#[test]
-fn near_quota_preserves_transit_and_reserves_a_fresh_baseline_ack() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("family");
-    let mut game = create(&dir);
-    apply(&mut game, Change::Save);
-    apply(&mut game, fork());
-    let ready = trial(&mut game, "ready");
-    let before = fs::read(dir.join("heads")).unwrap();
-    let old_limit = disk::WRITE_LIMIT.replace(16);
-    assert!(game.commit(&game.ticket(), ready).is_err());
-    assert_eq!(game.custody().phase(), Phase::Transit);
-    assert_eq!(fs::read(dir.join("heads")).unwrap(), before);
-    disk::WRITE_LIMIT.set(before.len() as u64 + 512);
-    apply(&mut game, operation("ready"));
-    apply(&mut game, operation("activate"));
-    apply(&mut game, operation("ack"));
-    drop(game);
-    let mut reopened = Game::open(&dir).unwrap();
-    reopened.enable_travel(true);
-    apply(&mut reopened, operation("ack"));
-    apply(&mut reopened, operation("spend"));
-    assert!(
-        reopened
-            .commit(&reopened.ticket(), Change::Play(1))
-            .unwrap_err()
-            .contains("reserve")
-    );
-    assert!(reopened.custody().spent());
-    disk::WRITE_LIMIT.set(old_limit);
 }
 
 #[test]

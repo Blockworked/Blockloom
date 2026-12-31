@@ -44,6 +44,11 @@ pub trait Snapshot: Serialize + DeserializeOwned + Eq {
         Ok(())
     }
 
+    /// Count mandatory provider steps, each growing the encoded head by at most 128 bytes.
+    fn pending_steps(&self) -> u8 {
+        0
+    }
+
     /// Qualify a stopped arrival location, never a live physics body.
     fn landing(&self) -> Result<()> {
         Err("No courier endpoint: use a room with an authored landing".into())

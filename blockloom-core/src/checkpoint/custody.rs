@@ -471,6 +471,69 @@ mod tests {
         turn: 8,
     };
 
+    #[test]
+    fn recovery_reserve_covers_widest_ids_spend_and_repeated_acknowledgements() {
+        let widest = Point {
+            branch: BranchId(u64::MAX),
+            turn: u64::MAX,
+        };
+        let stamp = Stamp {
+            revision: u64::MAX,
+            point: widest,
+        };
+        let live = |branch| {
+            if branch == A.branch {
+                Some(A)
+            } else {
+                Some(widest)
+            }
+        };
+        let mut c = Custody::default();
+        c.apply(Bind, A.branch, live, 1).unwrap();
+        let size = |c: &Custody| serde_json::to_vec(c).unwrap().len() as u64;
+        // JSON hash elements can grow from 0 to 255, selected and revision from 1 to 20 digits.
+        let envelope = |n, b| serde_json::to_vec(&(n, n, [b; 32])).unwrap().len() as u64;
+        let metadata = envelope(u64::MAX, u8::MAX) - envelope(1, 0);
+        assert_eq!(metadata, 102);
+        let base = size(&c);
+        let mut departed = c.clone();
+        departed.trips.push(Trip {
+            departure: stamp,
+            to: widest,
+            ready: None,
+            landing: None,
+        });
+        let spent = {
+            let mut with_spend = departed.clone();
+            with_spend.ticket = Item::Spent(stamp);
+            with_spend.refresh = Some(u64::MAX);
+            size(&with_spend) - size(&departed)
+        };
+        // One comma when there is already a trip. Refresh is replaced on each restart.
+        let preflight = metadata + size(&departed) + 1 - base + spent;
+        assert_eq!(preflight, 425);
+        assert!(preflight <= super::super::disk::TRIP);
+        for cancelled in [false, true] {
+            let mut arrived = departed.clone();
+            let trip = &mut arrived.trips[0];
+            trip.ready = Some(u64::MAX);
+            trip.landing = Some(Landing {
+                revision: u64::MAX,
+                cancelled,
+                acknowledged: Some(u64::MAX),
+            });
+            let growth = metadata + size(&arrived) - size(&departed) + spent;
+            assert_eq!(growth, 315 - u64::from(cancelled));
+            assert!(growth <= super::super::disk::TRIP);
+            // A following departure clears refresh and needs no second metadata envelope.
+            arrived.ticket = Item::Spent(stamp);
+            arrived.trips.push(departed.trips[0]);
+            let onward = metadata + size(&arrived) - size(&departed);
+            assert_eq!(onward, 508 - u64::from(cancelled));
+            assert!(onward <= super::super::disk::TRIP);
+        }
+    }
+
     fn live(id: BranchId) -> Option<Point> {
         [A, B].into_iter().find(|p| p.branch == id)
     }
@@ -493,6 +556,27 @@ mod tests {
                 .is_err()
         );
         assert_eq!(*c, before);
+    }
+
+    #[test]
+    fn readiness_refresh_and_cancellation_cross_twenty_digit_revisions() {
+        let mut c = Custody::default();
+        let mut selected = A.branch;
+        c.apply(Bind, selected, live, 10u64.pow(19) - 2).unwrap();
+        let request = Depart { from: A, to: B };
+        for landing in [Cancel, Activate] {
+            step(&mut c, &mut selected, request, Phase::Transit);
+            for _ in 0..2 {
+                step(&mut c, &mut selected, Ready, Phase::Ready);
+            }
+            step(&mut c, &mut selected, landing, Phase::Activated);
+            for _ in 0..2 {
+                step(&mut c, &mut selected, Acknowledge, Phase::Controlled);
+            }
+        }
+        step(&mut c, &mut selected, Spend, Phase::Controlled);
+        assert_eq!(c.spent_at().unwrap().point, B);
+        refused(&mut c, selected, Spend);
     }
 
     #[test]
