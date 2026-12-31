@@ -262,6 +262,7 @@ fn read_only_projection_import_and_revocation_before_render() {
     let mut project = checkpoint_room::create(
         "Lookout",
         Spec {
+            scenario: checkpoint_room::Scenario::Supply,
             archive: true,
             import: true,
             export_archive: true,
@@ -274,19 +275,35 @@ fn read_only_projection_import_and_revocation_before_render() {
         receipt: pack::checkpoint_receipt(&path).unwrap(),
         path: path.clone(),
     };
-    let mut session = Session::create(&saved, "Post", Room::start()).unwrap();
+    let room = Room {
+        project: project.id.clone(),
+        supply: Some(LivingRoom::new().unwrap()),
+        ..Room::start()
+    };
+    let mut session = Session::create(&saved, "Post", room).unwrap();
     session.set_access(Access::Import);
     let mut app = App::new();
-    app.insert_resource(source);
+    app.init_resource::<Assets<Image>>().insert_resource(source);
     install(&mut app, session);
     let camera = app.world_mut().spawn(Camera::default()).id();
     let text = app.world_mut().spawn(Text2d::new("Live")).id();
     app.update();
-    for key in ["save", "fork", "cut"] {
+    let visible_stock = |world: &mut World| {
+        world
+            .query_filtered::<&Visibility, With<art::Cargo>>()
+            .iter(world)
+            .filter(|v| **v != Visibility::Hidden)
+            .count()
+    };
+    for key in [
+        "advance", "advance", "advance", "save", "fork", "cut", "advance", "advance", "advance",
+    ] {
         step(&mut app, key);
     }
+    assert_eq!(visible_stock(app.world_mut()), 5);
     let before = fs::read(saved.join("heads")).unwrap();
     step(&mut app, "archive");
+    assert_eq!(visible_stock(app.world_mut()), 2);
     check_presentation(app.world_mut(), 0, 3);
     assert!(!app.world().resource::<Game>().display().broken);
     for cmd in ["save", "cut", "left", "fork", "switch", "spend"] {
@@ -302,6 +319,7 @@ fn read_only_projection_import_and_revocation_before_render() {
         assert_eq!(fs::read(saved.join("heads")).unwrap(), before);
     }
     step(&mut app, "import");
+    assert_eq!(visible_stock(app.world_mut()), 5);
     check_presentation(app.world_mut(), 1, 0);
     let game = app.world().resource::<Game>();
     let source = game.session.observation().unwrap().source;
@@ -318,6 +336,7 @@ fn read_only_projection_import_and_revocation_before_render() {
     app.update();
     let world = app.world_mut();
     check_presentation(world, 0, 0);
+    assert_eq!(visible_stock(world), 0);
     let game = world.resource::<Game>();
     assert!(game.archive.is_none() && game.session.observation().is_none());
     assert!(game.session.inspect(source).is_err());
@@ -422,6 +441,22 @@ fn replacing_the_staged_player_with_an_identical_lookalike_refuses_activation() 
     assert!(game.error.as_ref().unwrap().contains("settled"));
     assert_eq!(game.session.custody().holder(), None);
     check_presentation(app.world_mut(), 0, 0);
+    drop(app);
+
+    let mut session = Session::<Room>::open(&root.path().join("travel")).unwrap();
+    session.enable_travel(true);
+    let mut app = App::new();
+    install(&mut app, session);
+    app.update();
+    check_presentation(app.world_mut(), 0, 0);
+    step(&mut app, "cancel");
+    check_presentation(app.world_mut(), 0, 0);
+    step(&mut app, "acknowledge");
+    check_presentation(app.world_mut(), 1, 0);
+    let game = app.world().resource::<Game>();
+    assert_eq!(game.session.active().id.number(), 2);
+    assert!(game.session.head().state.broken);
+    assert!(game.session.spendable());
 }
 
 #[test]

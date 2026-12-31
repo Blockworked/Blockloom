@@ -101,6 +101,13 @@ fn suggestion(game: &Game) -> String {
     }
 }
 
+fn confirm_binding(game: &mut Game, prompt: &mut Prompt) {
+    match game.session.check_bind() {
+        Ok(()) => *prompt = Prompt::Bind,
+        Err(e) => game.error = Some(e),
+    }
+}
+
 fn keys(
     mut events: MessageReader<KeyboardInput>,
     mut game: ResMut<Game>,
@@ -188,7 +195,7 @@ fn keys(
                 {
                     changed_view = true;
                     if cmd == "bind" && game.archive.is_none() {
-                        *prompt = Prompt::Bind;
+                        confirm_binding(&mut game, &mut prompt);
                     } else if cmd == "delete" && game.archive.is_none() {
                         if let Some(next) = game.other(game.session.active().id) {
                             *prompt = Prompt::Delete(next);
@@ -231,13 +238,8 @@ fn keys(
                         let s = &game.session;
                         match s.custody().phase() {
                             Phase::Unbound => {
-                                if game.other(active.id).is_some() {
-                                    *prompt = Prompt::Bind;
-                                    changed_view = true;
-                                } else {
-                                    game.error =
-                                        Some("No other destination: save and fork first".into());
-                                }
+                                changed_view = true;
+                                confirm_binding(&mut game, &mut prompt);
                             }
                             Phase::Transit => game.queue("ready"),
                             Phase::Ready if !s.ready() => game.queue("ready"),
@@ -357,7 +359,10 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
             "Delete {}?    D chooses another, Enter confirms, Esc cancels.",
             describe(*id)
         ),
-        Prompt::Bind => "Bind one courier and ticket? This ends forking, switching and deletion. Enter binds, Esc cancels.".into(),
+        Prompt::Bind => {
+            "This permanently ends forking, switching and deletion. Enter binds, Esc cancels."
+                .into()
+        }
         Prompt::Travel(id) => format!(
             "Depart for {}?    T chooses another, Enter confirms, Esc cancels.",
             describe(*id)
@@ -366,9 +371,13 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
             if let Some(message) = &game.error {
                 message.chars().take(97).collect()
             } else if game.archive.is_some() {
-                format!("Read only. Live branch {} is stopped. No sound or actions play here.", describe(active.id))
+                format!(
+                    "Read only. Live branch {} is stopped. No sound or actions play here.",
+                    describe(active.id)
+                )
             } else if trip.bound() && !s.travel_enabled() {
-                "Courier locked. Restore travel permission in Checkpoints to continue this family.".into()
+                "Courier locked. Restore travel permission in Checkpoints to continue this family."
+                    .into()
             } else if trip.bound() {
                 match trip.phase() {
                     Phase::Transit => {
@@ -385,7 +394,11 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
                     }
                     _ if trip.spent() => {
                         let spent = trip.spent_at().unwrap();
-                        format!("Ticket spent on #{} at turn {}. T chooses a destination.", spent.point.branch.number(), spent.point.turn)
+                        format!(
+                            "Ticket spent on #{} at turn {}. T chooses a destination.",
+                            spent.point.branch.number(),
+                            spent.point.turn
+                        )
                     }
                     _ => "One portable ticket. P spends it here. T chooses a destination.".into(),
                 }
@@ -401,8 +414,15 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
             } else if game.bookmark.is_none() && room.route == Route::Waiting {
                 "Press S to save here, then F to fork. Each move saves to the active branch.".into()
             } else if let Some(next) = game.other(active.id) {
-                format!("Tab switches to {}.{}", describe(next),
-                    if s.travel_enabled() { " Press T to set up travel." } else { "" })
+                format!(
+                    "Tab switches to {}.{}",
+                    describe(next),
+                    if s.travel_enabled() {
+                        " Press T to set up travel."
+                    } else {
+                        ""
+                    }
+                )
             } else {
                 "Press F to fork the saved turn. The original stays here.".into()
             }
@@ -449,12 +469,18 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
                 None => "No checkpoint".into(),
                 Some(turn) => format!("Fork point    Turn {turn}"),
             },
+            Label::Status if matches!(*prompt, Prompt::Bind) => {
+                "Bind one courier and one portable ticket to these branches?".into()
+            }
             Label::Status if trip.destination().is_some() => format!(
                 "Destination reserved    /    {}",
                 describe(trip.destination().unwrap().branch)
             ),
             Label::Status => route.into(),
             Label::Action => hint.clone(),
+            Label::Help if matches!(*prompt, Prompt::Bind) => {
+                "Travel will be the only way to change branches.".into()
+            }
             Label::Help if may_import => {
                 "H   Next recording       I   Import observation       Esc   Return to live room"
                     .into()

@@ -283,18 +283,33 @@ impl<S: Snapshot> Book<S> {
         })
     }
 
+    // Binding ends free selection. No live room may depend on it to clear a landing.
+    fn check_endpoints(&self) -> Result<()> {
+        let mut other = false;
+        for branch in &self.branches {
+            if let Some(head) = branch.head() {
+                head.state.landing().map_err(|_| {
+                    format!(
+                        "Blocked branch #{}: move to a clear landing there before binding",
+                        branch.id.number()
+                    )
+                })?;
+                other |= branch.id != self.selected;
+            }
+        }
+        if !other {
+            return Err("No other destination: save and fork first".into());
+        }
+        Ok(())
+    }
+
     fn apply(&mut self, change: Change<S::Action>, access: Access, revision: u64) -> Result<()> {
         let index = self.selected.0 as usize - 1;
         match change {
             Change::Travel(transfer) => {
-                if transfer == Transfer::Bind
-                    && !self.branches.iter().any(|b| {
-                        b.id != self.selected && b.head().is_some_and(|h| h.state.landing().is_ok())
-                    })
-                {
-                    return Err("No reachable destination: fork or move another courier onto a clear bank first".into());
-                }
-                if matches!(transfer, Transfer::Bind | Transfer::Depart { .. }) {
+                if transfer == Transfer::Bind {
+                    self.check_endpoints()?;
+                } else if matches!(transfer, Transfer::Depart { .. }) {
                     self.live(self.selected)?.state.landing()?;
                 }
                 if matches!(transfer, Transfer::Ready | Transfer::Activate) {
@@ -508,6 +523,12 @@ impl<S: Snapshot> Session<S> {
     }
     pub fn spendable(&self) -> bool {
         self.controlled() && self.custody().spendable()
+    }
+    pub fn check_bind(&self) -> Result<()> {
+        if !self.travel_enabled() || self.custody().bound() {
+            return Err("Cannot bind: check travel permissions and the current holder".into());
+        }
+        self.book.check_endpoints()
     }
     pub fn ready(&self) -> bool {
         !self.uncertain && self.ready && self.travel && self.custody().phase() == Phase::Ready

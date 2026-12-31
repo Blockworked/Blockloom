@@ -8,6 +8,10 @@ struct Counter {
     pending: bool,
 }
 
+thread_local! {
+    static FAILED_ARRIVAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Snapshot for Counter {
     const PROFILE: &'static str = "test/counter/1";
     type Action = u32;
@@ -20,7 +24,7 @@ impl Snapshot for Counter {
     }
 
     fn landing(&self) -> Result<()> {
-        if self.cells[0] == 13 {
+        if self.cells[0] == 13 || (self.cells[0] == 14 && FAILED_ARRIVAL.get()) {
             return Err("Endpoint blocked: cancel the trip".into());
         }
         Ok(())
@@ -227,7 +231,13 @@ fn all_roots_checked_before_any_operation_even_with_valid_checksum() {
     ] {
         let mut data = serde_json::to_value(&game.book).unwrap();
         *data.pointer_mut(pointer).unwrap() = value;
-        let body = serde_json::to_vec(&data).unwrap();
+        let body = match serde_json::from_value::<Book<Counter>>(data.clone()) {
+            Ok(bad) => {
+                assert!(bad.validate().is_err(), "invalid typed root at {pointer}");
+                serde_json::to_vec(&bad).unwrap()
+            }
+            Err(_) => serde_json::to_vec(&data).unwrap(),
+        };
         let mut raw = Sha256::digest(&body).to_vec();
         raw.extend(body);
         fs::write(&path, &raw).unwrap();
@@ -253,8 +263,13 @@ fn crash_writer() {
     let Some(dir) = std::env::var_os("LOOM_CHECKPOINT_TEST_CHILD") else {
         return;
     };
-    let mut game = Game::open(Path::new(&dir)).unwrap();
     let phase = std::env::var("LOOM_CHECKPOINT_TEST_PHASE").unwrap();
+    if std::env::var("LOOM_CHECKPOINT_CUT").as_deref() == Ok("create") {
+        disk::FAULT.set(Box::leak(phase.into_boxed_str()));
+        create(Path::new(&dir));
+        panic!("creation boundary missed");
+    }
+    let mut game = Game::open(Path::new(&dir)).unwrap();
     let change = if let Ok(operation) = std::env::var("LOOM_CHECKPOINT_CUT") {
         let op = trial(&mut game, &operation);
         let bytes = serde_json::to_vec(&game.ticket()).unwrap();
@@ -422,6 +437,14 @@ fn operation(name: &str) -> Change<u32> {
 }
 
 fn trial(game: &mut Game, name: &str) -> Change<u32> {
+    if matches!(name, "save" | "import") {
+        game.set_access(Access::Import);
+        return if name == "save" {
+            Change::Save
+        } else {
+            Change::Import(game.recordings().next().unwrap())
+        };
+    }
     game.enable_travel(true);
     if !matches!(name, "fork" | "delete" | "bind") {
         apply(game, operation("bind"));
@@ -441,6 +464,86 @@ fn trial(game: &mut Game, name: &str) -> Change<u32> {
     operation(name)
 }
 
+fn terminate_at(dir: &Path, op: &str, boundary: &str) -> Ticket {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "checkpoint::tests::crash_writer"])
+        .env("LOOM_CHECKPOINT_TEST_CHILD", dir)
+        .env("LOOM_CHECKPOINT_CUT", op)
+        .env("LOOM_CHECKPOINT_TEST_PHASE", boundary)
+        .output()
+        .unwrap();
+    assert_eq!(
+        status.status.code(),
+        Some(73),
+        "{op} {boundary}: {status:?}"
+    );
+    serde_json::from_slice(&fs::read(dir.join("retry")).unwrap()).unwrap()
+}
+
+#[test]
+fn interruption_keeps_the_record_and_its_observation_atomic() {
+    for op in ["save", "import"] {
+        for boundary in ["partial", "synced", "published", "durable"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("archive");
+            let mut game = create(&dir);
+            game.set_access(Access::Import);
+            apply(&mut game, Change::Save);
+            let source = game.recordings().next().unwrap();
+            apply(&mut game, fork());
+            apply(&mut game, Change::Play(7));
+            let before = game.ticket();
+            drop(game);
+            let ticket = terminate_at(&dir, op, boundary);
+            assert_eq!(ticket, before);
+            let committed = matches!(boundary, "published" | "durable");
+            let bytes = fs::read(dir.join("heads")).unwrap();
+            for _ in 0..2 {
+                let mut game = Game::open(&dir).unwrap();
+                assert!(game.recordings().next().is_none());
+                assert!(game.observation().is_none());
+                if op == "import" {
+                    assert!(game.commit(&ticket, Change::Import(source)).is_err());
+                }
+                game.set_access(Access::Import);
+                assert_eq!(
+                    game.ticket().revision,
+                    ticket.revision + u64::from(committed)
+                );
+                assert_eq!(
+                    game.recordings().count(),
+                    1 + usize::from(committed && op == "save")
+                );
+                assert_eq!(
+                    game.observation().map(|n| n.source),
+                    (committed && op == "import").then_some(source)
+                );
+                assert_eq!(fs::read(dir.join("heads")).unwrap(), bytes);
+            }
+            let mut game = Game::open(&dir).unwrap();
+            let retry = trial(&mut game, op);
+            assert_eq!(
+                game.commit(&ticket, retry).unwrap(),
+                if committed {
+                    Outcome::AlreadyApplied
+                } else {
+                    Outcome::Applied
+                }
+            );
+            assert_eq!(game.recordings().count(), 1 + usize::from(op == "save"));
+            assert_eq!(
+                game.observation().map(|n| n.source),
+                (op == "import").then_some(source)
+            );
+            assert_eq!(game.inspect(source).unwrap().cells, [0]);
+            assert_eq!(game.head().state.cells, [7]);
+            if committed {
+                assert_eq!(fs::read(dir.join("heads")).unwrap(), bytes);
+            }
+        }
+    }
+}
+
 #[test]
 fn terminate_at_every_publish_boundary_of_each_custody_phase_and_root_change() {
     for op in [
@@ -453,20 +556,7 @@ fn terminate_at_every_publish_boundary_of_each_custody_phase_and_root_change() {
             apply(&mut game, Change::Save);
             apply(&mut game, fork());
             drop(game);
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "checkpoint::tests::crash_writer"])
-                .env("LOOM_CHECKPOINT_TEST_CHILD", &dir)
-                .env("LOOM_CHECKPOINT_CUT", op)
-                .env("LOOM_CHECKPOINT_TEST_PHASE", boundary)
-                .output()
-                .unwrap();
-            assert_eq!(
-                status.status.code(),
-                Some(73),
-                "{op} {boundary}: {status:?}"
-            );
-            let ticket: Ticket =
-                serde_json::from_slice(&fs::read(dir.join("retry")).unwrap()).unwrap();
+            let ticket = terminate_at(&dir, op, boundary);
             let committed = matches!(boundary, "published" | "durable");
             let bytes = fs::read(dir.join("heads")).unwrap();
             for _ in 0..2 {
@@ -524,6 +614,12 @@ fn stale_endpoint_failed_arrival_revocation_and_cancel_preserve_one_entitlement(
     assert!(game.commit(&game.ticket(), operation("bind")).is_err());
     apply(&mut game, fork());
     apply(&mut game, Change::Select(CHILD));
+    assert!(game.check_bind().unwrap_err().contains("#1"));
+    assert!(game.commit(&game.ticket(), operation("bind")).is_err());
+    apply(&mut game, Change::Select(ROOT));
+    apply(&mut game, Change::Play(1));
+    apply(&mut game, Change::Select(CHILD));
+    game.check_bind().unwrap();
     apply(&mut game, operation("bind"));
     let old = game.ticket();
     assert!(game.commit(&old, operation("depart")).is_err());
@@ -534,13 +630,18 @@ fn stale_endpoint_failed_arrival_revocation_and_cancel_preserve_one_entitlement(
         &mut game,
         Change::Travel(Transfer::Depart {
             from,
-            to: Point { turn: 1, ..START },
+            to: Point { turn: 2, ..START },
         }),
     );
     assert_eq!(game.custody().holder(), None);
     let pending = fs::read(dir.join("heads")).unwrap();
+    FAILED_ARRIVAL.set(true);
+    assert!(
+        game.commit(&game.ticket(), operation("ready"))
+            .unwrap_err()
+            .contains("blocked")
+    );
     for blocked in [
-        operation("ready"),
         operation("activate"),
         operation("spend"),
         operation("ack"),
@@ -560,6 +661,7 @@ fn stale_endpoint_failed_arrival_revocation_and_cancel_preserve_one_entitlement(
     assert!(!game.controlled());
     game.enable_travel(true);
     apply(&mut game, operation("cancel"));
+    FAILED_ARRIVAL.set(false);
     assert_eq!(game.custody().holder(), Some(CHILD));
     assert!(!game.controlled());
     apply(&mut game, operation("ack"));
@@ -707,5 +809,129 @@ fn ready_and_activated_require_an_admissible_destination_on_reopen() {
             }
         }
         assert!(bad.validate().unwrap_err().contains("blocked"));
+    }
+}
+
+#[test]
+fn rejected_provenance_remains_rejected_with_canonical_bytes_and_a_valid_checksum() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("family");
+    let mut game = create(&dir);
+    game.set_access(Access::Import);
+    apply(&mut game, Change::Save);
+    apply(&mut game, Change::Play(1));
+    apply(&mut game, Change::Save);
+    let event = game.recordings().last().unwrap();
+    apply(&mut game, fork());
+    apply(&mut game, Change::Import(event));
+    apply(&mut game, Change::Save);
+    apply(&mut game, Change::Delete(ROOT));
+    assert_eq!(game.branches()[0].checkpoints.len(), 2);
+    let original = fs::read(dir.join("heads")).unwrap();
+    let mut foreign = create(&tmp.path().join("foreign"));
+    foreign.set_access(Access::Import);
+    apply(&mut foreign, Change::Save);
+    let other = foreign.recordings().next().unwrap();
+    let retained: Book<Counter> = disk::copy(&game.book).unwrap();
+    drop(game);
+    let sentinel = dir.join("unowned");
+    fs::write(&sentinel, b"preserve").unwrap();
+    let reject = |mutate: &dyn Fn(&mut Book<Counter>)| {
+        let mut invalid = disk::copy(&retained).unwrap();
+        mutate(&mut invalid);
+        assert!(invalid.validate().is_err());
+        let body = serde_json::to_vec(&invalid).unwrap();
+        let mut bytes = Sha256::digest(&body).to_vec();
+        bytes.extend(body);
+        fs::write(dir.join("heads"), &bytes).unwrap();
+        assert!(Game::open(&dir).is_err());
+        assert_eq!(fs::read(dir.join("heads")).unwrap(), bytes);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"preserve");
+    };
+    reject(&|b| {
+        b.branches[0].checkpoints.pop();
+    });
+    reject(&|b| b.branches[0].checkpoints[1].record.as_mut().unwrap().access = Access::Closed);
+    reject(&|b| b.branches[0].checkpoints[0].record = Some(other));
+    reject(&|b| b.branches[1].born = 1);
+    reject(&|b| {
+        b.branches[1].checkpoints[0]
+            .note
+            .as_mut()
+            .unwrap()
+            .recipient
+            .branch = ROOT
+    });
+    reject(&|b| {
+        b.branches[1].checkpoints[0]
+            .note
+            .as_mut()
+            .unwrap()
+            .id
+            .sequence = event.id.sequence
+    });
+    reject(&|b| {
+        let Status::Live(head) = &mut b.branches[1].status else {
+            unreachable!()
+        };
+        head.note = None;
+    });
+    fs::write(dir.join("heads"), original).unwrap();
+    let mut reopened = Game::open(&dir).unwrap();
+    reopened.set_access(Access::Import);
+    assert_eq!(reopened.observation().unwrap().source, event);
+    assert_eq!(reopened.inspect(event).unwrap().cells, [1]);
+    assert_eq!(reopened.head().state.cells, [0]);
+}
+
+#[test]
+fn interrupted_creation_never_promotes_temporary_files_or_starts_over() {
+    use std::collections::BTreeMap;
+    for phase in ["partial", "synced", "published", "durable"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("first");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "checkpoint::tests::crash_writer"])
+            .env("LOOM_CHECKPOINT_TEST_CHILD", &dir)
+            .env("LOOM_CHECKPOINT_CUT", "create")
+            .env("LOOM_CHECKPOINT_TEST_PHASE", phase)
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(73));
+        let contents = || {
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(|item| {
+                    let file = item.unwrap();
+                    (file.file_name(), fs::read(file.path()).unwrap())
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        let original = contents();
+        let published = matches!(phase, "published" | "durable");
+        assert_eq!(dir.join("heads").exists(), published);
+        assert!(original.len() >= 2);
+        for _ in 0..2 {
+            if published {
+                let game = Game::open(&dir).unwrap();
+                assert_eq!(game.ticket().revision, 0);
+                assert_eq!(game.head().state.cells, [0]);
+            } else {
+                assert!(Game::open(&dir).is_err());
+            }
+            assert!(
+                Game::create(
+                    &dir,
+                    "Replacement",
+                    Counter {
+                        cells: vec![99],
+                        pending: false
+                    }
+                )
+                .is_err()
+            );
+            assert_eq!(contents(), original);
+        }
     }
 }

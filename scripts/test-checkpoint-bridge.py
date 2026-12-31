@@ -135,9 +135,12 @@ def evidence(player, root):
     assert viewed[1]["archive"] == archive["archive"] and viewed[2]["room"] == broken
     print("Recording inspected without writes, one note imported, bridge still broken")
 
-    assert run("bind", "depart=3")[-1]["phase"] == "Transit"
     before = heads.read_bytes()
-    run("ready", error="Landing blocked")
+    run("bind", error="Blocked branch #3")
+    assert heads.read_bytes() == before
+    assert run("switch=3", "left", "switch=2", "bind", "depart=3")[-1]["phase"] == "Transit"
+    before = heads.read_bytes()
+    run("activate", error="Stale landing")
     run("switch=3", error="suspended")
     run("delete=3", error="suspended")
     assert heads.read_bytes() == before
@@ -166,7 +169,7 @@ def evidence(player, root):
     assert returned["room"] == broken and returned["spent"] == spent
     assert returned["observation"] == note["observation"]
     assert not returned["spendable"]
-    print("Blocked landing, cancel, fresh readiness and ACK, spend once and return passed")
+    print("Blocked binding, cancel, fresh readiness and ACK, spend once and return passed")
 
 
 def occurrence(player, root):
@@ -198,6 +201,42 @@ def occurrence(player, root):
     print("Equal names, turns and room values kept distinct evidence across two retirements")
 
 
+def round_trips(player, root):
+    run, _ = driver(player, root, "bridge")
+    rows = run("save", "fork=Copy", "switch=1", "fork=Copy", "switch=1",
+               "bind", "right", "right", "right", "right", "save", new=True)
+    payouts = {1: rows[-1]["room"]["route"]}
+    receipt = None
+    for trip in range(1, 16):
+        target = trip % 3 + 1
+        depart = f"depart={target}"
+        steps = ["acknowledge", depart, "ready"]
+        if trip % 4 == 2:
+            steps.extend(["cancel", "acknowledge", depart, "ready"])
+        steps.extend(["activate", "acknowledge"])
+        if trip == 1:
+            steps.extend(["cut", "archive", "import"])
+        if trip == 2:
+            steps.extend(["archive", "import", "right", "right", "right", "right"])
+        if trip == 4:
+            steps.append("spend")
+        steps.extend(["left", "right", "save"])
+        rows = run(*steps)
+        assert not rows[0]["controlled"] and not rows[0]["spendable"]
+        landed = rows[-1]
+        assert landed["branch"] == target and landed["controlled"]
+        assert landed["spendable"] == (trip < 4)
+        route = landed["room"]["route"]
+        assert route == payouts.setdefault(target, route)
+        assert landed["room"]["coins"] == (1 if target == 2 else 3)
+        if trip == 4:
+            receipt = landed["spent"]
+            assert receipt["point"]["branch"] == 2
+        assert landed["spent"] == receipt
+    assert payouts[1]["Delivered"]["id"] != payouts[3]["Delivered"]["id"]
+    print("15 trips with cold acknowledgements, four cancellations and one spend passed")
+
+
 def supply(player, root):
     run, heads = driver(player, root, "supply")
     run("advance", "advance", "save", "fork=Depot", "advance", new=True)
@@ -227,4 +266,5 @@ if __name__ == "__main__":
         check(player, root / "bridge")
         evidence(player, root / "observation")
         occurrence(player, root / "occurrence")
+        round_trips(player, root / "return")
         supply(player, root / "supply")

@@ -68,6 +68,7 @@ pub(super) fn fence(
     mut cameras: Query<&mut Camera>,
     mut controls: Query<&mut Control>,
     mut ghosts: Query<(&art::Ghost, &mut Transform, &mut Visibility), Without<ActorId>>,
+    mut crates: Query<&mut Visibility, (With<art::Cargo>, Without<art::Ghost>)>,
     mut labels: Query<&mut Text2d>,
 ) {
     let Some(source) = source else { return };
@@ -83,6 +84,9 @@ pub(super) fn fence(
             game.error = Some("Project permission changed: reopen the saved room".into());
         }
         art::ghosts(None, &mut ghosts);
+        for mut visible in &mut crates {
+            *visible = Visibility::Hidden;
+        }
         for mut text in &mut labels {
             text.0.clear();
         }
