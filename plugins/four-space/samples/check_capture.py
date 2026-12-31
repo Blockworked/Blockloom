@@ -55,6 +55,36 @@ def sphere():
     return lambda w: distance < 103**2 - w * w
 
 
+def pair():
+    # A YW tilt clips the two boxes to different intervals on the Y axis.
+    # The blue post and white light cover the front of either section.
+    dx, dy, dz = rays(582, 785).transpose(2, 0, 1)
+
+    def slab(xmin, xmax, zmin, zmax):
+        near = np.maximum(xmin / dx, (zmax - EYE[2]) / dz)
+        far = np.minimum(xmax / dx, (zmin - EYE[2]) / dz)
+        y, end = EYE[1] + dy * near, EYE[1] + dy * far
+        return near < far, np.minimum(y, end), np.maximum(y, end)
+
+    box, low, high = slab(205, 355, -75, 75)
+    post, bottom, top = slab(202, 214, 98, 110)
+
+    def visible(w, tilt):
+        c, s = math.cos(tilt), math.sin(tilt)
+        covered = post & (top * c - w * s > -153) & (bottom * c - w * s < -7)
+        for center in [-72, 72]:
+            lo = (w * s - 75) / c
+            hi = (w * s + 75) / c
+            if s != 0:
+                lo = max(lo, (center - w * c) / s - 38 / abs(s))
+                hi = min(hi, (center - w * c) / s + 38 / abs(s))
+            elif abs(w - center) > 38:
+                hi = lo
+            yield box & ~covered & (lo < hi) & (high > lo) & (low < hi)
+
+    return visible
+
+
 def orientation(tilt):
     # Independently intersect each lifted ray with eight source half-spaces.
     basis = np.eye(4)
@@ -103,7 +133,29 @@ def chart_contrast(frame, samples, w, tilt):
     )
     v = np.where((face == 1) & (y > 0), -v, v)
     value = frame[230:455, 385:582, :2].mean(axis=2)
+    return seams(value, u, v, valid, face)
 
+
+def globe_contrast(frame, samples, w, tilt):
+    # Globe variant. Lift the analytic entry and undo the authored XW turn.
+    p = EYE - [-280, 0, 0]
+    a = np.sum(samples * samples, axis=2)
+    b = samples @ p
+    radius2 = 103**2 - w * w
+    discriminant = b * b - a * (p @ p - radius2)
+    valid = discriminant > a * radius2 / 4
+    t = (-b - np.sqrt(np.maximum(0, discriminant))) / a
+    x, y, _ = (p + t[..., None] * samples).transpose(2, 0, 1)
+    c, s = math.cos(tilt), math.sin(tilt)
+    u = math.sqrt(0.75) * x + 0.5 * (y * s + w * c)
+    v = y * c - w * s
+    # Remove the smooth diffuse gradient before testing the narrow seams.
+    light = frame[230:455, 198:385, 1:].mean(axis=2)
+    ambient = sum(np.roll(light, d, axis) for d in (-2, 2) for axis in (0, 1)) / 4
+    return seams(light - ambient, u, v, valid, (x > 0) + 2 * (y > 0))
+
+
+def seams(value, u, v, valid, face):
     def scores(shift):
         a = (0.5 + u / 55 + shift) % 1
         b = (0.5 - v / 55 + shift) % 1
@@ -121,9 +173,12 @@ def chart_contrast(frame, samples, w, tilt):
     return [scores(0), scores(0.25)]
 
 
-def masks(im):
+def masks(im, woven=False):
     r, g, b = im[230:455, 198:785].astype(np.int16).transpose((2, 0, 1))
     orb = (g > r + 24) & (g > b - 7) & (g > 62) & (b > r + 16)
+    if woven:
+        # The printed seams are dark teal. The plinth and background are blue.
+        orb |= (g > b) & (b > r + 16) & (g > 62)
     gold = (r > b + 20) & (g > b + 7) & (r > 55)
     violet = (b > r + 24) & (r > g + 7) & (b > 80)
     coral = (r > b + 42) & (g < b + 33) & (r > 115)
@@ -180,16 +235,19 @@ def hit(im):
     return {304: "gap", 322: "coral", 331: "violet"}.get(275 + int(ink[-1]), "unknown")
 
 
-def check(path, rotating, oblique):
+def check(path, rotating, oblique, woven):
     samples = rays(385, 582)
-    globe, cube = sphere(), tesseract(samples)
+    orb_samples = rays(198, 385)
+    globe, cube, boxes = sphere(), tesseract(samples), pair()
     last_angle = 0
     seen = set()
     problems = Counter()
     first = {}
     count = 0
-    peak = np.zeros(4, dtype=int)
-    texture = np.zeros((2, 2))
+    peak = np.zeros(8, dtype=int)
+    textures = {"Tesseract": np.zeros((2, 2))}
+    if woven:
+        textures["Globe"] = np.zeros((2, 2))
     sampled = set()
     for count, frame in enumerate(frames(path), 1):
         w = offset(frame)
@@ -205,39 +263,55 @@ def check(path, rotating, oblique):
             cube = tesseract(samples, tilt)
             last_angle = angle
         seen.add(angle if rotating else w)
-        orb, solid, violet, coral = masks(frame)
+        orb, solid, violet, coral = masks(frame, woven)
         if (angle, w) not in sampled and abs(w) < 85:
-            texture += chart_contrast(frame, samples, w, tilt)
+            textures["Tesseract"] += chart_contrast(frame, samples, w, tilt)
+            if woven:
+                textures["Globe"] += globe_contrast(frame, orb_samples, w, tilt)
             sampled.add((angle, w))
-        c, s = math.cos(tilt), math.sin(tilt)
-        world_w = w * c
+        world_w = w * math.cos(tilt)
         expected = "violet" if -110 <= world_w <= -34 else "coral" if 34 <= world_w <= 110 else "gap"
         fail = []
-        # A tilted slice can cut both boxes away from the probe ray.
-        for center, mask in [(-72, violet), (72, coral)]:
-            overlap = 75 * abs(s) + 38 * c - abs(w - c * center)
-            if (overlap < 0 and mask.sum() > 0) or (overlap >= abs(s) * 3 and mask.sum() < 100):
-                fail.append("W pair")
         answer = hit(frame)
         if answer != expected:
             fail.append(f"ray {answer} vs {expected}")
         if frame[marker(w, tilt)].min() < 180:
             fail.append("occlusion")
-        delta = (*mismatch(globe(w), orb), *mismatch(cube(w), solid, w, tilt))
+        purple, red = boxes(w, tilt)
+        delta = (
+            *mismatch(globe(w), orb),
+            *mismatch(cube(w), solid, w, tilt),
+            *mismatch(purple, violet),
+            *mismatch(red, coral),
+        )
         peak = np.maximum(peak, delta)
-        for label, pixels in zip(["sphere missing", "sphere extra", "box missing", "box extra"], delta):
+        labels = [
+            f"{part} {error}"
+            for part in ("sphere", "box", "violet", "coral")
+            for error in ("missing", "extra")
+        ]
+        for label, pixels in zip(labels, delta):
             if pixels:
                 fail.append(label)
         for label in fail:
             problems[label] += 1
             first.setdefault(label, (count, angle if rotating else w))
     print("Frames", count, "angles" if rotating else "offsets", len(seen), "peak errors", peak.tolist())
-    contrast, shifted = texture[:, 0] / np.maximum(texture[:, 1], 1)
-    print(
-        "Seam samples", int(texture[0, 1]), "contrast", round(contrast, 2), "shifted", round(shifted, 2)
-    )
-    if texture[0, 1] < 1000 or contrast <= max(3, shifted + 3):
-        raise RuntimeError("Missing texture contrast: check texture loading and the local UV chart")
+    for name, texture in textures.items():
+        contrast, shifted = texture[:, 0] / np.maximum(texture[:, 1], 1)
+        print(
+            name,
+            "seam samples",
+            int(texture[0, 1]),
+            "contrast",
+            round(contrast, 2),
+            "shifted",
+            round(shifted, 2),
+        )
+        if texture[0, 1] < 1000 or contrast <= max(3, shifted + 3):
+            raise RuntimeError(
+                f"Missing {name} texture contrast: check texture loading and the local UV chart"
+            )
     bound = 55 if rotating else 155
     if not seen or min(seen) > -bound or max(seen) < bound or len(seen) < (50 if rotating else 100):
         raise RuntimeError("Incomplete sweep: capture both ends and the center")
@@ -252,5 +326,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--tilt", action="store_true")
     mode.add_argument("--oblique", action="store_true")
+    parser.add_argument(
+        "--woven", action="store_true", help="Check the 30 degree XW textured ball variant"
+    )
     args = parser.parse_args()
-    check(args.video, args.tilt, args.oblique)
+    check(args.video, args.tilt, args.oblique, args.woven)
