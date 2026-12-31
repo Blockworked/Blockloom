@@ -237,6 +237,44 @@ fn refusal_preserves_source_and_unsupported_pose_cannot_be_flattened() {
 }
 
 #[test]
+fn section_lab_rays_recover_the_authored_fronts_during_tilt_and_translation() {
+    let mut lab = Space::default();
+    let steps = include_str!("../samples/Sections.json");
+    for (command, args) in serde_json::from_str::<Vec<(String, Value)>>(steps).unwrap() {
+        lab = lab.edited(&command, &args).unwrap();
+    }
+    for angle in [-55_f64, -30., -15., 0., 15., 30., 55.] {
+        let mut scene = lab
+            .edited(
+                "tilt",
+                &json!({"pivot":"Tesseract","plane":"YW","angle":angle,
+            "second":"XZ","degrees":0,"frame":"World"}),
+            )
+            .unwrap();
+        let (sin, cos) = angle.to_radians().sin_cos();
+        for w in -160..=160 {
+            scene.slice = w as f64;
+            scene.hints = w % 2 == 0;
+            let p = V::new(280., -scene.slice * sin, 75., scene.slice * cos);
+            let hit = scene.probe([2.8, 0., 4., 0., 0., -1., 6.]).unwrap();
+            if p.y.abs() > 75. || !(34.0..=110.).contains(&p.w.abs()) {
+                assert!(hit.is_none(), "ray behind the gap at {w}, {angle}");
+                continue;
+            }
+            let hit = hit.unwrap();
+            assert_eq!(hit.object, if p.w > 0. { "Coral" } else { "Violet" });
+            assert!(hit.point.abs_diff_eq(p, 1e-9));
+            assert!((hit.distance - 325.).abs() < 1e-9);
+            assert_eq!(hit.sides, 1 << 5);
+            assert!(
+                hit.local
+                    .abs_diff_eq(p - V::new(280., 0., 0., p.w.signum() * 72.), 1e-9)
+            );
+        }
+    }
+}
+
+#[test]
 fn future_view_probe_agrees_with_the_accepted_tilt_and_does_not_edit() {
     let mut d = Domain::default();
     d.call(

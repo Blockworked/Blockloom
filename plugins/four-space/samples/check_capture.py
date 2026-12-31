@@ -55,7 +55,7 @@ def sphere():
     return lambda w: distance < 103**2 - w * w
 
 
-def tesseract(samples, tilt=0):
+def orientation(tilt):
     # Independently intersect each lifted ray with eight source half-spaces.
     basis = np.eye(4)
     for i, j, degrees in [(0, 3, 37), (1, 2, -12), (1, 3, 33), (0, 2, -22), (2, 3, 27), (0, 1, 10)]:
@@ -65,6 +65,11 @@ def tesseract(samples, tilt=0):
     # Rotate the world back into the lab camera's frame.
     c, s = math.cos(tilt), math.sin(tilt)
     basis[[1, 3]] = np.array([[c, s], [-s, c]]) @ basis[[1, 3]]
+    return basis
+
+
+def tesseract(samples, tilt=0):
+    basis = orientation(tilt)
     dirs = samples @ basis[:3]
     intercept = -EYE @ basis[:3] / dirs
     slope = -basis[3] / dirs
@@ -75,6 +80,45 @@ def tesseract(samples, tilt=0):
         return (center - depth).max(axis=-1) < (center + depth).min(axis=-1)
 
     return visible
+
+
+def chart_contrast(frame, samples, w, tilt):
+    # Recover the front side and local point from the authored half spaces.
+    # Compare the dark leading seams in weave.png with the same face interiors.
+    basis = orientation(tilt)
+    d = samples @ basis[:3]
+    p = EYE @ basis[:3] + w * basis[3]
+    entry = -p / d - 76 / np.abs(d)
+    t = entry.max(axis=-1)
+    q = p + d * t[..., None]
+    face = entry.argmax(axis=-1)
+    valid = (np.abs(q) <= 72).sum(axis=-1) == 3
+    valid &= np.abs(q).max(axis=-1) < 76.00001
+    u, v = q[..., 0], q[..., 1]
+    x, y, z = u, v, q[..., 2]
+    u = np.where(face == 0, z, u)
+    v = np.where((face == 1) | (face == 3), z, v)
+    u = np.where(
+        ((face == 0) & (x > 0)) | ((face == 2) & (z < 0)) | ((face == 3) & (q[..., 3] > 0)), -u, u
+    )
+    v = np.where((face == 1) & (y > 0), -v, v)
+    value = frame[230:455, 385:582, :2].mean(axis=2)
+
+    def scores(shift):
+        a = (0.5 + u / 55 + shift) % 1
+        b = (0.5 - v / 55 + shift) % 1
+        line = valid & (np.minimum(a, b) < 2 / 64)
+        inside = valid & (np.minimum(a, b) > 0.25) & (np.maximum(a, b) < 0.9)
+        total, count = 0.0, 0
+        for i in range(4):
+            dark = value[line & (face == i)]
+            plain = value[inside & (face == i)]
+            if len(dark) >= 8 and len(plain) >= 30:
+                total += (plain.mean() - dark.mean()) * len(dark)
+                count += len(dark)
+        return total, count
+
+    return [scores(0), scores(0.25)]
 
 
 def masks(im):
@@ -136,7 +180,7 @@ def hit(im):
     return {304: "gap", 322: "coral", 331: "violet"}.get(275 + int(ink[-1]), "unknown")
 
 
-def check(path, rotating):
+def check(path, rotating, oblique):
     samples = rays(385, 582)
     globe, cube = sphere(), tesseract(samples)
     last_angle = 0
@@ -145,25 +189,35 @@ def check(path, rotating):
     first = {}
     count = 0
     peak = np.zeros(4, dtype=int)
+    texture = np.zeros((2, 2))
+    sampled = set()
     for count, frame in enumerate(frames(path), 1):
         w = offset(frame)
-        angle = degrees(frame) if rotating else 0
+        angle = degrees(frame)
         tilt = math.radians(angle)
         if rotating and w != 0:
             raise RuntimeError("Offset changed: press A before the tilt recording")
+        if not rotating and not oblique and angle:
+            raise RuntimeError("Unexpected tilt: press A or use --oblique")
+        if oblique and not 5 <= abs(angle) <= 18:
+            raise RuntimeError("Unsupported sweep angle: tilt by 5 to 18 degrees")
         if angle != last_angle:
             cube = tesseract(samples, tilt)
             last_angle = angle
         seen.add(angle if rotating else w)
         orb, solid, violet, coral = masks(frame)
-        expected = "violet" if -110 <= w <= -34 else "coral" if 34 <= w <= 110 else "gap"
+        if (angle, w) not in sampled and abs(w) < 85:
+            texture += chart_contrast(frame, samples, w, tilt)
+            sampled.add((angle, w))
+        c, s = math.cos(tilt), math.sin(tilt)
+        world_w = w * c
+        expected = "violet" if -110 <= world_w <= -34 else "coral" if 34 <= world_w <= 110 else "gap"
         fail = []
-        # At zero offset a tilted slice can cut both boxes away from the ray.
-        pair = abs(75 * math.tan(tilt)) >= 34
-        if (violet.sum() > 100) != (pair or expected == "violet") or (coral.sum() > 100) != (
-            pair or expected == "coral"
-        ):
-            fail.append("W pair")
+        # A tilted slice can cut both boxes away from the probe ray.
+        for center, mask in [(-72, violet), (72, coral)]:
+            overlap = 75 * abs(s) + 38 * c - abs(w - c * center)
+            if (overlap < 0 and mask.sum() > 0) or (overlap >= abs(s) * 3 and mask.sum() < 100):
+                fail.append("W pair")
         answer = hit(frame)
         if answer != expected:
             fail.append(f"ray {answer} vs {expected}")
@@ -178,6 +232,12 @@ def check(path, rotating):
             problems[label] += 1
             first.setdefault(label, (count, angle if rotating else w))
     print("Frames", count, "angles" if rotating else "offsets", len(seen), "peak errors", peak.tolist())
+    contrast, shifted = texture[:, 0] / np.maximum(texture[:, 1], 1)
+    print(
+        "Seam samples", int(texture[0, 1]), "contrast", round(contrast, 2), "shifted", round(shifted, 2)
+    )
+    if texture[0, 1] < 1000 or contrast <= max(3, shifted + 3):
+        raise RuntimeError("Missing texture contrast: check texture loading and the local UV chart")
     bound = 55 if rotating else 155
     if not seen or min(seen) > -bound or max(seen) < bound or len(seen) < (50 if rotating else 100):
         raise RuntimeError("Incomplete sweep: capture both ends and the center")
@@ -189,6 +249,8 @@ def check(path, rotating):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("video", type=Path)
-    parser.add_argument("--tilt", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tilt", action="store_true")
+    mode.add_argument("--oblique", action="store_true")
     args = parser.parse_args()
-    check(args.video, args.tilt)
+    check(args.video, args.tilt, args.oblique)
