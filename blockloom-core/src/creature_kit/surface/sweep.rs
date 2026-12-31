@@ -1,5 +1,6 @@
 //! Check the actual local extents along explicitly authored list tracks.
 mod contact;
+mod payload;
 use super::{loft::Form, *};
 use crate::{
     blocks::ListItem,
@@ -191,6 +192,7 @@ pub(super) fn validate(
             }
         }
     }
+    payload::validate(book, shapes, &cargo)?;
     for seam in &book.seams {
         let path = &seam.child;
         let parent = rig

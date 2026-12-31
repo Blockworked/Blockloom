@@ -3,8 +3,8 @@ use super::*;
 use crate::creature_kit::{Function, swept_ball};
 
 pub(super) struct Load {
-    poses: Vec<Pose>,
-    half: Vec3,
+    pub(super) poses: Vec<Pose>,
+    pub(super) half: Vec3,
     round: bool,
 }
 

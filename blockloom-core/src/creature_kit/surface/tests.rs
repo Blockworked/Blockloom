@@ -259,3 +259,4 @@ fn a_draw_moves_only_enabled_tips_without_baking_the_change_into_the_sections() 
 }
 
 mod edition;
+mod payload;
