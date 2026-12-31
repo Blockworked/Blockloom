@@ -252,7 +252,7 @@ impl Family {
                     vary(p.height, "height")
                 };
             }
-            if !p.lock_mark && !matches!(p.role, Role::Eye | Role::Grip) {
+            if !p.lock_mark && p.role != Role::Eye {
                 p.pattern = [
                     Pattern::Twin,
                     Pattern::Chevron,
@@ -394,10 +394,8 @@ impl Family {
                     "needs a square face plate: attach a fixed eye on the front",
                 ));
             }
-            if (p.role == Role::Eye || p.role == Role::Grip) && p.pattern != Pattern::Plain {
-                return Err(problem(
-                    "has a reserved surface: keep the contact and eye clear",
-                ));
+            if p.role == Role::Eye && p.pattern != Pattern::Plain {
+                return Err(problem("has a reserved surface: keep the eye clear"));
             }
             if p.role != Role::Eye && p.socket == Socket::Front && p.role != Role::Anchor {
                 return Err(problem(

@@ -245,7 +245,13 @@ pub(super) fn obstacle(a: &mut Actor, to: Vec2, k: &str, msg: &str) {
         vec![go(n(x), n(y), n(z))],
     );
     let toggle = if k == "b" {
-        when(bin(Op::Lte, var("Extension"), n(HOLD)), vec![toggle])
+        when(
+            all([
+                bin(Op::Lte, var("Extension"), n(HOLD)),
+                bin(Op::Lt, var("Phase"), n(5)),
+            ]),
+            vec![toggle],
+        )
     } else {
         toggle
     };
@@ -294,6 +300,13 @@ impl Plan<'_> {
         ])
     }
     fn clear(&self) -> V {
+        if self.end == 0. {
+            return all([
+                near(at(self.dock, "X"), n(self.origin.x)),
+                near(at(self.dock, "Y"), n(self.origin.y)),
+            ]);
+        }
+        let length = STROKE;
         either(
             bin(
                 Op::Gt,
@@ -302,8 +315,8 @@ impl Plan<'_> {
             ),
             bin(
                 Op::Gt,
-                abs(sub(at(self.gate, "Y"), n(self.origin.y + STROKE * 0.5))),
-                n(STROKE * 0.5 + RADIUS + 5.),
+                abs(sub(at(self.gate, "Y"), n(self.origin.y + length * 0.5))),
+                n(length * 0.5 + RADIUS + 5.),
             ),
         )
     }
@@ -399,7 +412,10 @@ impl Plan<'_> {
             set("Grasp height", n(0)),
             set("Eye in range", n(0)),
             set("Firm ground", n(0)),
-            when(is("Checkpoint", 1), self.restore_at(HOLD)),
+            when(
+                all([is("Checkpoint", 1), known(self.arm)]),
+                self.restore_at(HOLD),
+            ),
             when(
                 either(
                     all([is("Checkpoint", 1), not(known(self.arm))]),
@@ -492,7 +508,11 @@ impl Plan<'_> {
                     not(self.clear()),
                 ]),
                 2,
-                "Route blocked. Press B to open the shutter.",
+                if self.end == 0. {
+                    "Nest missing. Press B to bring it back."
+                } else {
+                    "Route blocked. Press B to open the shutter."
+                },
             ),
             notice(active(0), 3, self.ready),
             notice(either(active(3), active(4)), 4, self.loaded()),

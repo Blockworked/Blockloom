@@ -158,13 +158,19 @@ fn paint(p: &Part, main: &Piece, out: &mut Vec<Piece>) {
         },
         1,
     );
+    // A grip carries its inlay on the exposed sleeve, below the contact lip.
+    let (centre, s) = if p.role == Role::Grip {
+        (v(0., s.y * 0.5 - 16.), v(s.x.min(40.), 28.))
+    } else {
+        (Vec2::ZERO, s)
+    };
     let gold = "#ffe674";
     match p.pattern {
         Pattern::Plain => {}
-        Pattern::Band => panel("band", Vec2::ZERO, s * v(0.6, 0.21), gold, 2),
+        Pattern::Band => panel("band", centre, s * v(0.6, 0.21), gold, 2),
         Pattern::Twin => {
             for (label, y) in [("first", 0.17), ("second", -0.17)] {
-                panel(label, v(0., s.y * y), s * v(0.58, 0.16), gold, 2)
+                panel(label, centre + v(0., s.y * y), s * v(0.58, 0.16), gold, 2)
             }
         }
         Pattern::Chevron => {
@@ -174,7 +180,7 @@ fn paint(p: &Part, main: &Piece, out: &mut Vec<Piece>) {
                 ("point", 0.08, 0.),
                 ("lower", -0.08, -0.2),
             ] {
-                panel(tag, s * v(sign * x, y), s * v(0.23, 0.23), gold, 2)
+                panel(tag, centre + s * v(sign * x, y), s * v(0.23, 0.23), gold, 2)
             }
         }
     }
@@ -337,6 +343,9 @@ impl Family {
                 let mark = |p: &Piece| p.function == Function::Mark;
                 let eye = |p: &Part| p.role == Role::Eye;
                 if mark(a) || mark(b) {
+                    if a.motion.reach || b.motion.reach {
+                        continue;
+                    }
                     // Only foreground eyes may cover a painted face.
                     if !((eye(pa) && !mark(a) && mark(b)) || (eye(pb) && !mark(b) && mark(a))) {
                         continue;

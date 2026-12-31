@@ -344,7 +344,7 @@ impl Panel {
                 }),
             ),
         );
-        if matches!(p.role, PartRole::Plate | PartRole::Anchor) {
+        if p.role != PartRole::Eye {
             page = page.child(
                 row().children(
                     [
@@ -368,7 +368,7 @@ impl Panel {
                     d.part(|p| p.lock_size = !p.lock_size)
                 }),
             );
-        if matches!(p.role, PartRole::Plate | PartRole::Anchor) {
+        if p.role != PartRole::Eye {
             locks = locks.child(
                 self.edit_button("Mark and ink", p.lock_mark, true, cx, |d| {
                     d.part(|p| p.lock_mark = !p.lock_mark)
@@ -413,7 +413,9 @@ impl Panel {
             .child(self.step("Opening",f.habitat.gap*2,cx,|d,v|d.edit(|f,_|{f.habitat.gap=(f.habitat.gap+v*4).clamp(12,100);Ok(())})))
             .child(self.step("Shift",f.habitat.shift,cx,|d,v|d.edit(|f,_|{f.habitat.shift=(f.habitat.shift+4*v).clamp(-60,60);Ok(())})))
             .child(self.step("Seed height",f.habitat.target,cx,|d,v|d.edit(|f,_|{f.habitat.target=(f.habitat.target+4*v).clamp(8,32);Ok(())})));
-        page.child(self.caption("During Play, press M to move the target, B to move the shutter or D to lower the platform."))
+        page.child(self.caption(
+            "In Play, M moves the seed, B moves the shutter or nest and D lowers the platform.",
+        ))
     }
 
     fn variations(&self, cx: &Context<Self>) -> Div {

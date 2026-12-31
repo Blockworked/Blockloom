@@ -162,6 +162,7 @@ pub fn build(f: &Family) -> Result<(Project, Rig), String> {
         2,
         "#367f94",
     );
+    let nest = f.action == Action::Store;
     let mut gate = rect(
         GATE,
         layout.origin + Vec2::new(156., 72.),
@@ -170,7 +171,7 @@ pub fn build(f: &Family) -> Result<(Project, Rig), String> {
         "#ff7556",
     );
     let end = if f.action == Action::Lift { STROKE } else { 0. };
-    let dock = rect(
+    let mut dock = rect(
         DOCK,
         layout.origin + Vec2::Y * end,
         Vec2::new(52., 18.),
@@ -233,7 +234,11 @@ pub fn build(f: &Family) -> Result<(Project, Rig), String> {
         plan.tests(&mut item);
         game.world.interface = hud(
             plan.ready,
-            "M  Move seed     B  Shutter     D  Support     U  Leave after saving",
+            if nest {
+                "M  Move seed     B  Nest     D  Support     U  Leave after saving"
+            } else {
+                "M  Move seed     B  Shutter     D  Support     U  Leave after saving"
+            },
         );
         let first = game.active_scene.clone();
         game.add_scene(OUTSIDE, Some(Mode::TwoD));
@@ -244,12 +249,16 @@ pub fn build(f: &Family) -> Result<(Project, Rig), String> {
         return_home(&mut exit, &anchor);
         game.add_actor(exit);
         game.active_scene = first;
-        obstacle(
-            &mut gate,
-            Vec2::new(layout.origin.x, layout.origin.y + 72.),
-            "b",
-            "Toggle shutter",
-        );
+        if nest {
+            obstacle(&mut dock, layout.origin + Vec2::X * 132., "b", "Move nest");
+        } else {
+            obstacle(
+                &mut gate,
+                layout.origin + Vec2::Y * 72.,
+                "b",
+                "Toggle shutter",
+            );
+        }
         obstacle(&mut platform, Vec2::Y * (FLOOR - 91.), "d", "Move support");
         for wall in &layout.walls {
             place(
@@ -259,8 +268,10 @@ pub fn build(f: &Family) -> Result<(Project, Rig), String> {
                 false,
             )?;
         }
-        place(&mut game, dock, false, true)?;
-        place(&mut game, gate, true, false)?;
+        place(&mut game, dock, nest, true)?;
+        if !nest {
+            place(&mut game, gate, true, false)?;
+        }
         place(&mut game, item, true, true)?;
     }
     place(&mut game, platform, true, true)?;

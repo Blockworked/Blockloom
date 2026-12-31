@@ -69,17 +69,25 @@ impl Plan<'_> {
             wait(0.12),
             expect(is("Phase", 3), "Wrong delivery direction worked"),
             set("Test move", n(0)),
-            post("Toggle shutter"),
+            post(if self.end == 0. {
+                "Move nest"
+            } else {
+                "Toggle shutter"
+            }),
             wait(0.1),
-            expect(not(self.clear()), "Obstacle never entered route"),
+            expect(not(self.clear()), "Route did not close"),
             set("Test move", n(self.direction())),
             wait(0.24),
             expect(
                 all([self.held(), is("Phase", 3), near(var("Extension"), n(HOLD))]),
-                "Carried through shutter",
+                "Moved on a closed route",
             ),
             set("Test move", n(0)),
-            post("Toggle shutter"),
+            post(if self.end == 0. {
+                "Move nest"
+            } else {
+                "Toggle shutter"
+            }),
             post("Move support"),
             wait(0.15),
             expect(
