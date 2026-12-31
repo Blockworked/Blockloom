@@ -137,6 +137,9 @@ impl Panel {
         });
         if let Err(e) = res {
             self.pending = None;
+            self.doc = None;
+            self.draft = None;
+            self.prior = None;
             self.status = e
         }
         cx.notify();
@@ -385,7 +388,11 @@ impl Render for Panel {
                         "Bound stations   A  {}     B  {}",
                         name(1),
                         name(2)
-                    )).child(format!("Own {:?} position     negative {}     positive {}     zero {}     {} ticks",d.axis,label(d.rows[0]),label(d.rows[1]),label(d.fallback),d.budget));
+                    ))
+                    .child(format!(
+                        "Own {:?} position     negative {}     positive {}     zero {}     {} ticks",
+                        d.axis,label(d.rows[0]),label(d.rows[1]),label(d.fallback),d.budget
+                    ));
                 actions = actions
                     .child(self.button("Roll back", false, cx, |s, _| {
                         s.pending = Some(vec![]);

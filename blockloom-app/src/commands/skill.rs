@@ -42,7 +42,24 @@ fn snapshot(s: &AppState) -> Result<Json, String> {
 impl Backend {
     pub fn skill_snapshot(&self) -> Result<Json, String> {
         let s = lock(&self.state)?;
-        snapshot(&s)
+        let base = snapshot(&s)?;
+        let open = s.open.as_ref().unwrap();
+        let saved = project::read_project_dir(&open.dir)?;
+        let current = &open.project;
+        if saved.scenes != current.scenes
+            || saved.multiplayer != current.multiplayer
+            || saved.physics != current.physics
+            || saved.globals != current.globals
+            || saved.simulation != current.simulation
+            || saved.systems != current.systems
+            || saved.living != current.living
+            || saved.plugin_resources != current.plugin_resources
+        {
+            return Err(
+                "Saved project differs from Studio: reopen the project before comparing".into(),
+            );
+        }
+        Ok(base)
     }
 
     /// The UI sends only the exact three reviewed actors from the frozen scene.
