@@ -21,7 +21,19 @@ def test(player, source, root, expected):
     return verdict
 
 
+def executable(value):
+    # Loading normalizes the editor's disconnected socket defaults.
+    if isinstance(value, list):
+        return [executable(item) for item in value]
+    if isinstance(value, dict):
+        return {k: executable(v) for k, v in value.items()
+                if not (k == "saved" and value.get("kind") == "Op")}
+    return value
+
+
 def main(player, review, project, pack):
+    if not __debug__:
+        raise RuntimeError("Assertions disabled: run without Python optimization")
     data = json.loads(review.read_text())
     document = json.loads(pack.read_text())
     assert document["pack"] >= 1
@@ -29,6 +41,16 @@ def main(player, review, project, pack):
     scene, = game["scenes"]
     assert scene["id"] == game["active_scene"] == game["default_scene"]
     assert scene["actors"] == game["actors"]
+    index = json.loads((project / "project.blockloom").read_text())
+    assert (game["id"], game["name"]) == (index["id"], index["name"]), "wrong project"
+    ref, = [s for s in index["scenes"] if s["id"] == index["active_scene"]]
+    source = (project / ref["path"]).resolve()
+    assert source.is_relative_to(project)
+    saved = json.loads(source.read_text())
+    assert scene["id"] == ref["id"] == saved["id"], "wrong scene"
+    assert scene["name"] == data["layouts"][data["results"]["pairs"][0]["scene"]]
+    assert executable(scene["actors"]) == executable(saved["actors"]), "wrong behavior"
+    assert set(data["draft"]["ids"]) <= {a["id"] for a in scene["actors"]}
     assert "fail_test" not in pack.read_text()
     assert all(word not in pack.read_text() for word in ("skill-reviews", "skill_lab", "practice", "Fit"))
     pairs = data["results"]["pairs"]
