@@ -1,5 +1,5 @@
 // The chart frame and all solids live in the scene. This controller only
-// advances the slice, queries the right-hand ray and draws a ruler.
+// advances the slice, queries rays and draws a ruler.
 use blockloom::*;
 const PLUGIN: &str = "com.blockworked.fourspace";
 
@@ -17,19 +17,26 @@ fn bar(me: &Actor, id: &str, x: f32, y: f32, w: f32, color: &str) {
     me.set_ui(id, UiProp::Padding, 0.);
     me.set_ui(id, UiProp::CornerRadius, 0.);
 }
-fn ray_label(me: &Actor, offset: f64, tilt: &[PluginArg]) -> String {
+fn ray_label(me: &Actor, offset: f64, tilt: &[PluginArg], pointer: bool) -> String {
+    let path = if pointer {
+        // The 3D mouse reports the ground crossing. A missing crossing
+        // also reads (0, 0), so never infer a pick from that value.
+        let (x, z) = me.mouse();
+        let (a, b, c) = me.camera_position();
+        let (a, b, c) = (a as f64, b as f64, c as f64);
+        let d = [x as f64 - a, -b, z as f64 - c];
+        let length = d[0].hypot(d[1]).hypot(d[2]);
+        if (x == 0. && z == 0.) || !length.is_finite() || length <= 0. {
+            return "Ambiguous ray. Move the pointer lower.".into();
+        }
+        [a, b, c, d[0] / length, d[1] / length, d[2] / length, 20.]
+    } else {
+        [2.8, 0., 4., 0., 0., -1., 6.]
+    };
     let mut ray = vec![offset.into()];
     ray.extend_from_slice(tilt);
-    ray.extend([
-        2.8.into(),
-        0.into(),
-        4.into(),
-        0.into(),
-        0.into(),
-        (-1).into(),
-        6.into(),
-        "Label".into(),
-    ]);
+    ray.extend(path.map(PluginArg::from));
+    ray.push("Label".into());
     match me.plugin_text(PLUGIN, "probe_at", &ray) {
         Some(hit) if hit.is_empty() => "Gap".into(),
         Some(hit) => hit,
@@ -40,6 +47,7 @@ fn reset(me: &Actor) {
     me.set_data("speed", 1.);
     me.set_data("running", 1.);
     me.set_data("hints", 0.);
+    me.set_data("pointer", 0.);
     me.set_data_text("shown", "");
 }
 fn start(me: &Actor) {
@@ -59,7 +67,7 @@ fn start(me: &Actor) {
     line(
         me,
         "keys",
-        "Q E scrub    T Y tilt in YW    A level    Space pause or play",
+        "Q/E scrub   T/Y tilt   A level   Space pause   Hold click to pick",
         UiAnchor::Bottom,
         -67.,
     );
@@ -114,17 +122,23 @@ fn tick(me: &Actor, _dt: f32) {
     let status = if running { "Sweep" } else { "Paused" };
     let angle = tilt + degrees;
     let reading = format!("{status}     Offset {next:+.0} cm     YW {angle:+.0} deg     R reset");
-    if me.data_text("shown") != reading {
+    let changed = me.data_text("shown") != reading;
+    if changed {
         me.set_data_text("shown", &reading);
         me.set_ui_text("reading", UiProp::Text, &reading);
         bar(me, "cursor", next as f32 * 2., 102., 5., "#FCB937");
         bar(me, "turncursor", angle as f32 * 5., 111., 5., "#43E4CE");
-        let answer = ray_label(me, next, &rotation);
-        me.set_ui_text(
-            "hit",
-            UiProp::Text,
-            &format!("Ray  XYZW    {answer}    G blue hints"),
-        );
+    }
+    let pointer = me.action_down("Probe");
+    if changed || pointer || me.data("pointer") > 0. {
+        me.set_data("pointer", if pointer { 1. } else { 0. });
+        let answer = ray_label(me, next, &rotation, pointer);
+        let label = if pointer {
+            format!("Pointer  XYZW    {answer}")
+        } else {
+            format!("Ray  XYZW    {answer}    G blue hints")
+        };
+        me.set_ui_text("hit", UiProp::Text, &label);
     }
     if degrees != 0. {
         me.plugin_call(PLUGIN, "tilt", &rotation);

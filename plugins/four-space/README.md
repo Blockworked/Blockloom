@@ -124,6 +124,12 @@ Use `extent` for the half width along one world axis. For an arbitrary
 direction, such as a slice normal, `extent_along` normalizes the given
 XYZW direction and returns the half width in cm.
 
+In **Sections** the Probe input calls `probe_at` while held. Hold the left
+mouse button over a surface to see the source ID and XYZW hit. Release to
+restore the fixed probe. The mouse uses the camera ray through the reported
+ground point. Above the horizon or at an ambiguous ground reading the lab
+asks you to move the pointer.
+
 A motion checks the full interval at shared time. `pair` translates two
 roots together. `arc` translates and turns one root together. Separate
 requests run in order. `segment` takes a point and displacement in XYZW.

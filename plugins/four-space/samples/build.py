@@ -103,6 +103,7 @@ def create(sh, base, name):
             "Ghost": "g",
             "Reset": "r",
             "Align": "a",
+            "Probe": "mouse:left",
         }
     elif second:
         actions.update({"Turn": "t", "Reverse": "y"})
