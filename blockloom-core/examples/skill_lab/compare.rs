@@ -46,23 +46,12 @@ fn plan(w: &Workshop) -> Vec<Case> {
 }
 
 fn fit(w: &Workshop, practice: &[(Case, Choice, Trace)]) -> Policy {
-    let mut table = [w.fallback; 4];
-    for (i, slot) in table.iter_mut().enumerate() {
-        let mut best = 0;
-        for action in [Left, Right] {
-            let wins = practice
-                .iter()
-                .filter(|(case, c, t)| w.observed(case) == Some(i) && *c == action && t.success)
-                .count();
-            if wins > best {
-                *slot = action;
-                best = wins
-            } else if wins == best {
-                *slot = w.fallback
-            }
-        }
-    }
-    Policy::Table(table)
+    Policy::Table(crate::skill::fit(
+        practice
+            .iter()
+            .map(|(c, a, t)| (w.observed(c), *a, t.success)),
+        w.fallback,
+    ))
 }
 
 pub fn practice(player: &Path, w: &Workshop) -> Result<Comparison> {
@@ -113,15 +102,11 @@ impl Comparison {
         self.rows.iter().filter(|(_, r)| r[i].success).count()
     }
     pub fn veto(&self) -> Option<&'static str> {
-        for (_, r) in &self.rows {
-            if !r[3].success && r[..3].iter().any(|t| t.success) {
-                return Some("A control succeeded where Fit failed. Keep authored behavior.");
-            }
-        }
-        if (0..3).any(|i| self.wins(i) >= self.wins(3)) {
-            return Some("No gain over the best cheap control. Keep authored behavior.");
-        }
-        None
+        crate::skill::veto(
+            self.rows
+                .iter()
+                .map(|(_, r)| ([r[0].success, r[1].success, r[2].success], r[3].success)),
+        )
     }
     pub fn panel(&self, w: &Workshop) {
         println!(

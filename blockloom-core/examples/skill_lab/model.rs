@@ -1,23 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Choice {
-    Left,
-    Right,
-    Wait,
-}
+pub use crate::skill::Choice;
 use Choice::*;
-
-impl Choice {
-    pub fn key(self) -> &'static str {
-        match self {
-            Left => "left",
-            Right => "right",
-            Wait => "wait",
-        }
-    }
-}
-
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Fault {
     Clear,

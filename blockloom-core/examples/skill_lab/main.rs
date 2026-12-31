@@ -5,6 +5,8 @@ mod graph;
 mod model;
 mod revisions;
 mod runner;
+#[path = "../../editor/skill.rs"]
+mod skill;
 
 use model::*;
 use revisions::{current, hash, read};
