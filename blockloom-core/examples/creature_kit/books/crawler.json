@@ -1,0 +1,2078 @@
+{
+  "version": 1,
+  "family": "Crawler",
+  "profile": "Blocks",
+  "obstacles": [
+    "Shelf",
+    "Post -1",
+    "Post 1",
+    "Moss"
+  ],
+  "seams": [
+    {
+      "child": "Mantle",
+      "anchor": [0, -6, 0]
+    },
+    {
+      "child": "Crown",
+      "anchor": [4, -5.7, 0]
+    },
+    {
+      "child": "Snout",
+      "anchor": [-6, 0, 0]
+    },
+    {
+      "child": "Flipper 1",
+      "anchor": [12, 0, -2]
+    },
+    {
+      "child": "Flipper 0",
+      "anchor": [12, 0, 2]
+    },
+    {
+      "child": "Near Front Upper 0",
+      "anchor": [0, 0, 0],
+      "other": [42, 0, 30]
+    },
+    {
+      "child": "Near Front Upper 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Front Shin 0",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Front Shin 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Front Toe",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Mid Upper 0",
+      "anchor": [0, 0, 0],
+      "other": [0, 0, 30]
+    },
+    {
+      "child": "Near Mid Upper 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Mid Shin 0",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Mid Shin 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Mid Toe",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Rear Upper 0",
+      "anchor": [0, 0, 0],
+      "other": [-42, 0, 30]
+    },
+    {
+      "child": "Near Rear Upper 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Rear Shin 0",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Rear Shin 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Near Rear Toe",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Eye 1",
+      "anchor": [0, -5, -6]
+    },
+    {
+      "child": "Pupil 1",
+      "anchor": [-2, 0, -2]
+    },
+    {
+      "child": "Far Front Upper 0",
+      "anchor": [0, 0, 0],
+      "other": [42, 0, -30]
+    },
+    {
+      "child": "Far Front Upper 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Front Shin 0",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Front Shin 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Front Toe",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Mid Upper 0",
+      "anchor": [0, 0, 0],
+      "other": [0, 0, -30]
+    },
+    {
+      "child": "Far Mid Upper 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Mid Shin 0",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Mid Shin 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Mid Toe",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Rear Upper 0",
+      "anchor": [0, 0, 0],
+      "other": [-42, 0, -30]
+    },
+    {
+      "child": "Far Rear Upper 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Rear Shin 0",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Rear Shin 1",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Far Rear Toe",
+      "anchor": [0, 0, 0]
+    },
+    {
+      "child": "Eye 0",
+      "anchor": [0, -5, 6]
+    },
+    {
+      "child": "Pupil 0",
+      "anchor": [-2, 0, 2]
+    },
+    {"child": "Mantle", "anchor": [2.5, -6, 0]},
+    {"child": "Mantle", "anchor": [-2.5, -6, 0]},
+    {"child": "Mantle", "anchor": [0, -6, 2.5]},
+    {"child": "Mantle", "anchor": [0, -6, -2.5]},
+    {"child": "Crown", "anchor": [6.5, -5.7, 0]},
+    {"child": "Crown", "anchor": [1.5, -5.7, 0]},
+    {"child": "Crown", "anchor": [4, -5.7, 2.5]},
+    {"child": "Crown", "anchor": [4, -5.7, -2.5]},
+    {"child": "Flipper 1", "anchor": [13.5, 0, -2]},
+    {"child": "Flipper 1", "anchor": [10.5, 0, -2]},
+    {"child": "Flipper 1", "anchor": [12, 0, -0.5]},
+    {"child": "Flipper 1", "anchor": [12, 0, -3.5]},
+    {"child": "Flipper 0", "anchor": [13.5, 0, 2]},
+    {"child": "Flipper 0", "anchor": [10.5, 0, 2]},
+    {"child": "Flipper 0", "anchor": [12, 0, 3.5]},
+    {"child": "Flipper 0", "anchor": [12, 0, 0.5]},
+    {"child": "Near Front Upper 0", "anchor": [2, 0, 0], "other": [44, 0, 30]},
+    {"child": "Near Front Upper 0", "anchor": [-2, 0, 0], "other": [40, 0, 30]},
+    {"child": "Near Front Upper 0", "anchor": [0, 0, 2], "other": [42, 0, 32]},
+    {"child": "Near Front Upper 0", "anchor": [0, 0, -2], "other": [42, 0, 28]},
+    {"child": "Near Front Shin 0", "anchor": [0.75, 0, 0]},
+    {"child": "Near Front Shin 0", "anchor": [-0.75, 0, 0]},
+    {"child": "Near Front Shin 0", "anchor": [0, 0, 0.6]},
+    {"child": "Near Front Shin 0", "anchor": [0, 0, -0.6]},
+    {"child": "Near Front Toe", "anchor": [1.0, 0, 0]},
+    {"child": "Near Front Toe", "anchor": [-1.0, 0, 0]},
+    {"child": "Near Front Toe", "anchor": [0, 0, 1.0]},
+    {"child": "Near Front Toe", "anchor": [0, 0, -1.0]},
+    {"child": "Near Mid Upper 0", "anchor": [2, 0, 0], "other": [2, 0, 30]},
+    {"child": "Near Mid Upper 0", "anchor": [-2, 0, 0], "other": [-2, 0, 30]},
+    {"child": "Near Mid Upper 0", "anchor": [0, 0, 2], "other": [0, 0, 32]},
+    {"child": "Near Mid Upper 0", "anchor": [0, 0, -2], "other": [0, 0, 28]},
+    {"child": "Near Mid Shin 0", "anchor": [0.75, 0, 0]},
+    {"child": "Near Mid Shin 0", "anchor": [-0.75, 0, 0]},
+    {"child": "Near Mid Shin 0", "anchor": [0, 0, 0.6]},
+    {"child": "Near Mid Shin 0", "anchor": [0, 0, -0.6]},
+    {"child": "Near Mid Toe", "anchor": [1.0, 0, 0]},
+    {"child": "Near Mid Toe", "anchor": [-1.0, 0, 0]},
+    {"child": "Near Mid Toe", "anchor": [0, 0, 1.0]},
+    {"child": "Near Mid Toe", "anchor": [0, 0, -1.0]},
+    {"child": "Near Rear Upper 0", "anchor": [2, 0, 0], "other": [-40, 0, 30]},
+    {"child": "Near Rear Upper 0", "anchor": [-2, 0, 0], "other": [-44, 0, 30]},
+    {"child": "Near Rear Upper 0", "anchor": [0, 0, 2], "other": [-42, 0, 32]},
+    {"child": "Near Rear Upper 0", "anchor": [0, 0, -2], "other": [-42, 0, 28]},
+    {"child": "Near Rear Shin 0", "anchor": [0.75, 0, 0]},
+    {"child": "Near Rear Shin 0", "anchor": [-0.75, 0, 0]},
+    {"child": "Near Rear Shin 0", "anchor": [0, 0, 0.6]},
+    {"child": "Near Rear Shin 0", "anchor": [0, 0, -0.6]},
+    {"child": "Near Rear Toe", "anchor": [1.0, 0, 0]},
+    {"child": "Near Rear Toe", "anchor": [-1.0, 0, 0]},
+    {"child": "Near Rear Toe", "anchor": [0, 0, 1.0]},
+    {"child": "Near Rear Toe", "anchor": [0, 0, -1.0]},
+    {"child": "Far Front Upper 0", "anchor": [2, 0, 0], "other": [44, 0, -30]},
+    {"child": "Far Front Upper 0", "anchor": [-2, 0, 0], "other": [40, 0, -30]},
+    {"child": "Far Front Upper 0", "anchor": [0, 0, 2], "other": [42, 0, -28]},
+    {"child": "Far Front Upper 0", "anchor": [0, 0, -2], "other": [42, 0, -32]},
+    {"child": "Far Front Shin 0", "anchor": [0.75, 0, 0]},
+    {"child": "Far Front Shin 0", "anchor": [-0.75, 0, 0]},
+    {"child": "Far Front Shin 0", "anchor": [0, 0, 0.6]},
+    {"child": "Far Front Shin 0", "anchor": [0, 0, -0.6]},
+    {"child": "Far Front Toe", "anchor": [1.0, 0, 0]},
+    {"child": "Far Front Toe", "anchor": [-1.0, 0, 0]},
+    {"child": "Far Front Toe", "anchor": [0, 0, 1.0]},
+    {"child": "Far Front Toe", "anchor": [0, 0, -1.0]},
+    {"child": "Far Mid Upper 0", "anchor": [2, 0, 0], "other": [2, 0, -30]},
+    {"child": "Far Mid Upper 0", "anchor": [-2, 0, 0], "other": [-2, 0, -30]},
+    {"child": "Far Mid Upper 0", "anchor": [0, 0, 2], "other": [0, 0, -28]},
+    {"child": "Far Mid Upper 0", "anchor": [0, 0, -2], "other": [0, 0, -32]},
+    {"child": "Far Mid Shin 0", "anchor": [0.75, 0, 0]},
+    {"child": "Far Mid Shin 0", "anchor": [-0.75, 0, 0]},
+    {"child": "Far Mid Shin 0", "anchor": [0, 0, 0.6]},
+    {"child": "Far Mid Shin 0", "anchor": [0, 0, -0.6]},
+    {"child": "Far Mid Toe", "anchor": [1.0, 0, 0]},
+    {"child": "Far Mid Toe", "anchor": [-1.0, 0, 0]},
+    {"child": "Far Mid Toe", "anchor": [0, 0, 1.0]},
+    {"child": "Far Mid Toe", "anchor": [0, 0, -1.0]},
+    {"child": "Far Rear Upper 0", "anchor": [2, 0, 0], "other": [-40, 0, -30]},
+    {"child": "Far Rear Upper 0", "anchor": [-2, 0, 0], "other": [-44, 0, -30]},
+    {"child": "Far Rear Upper 0", "anchor": [0, 0, 2], "other": [-42, 0, -28]},
+    {"child": "Far Rear Upper 0", "anchor": [0, 0, -2], "other": [-42, 0, -32]},
+    {"child": "Far Rear Shin 0", "anchor": [0.75, 0, 0]},
+    {"child": "Far Rear Shin 0", "anchor": [-0.75, 0, 0]},
+    {"child": "Far Rear Shin 0", "anchor": [0, 0, 0.6]},
+    {"child": "Far Rear Shin 0", "anchor": [0, 0, -0.6]},
+    {"child": "Far Rear Toe", "anchor": [1.0, 0, 0]},
+    {"child": "Far Rear Toe", "anchor": [-1.0, 0, 0]},
+    {"child": "Far Rear Toe", "anchor": [0, 0, 1.0]},
+    {"child": "Far Rear Toe", "anchor": [0, 0, -1.0]}
+  ],
+  "parts": {
+    "Hull": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Soft belly",
+          "region": 1,
+          "rings": [
+            [-58, -1, 0, 2, 6],
+            [-42, -1, 0, 7, 36],
+            [-6, 0, 0, 9, 40],
+            [39, 0, 0, 9, 40],
+            [55, -2, 0, 6, 23],
+            [61, -3, 0, 2, 13]
+          ]
+        },
+        {
+          "name": "Shell margin",
+          "region": 0,
+          "rings": [
+            [-61, 4, 0, 1, 12],
+            [-47, 4, 0, 7, 35],
+            [-4, 5, 0, 8, 42],
+            [39, 6, 0, 8, 38],
+            [56, 6, 0, 2, 22]
+          ]
+        },
+        {
+          "name": "Siphon",
+          "region": 2,
+          "rings": [
+            [-29, -4, 0, 2, 30],
+            [-6, -4, 0, 3, 40],
+            [36, -4, 0, 4, 38],
+            [45, -2, 0, 1, 22]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        },
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 19,
+      "protect_size": true
+    },
+    "Mantle": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Shield 1",
+          "region": 0,
+          "rings": [
+            [-61, -0.5, 0, 1, 18.75],
+            [-55, 1, 0, 6, 29.25],
+            [-50, 2, 0, 10, 33.0],
+            [-37, 1, 0, 9, 30.75],
+            [-22, 0, 0, 6, 27.0],
+            [-17, -2, 0, 3, 22.5]
+          ]
+        },
+        {
+          "name": "Bevel 1",
+          "region": 2,
+          "rings": [
+            [-62, 1, 0, 0.5, 21.0],
+            [-58, 1, 0, 5, 29.25],
+            [-53, 2, 0, 9.6, 33.0],
+            [-50, 3, 0, 9.2, 32.25]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 9,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Lining 1",
+          "region": 4,
+          "rings": [
+            [-64, 0, 0, 1.6, 22.5],
+            [-59, 1, 0, 5, 27.75],
+            [-56, 4, 0, 6, 30.0],
+            [-49, 2, 0, 6, 24.0]
+          ]
+        },
+        {
+          "name": "Far spur 1",
+          "region": 3,
+          "rings": [
+            [-61, -1, -27.0, 0.5, 1],
+            [-54, 0, -28.5, 2, 4],
+            [-44, 2, -29.25, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Near spur 1",
+          "region": 3,
+          "rings": [
+            [-61, -1, 27.0, 0.5, 1],
+            [-54, 0, 28.5, 2, 4],
+            [-44, 2, 29.25, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Shield 2",
+          "region": 1,
+          "rings": [
+            [-40, -0.5, 0, 1, 25.0],
+            [-34, 1, 0, 6, 39.0],
+            [-29, 2, 0, 10, 44.0],
+            [-16, 1, 0, 9, 41.0],
+            [-1, 0, 0, 6, 36.0],
+            [4, -2, 0, 3, 30.0]
+          ]
+        },
+        {
+          "name": "Bevel 2",
+          "region": 2,
+          "rings": [
+            [-41, 1, 0, 0.5, 28.0],
+            [-37, 1, 0, 5, 39.0],
+            [-32, 2, 0, 9.6, 44.0],
+            [-29, 3, 0, 9.2, 43.0]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 9,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Lining 2",
+          "region": 4,
+          "rings": [
+            [-43, 0, 0, 1.6, 30.0],
+            [-38, 1, 0, 5, 37.0],
+            [-35, 4, 0, 6, 40.0],
+            [-28, 2, 0, 6, 32.0]
+          ]
+        },
+        {
+          "name": "Far spur 2",
+          "region": 3,
+          "rings": [
+            [-40, -1, -36.0, 0.5, 1],
+            [-33, 0, -38.0, 2, 4],
+            [-23, 2, -39.0, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Near spur 2",
+          "region": 3,
+          "rings": [
+            [-40, -1, 36.0, 0.5, 1],
+            [-33, 0, 38.0, 2, 4],
+            [-23, 2, 39.0, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Shield 3",
+          "region": 0,
+          "rings": [
+            [-19, -0.5, 0, 1, 25.0],
+            [-13, 1, 0, 6, 39.0],
+            [-8, 2, 0, 10, 44.0],
+            [5, 1, 0, 9, 41.0],
+            [20, 0, 0, 6, 36.0],
+            [25, -2, 0, 3, 30.0]
+          ]
+        },
+        {
+          "name": "Bevel 3",
+          "region": 2,
+          "rings": [
+            [-20, 1, 0, 0.5, 28.0],
+            [-16, 1, 0, 5, 39.0],
+            [-11, 2, 0, 9.6, 44.0],
+            [-8, 3, 0, 9.2, 43.0]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 9,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Lining 3",
+          "region": 4,
+          "rings": [
+            [-22, 0, 0, 1.6, 30.0],
+            [-17, 1, 0, 5, 37.0],
+            [-14, 4, 0, 6, 40.0],
+            [-7, 2, 0, 6, 32.0]
+          ]
+        },
+        {
+          "name": "Far spur 3",
+          "region": 3,
+          "rings": [
+            [-19, -1, -36.0, 0.5, 1],
+            [-12, 0, -38.0, 2, 4],
+            [-2, 2, -39.0, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Near spur 3",
+          "region": 3,
+          "rings": [
+            [-19, -1, 36.0, 0.5, 1],
+            [-12, 0, 38.0, 2, 4],
+            [-2, 2, 39.0, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Shield 4",
+          "region": 1,
+          "rings": [
+            [2, -0.5, 0, 1, 22.25],
+            [8, 1, 0, 6, 34.71],
+            [13, 2, 0, 10, 39.160000000000004],
+            [26, 1, 0, 9, 36.49],
+            [41, 0, 0, 6, 32.04],
+            [46, -2, 0, 3, 26.7]
+          ]
+        },
+        {
+          "name": "Bevel 4",
+          "region": 2,
+          "rings": [
+            [1, 1, 0, 0.5, 24.92],
+            [5, 1, 0, 5, 34.71],
+            [10, 2, 0, 9.6, 39.160000000000004],
+            [13, 3, 0, 9.2, 38.27]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 9,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Lining 4",
+          "region": 4,
+          "rings": [
+            [-1, 0, 0, 1.6, 26.7],
+            [4, 1, 0, 5, 32.93],
+            [7, 4, 0, 6, 35.6],
+            [14, 2, 0, 6, 28.48]
+          ]
+        },
+        {
+          "name": "Far spur 4",
+          "region": 3,
+          "rings": [
+            [2, -1, -32.04, 0.5, 1],
+            [9, 0, -33.82, 2, 4],
+            [19, 2, -34.71, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        },
+        {
+          "name": "Near spur 4",
+          "region": 3,
+          "rings": [
+            [2, -1, 32.04, 0.5, 1],
+            [9, 0, 33.82, 2, 4],
+            [19, 2, 34.71, 0.9, 2]
+          ],
+          "bend": {
+            "left": true,
+            "limit": 17,
+            "offset": 0,
+            "locked": false
+          }
+        }
+      ],
+      "materials": [
+        {
+          "name": "Petrol shell",
+          "base": [22, 101, 95],
+          "edge": [195, 173, 100],
+          "grain": "Scale",
+          "roughness": 50
+        },
+        {
+          "name": "Green shell",
+          "base": [35, 132, 119],
+          "edge": [227, 196, 117],
+          "grain": "Scale",
+          "roughness": 52
+        },
+        {
+          "name": "Moss edge",
+          "base": [114, 163, 121],
+          "edge": [245, 206, 128],
+          "grain": "Scale",
+          "roughness": 64
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": {
+        "points": [
+          [-27, 4],
+          [-16, -2],
+          [-9, 5],
+          [-1, 0],
+          [8, 6],
+          [17, -1],
+          [28, 4],
+          [19, -5],
+          [8, 1],
+          [-1, -5],
+          [-10, 0],
+          [-16, -6]
+        ],
+        "ink": [255, 242, 188],
+        "locked": true
+      },
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 65,
+      "protect_size": false
+    },
+    "Crown": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Rachis",
+          "region": 3,
+          "rings": [
+            [-47, -6, 0, 2, 8],
+            [-27, -1, 0, 6, 23],
+            [3, 0, 0, 6, 27],
+            [28, -1, 0, 6, 21],
+            [46, -6, 0, 3, 12]
+          ]
+        },
+        {
+          "name": "Crown ridge 1",
+          "region": 0,
+          "rings": [
+            [-41, -2, 0, 2, 8],
+            [-36, 0, 0, 6, 23],
+            [-28, 1, 0, 6, 26],
+            [-19, -1, 0, 4, 20],
+            [-14, -3, 0, 2, 8]
+          ]
+        },
+        {
+          "name": "Crown ridge 2",
+          "region": 1,
+          "rings": [
+            [-24, -2, 0, 2, 8],
+            [-19, 0, 0, 6, 23],
+            [-11, 1, 0, 6, 26],
+            [-2, -1, 0, 4, 20],
+            [3, -3, 0, 2, 8]
+          ]
+        },
+        {
+          "name": "Crown ridge 3",
+          "region": 0,
+          "rings": [
+            [-7, -2, 0, 2, 8],
+            [-2, 0, 0, 6, 23],
+            [6, 1, 0, 6, 26],
+            [15, -1, 0, 4, 20],
+            [20, -3, 0, 2, 8]
+          ]
+        },
+        {
+          "name": "Crown ridge 4",
+          "region": 1,
+          "rings": [
+            [10, -2, 0, 2, 8],
+            [15, 0, 0, 6, 23],
+            [23, 1, 0, 6, 26],
+            [32, -1, 0, 4, 20],
+            [37, -3, 0, 2, 8]
+          ]
+        },
+        {
+          "name": "Dorsal inlay 1",
+          "region": 2,
+          "rings": [
+            [-34, 3, 0, 1, 8],
+            [-30, 3, 0, 4, 15],
+            [-27, 3, 0, 3, 10]
+          ]
+        },
+        {
+          "name": "Dorsal inlay 2",
+          "region": 2,
+          "rings": [
+            [-17, 3, 0, 1, 8],
+            [-13, 3, 0, 4, 15],
+            [-10, 3, 0, 3, 10]
+          ]
+        },
+        {
+          "name": "Dorsal inlay 3",
+          "region": 2,
+          "rings": [
+            [0, 3, 0, 1, 8],
+            [4, 3, 0, 4, 15],
+            [7, 3, 0, 3, 10]
+          ]
+        },
+        {
+          "name": "Dorsal inlay 4",
+          "region": 2,
+          "rings": [
+            [17, 3, 0, 1, 8],
+            [21, 3, 0, 4, 15],
+            [24, 3, 0, 3, 10]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Green shell",
+          "base": [35, 132, 119],
+          "edge": [227, 196, 117],
+          "grain": "Scale",
+          "roughness": 52
+        },
+        {
+          "name": "Petrol shell",
+          "base": [22, 101, 95],
+          "edge": [195, 173, 100],
+          "grain": "Scale",
+          "roughness": 50
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 38,
+      "protect_size": true
+    },
+    "Snout": {
+      "mate": null,
+      "layers": [
+        {
+          "name": "Face",
+          "region": 0,
+          "rings": [
+            [-23, 1, 0, 4, 15],
+            [-9, 0, 0, 11, 29],
+            [4, 1, 0, 10, 26],
+            [12, -1, 0, 5, 16],
+            [14, -1, 0, 2, 5]
+          ]
+        },
+        {
+          "name": "Lip",
+          "region": 1,
+          "rings": [
+            [-9, -5, 0, 1, 27],
+            [2, -5, 0, 5, 25],
+            [15, -4, 0, 3, 18],
+            [24, -4, 0, 0.4, 5]
+          ]
+        },
+        {
+          "name": "Palp -1",
+          "region": 2,
+          "rings": [
+            [-6, -4, -19, 2, 5],
+            [7, -6, -22, 4, 6],
+            [18, -8, -17, 1, 2]
+          ]
+        },
+        {
+          "name": "Palp 1",
+          "region": 2,
+          "rings": [
+            [-6, -4, 19, 2, 5],
+            [7, -6, 22, 4, 6],
+            [18, -8, 17, 1, 2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        },
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 16,
+      "protect_size": true
+    },
+    "Flipper 1": {
+      "mate": "Flipper 0",
+      "layers": [
+        {
+          "name": "Finned tail",
+          "region": 0,
+          "rings": [
+            [-29, -4, 9, 0.4, 2],
+            [-15, 0, 8, 4, 10],
+            [-5, 1, 4, 6, 13],
+            [7, 0, 0, 5, 12],
+            [20, 1, -2, 2, 5]
+          ]
+        },
+        {
+          "name": "Line",
+          "region": 1,
+          "rings": [
+            [-21, -1, 12, 0.4, 1],
+            [-10, 4, 6, 1, 7],
+            [5, 4, 1, 1, 7]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Green shell",
+          "base": [35, 132, 119],
+          "edge": [227, 196, 117],
+          "grain": "Scale",
+          "roughness": 52
+        },
+        {
+          "name": "Moss edge",
+          "base": [114, 163, 121],
+          "edge": [245, 206, 128],
+          "grain": "Scale",
+          "roughness": 64
+        },
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 18,
+      "protect_size": true
+    },
+    "Eye 1": {
+      "mate": "Eye 0",
+      "layers": [
+        {
+          "name": "Lid",
+          "region": 1,
+          "rings": [
+            [-12.7, -1, -1, 0.4, 0.44],
+            [-11.63, -1, -1, 4.3, 4.73],
+            [-7.671, -1, -1, 8.5, 9.35],
+            [-2.0, -1, -1, 10, 11],
+            [3.671, -1, -1, 8.5, 9.35],
+            [7.63, -1, -1, 4.3, 4.73],
+            [8.7, -1, -1, 0.4, 0.44]
+          ]
+        },
+        {
+          "name": "Eye ring",
+          "region": 0,
+          "rings": [
+            [-6.4, 1, -0.3, 0.348, 0.4],
+            [-5.56, 1, -0.3, 3.741, 4.3],
+            [-2.452, 1, -0.3, 7.395, 8.5],
+            [2.0, 1, -0.3, 8.7, 10],
+            [6.452, 1, -0.3, 7.395, 8.5],
+            [9.56, 1, -0.3, 3.741, 4.3],
+            [10.4, 1, -0.3, 0.348, 0.4]
+          ]
+        },
+        {
+          "name": "Honey",
+          "region": 2,
+          "rings": [
+            [-4.8, 0, 3, 0.312, 0.32],
+            [-4.02, 0, 3, 3.354, 3.44],
+            [-1.134, 0, 3, 6.63, 6.8],
+            [3.0, 0, 3, 7.8, 8],
+            [7.134, 0, 3, 6.63, 6.8],
+            [10.02, 0, 3, 3.354, 3.44],
+            [10.8, 0, 3, 0.312, 0.32]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Moss edge",
+          "base": [114, 163, 121],
+          "edge": [245, 206, 128],
+          "grain": "Scale",
+          "roughness": 64
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        },
+        {
+          "name": "Marigold",
+          "base": [245, 153, 38],
+          "edge": [255, 220, 98],
+          "grain": "Keratin",
+          "roughness": 39
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 20,
+      "protect_size": true
+    },
+    "Pupil 1": {
+      "mate": "Pupil 0",
+      "layers": [
+        {
+          "name": "Pupil",
+          "region": 0,
+          "rings": [
+            [-5.8, 0, 0.7, 0.292, 0.26],
+            [-5.22, 0, 0.7, 3.139, 2.795],
+            [-3.074, 0, 0.7, 6.205, 5.525],
+            [0.0, 0, 0.7, 7.3, 6.5],
+            [3.074, 0, 0.7, 6.205, 5.525],
+            [5.22, 0, 0.7, 3.139, 2.795],
+            [5.8, 0, 0.7, 0.292, 0.26]
+          ]
+        },
+        {
+          "name": "Gleam",
+          "region": 1,
+          "rings": [
+            [2.1, 2.7, 5.9, 0.048, 0.044],
+            [2.21, 2.7, 5.9, 0.516, 0.473],
+            [2.617, 2.7, 5.9, 1.02, 0.935],
+            [3.2, 2.7, 5.9, 1.2, 1.1],
+            [3.783, 2.7, 5.9, 1.02, 0.935],
+            [4.19, 2.7, 5.9, 0.516, 0.473],
+            [4.3, 2.7, 5.9, 0.048, 0.044]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Ink",
+          "base": [41, 24, 46],
+          "edge": [99, 49, 71],
+          "grain": "Satin",
+          "roughness": 64
+        },
+        {
+          "name": "Catchlight",
+          "base": [255, 244, 208],
+          "edge": [255, 254, 227],
+          "grain": "Satin",
+          "roughness": 17
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 12,
+      "protect_size": true
+    },
+    "Near Front Upper 0": {
+      "mate": "Far Front Upper 0",
+      "layers": [
+        {
+          "name": "Hinge",
+          "region": 2,
+          "rings": [
+            [-5, -0.4, 0, 1, 1],
+            [-3, -0.3, 0, 4.8, 4.1],
+            [0, 0, 0, 4.9, 5.5],
+            [5, 0, 0, 3.2, 3.5],
+            [8, 0, 0, 2.8, 3],
+            [9, 0, 0, 0.5, 0.9]
+          ]
+        },
+        {
+          "name": "Greave",
+          "region": 0,
+          "rings": [
+            [-4, 1, 0, 1, 1],
+            [-1, 0.6, 0, 5.3, 5.9],
+            [2, 0.5, 0, 4.8, 5.8],
+            [6, 0.4, 0, 3.9, 4.8],
+            [9, 1, 0, 2.2, 4],
+            [10, 2, 0, 0.6, 2]
+          ]
+        },
+        {
+          "name": "Keel",
+          "region": 1,
+          "rings": [
+            [-3, 3, 0, 0.7, 0.9],
+            [0, 5.4, 0, 0.9, 2],
+            [3, 5, 0.2, 0.9, 1.7],
+            [7, 4, 0.2, 0.45, 1.1],
+            [10.5, 2.9, 0.2, 0.35, 0.6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Petrol shell",
+          "base": [22, 101, 95],
+          "edge": [195, 173, 100],
+          "grain": "Scale",
+          "roughness": 50
+        },
+        {
+          "name": "Moss edge",
+          "base": [114, 163, 121],
+          "edge": [245, 206, 128],
+          "grain": "Scale",
+          "roughness": 64
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 15,
+      "protect_size": true
+    },
+    "Near Front Upper 1": {
+      "mate": "Far Front Upper 1",
+      "layers": [
+        {
+          "name": "Sleeve",
+          "region": 0,
+          "rings": [
+            [-3, 0.8, 0, 0.5, 1],
+            [-0.6, 0.5, 0, 3.8, 4],
+            [1.2, 0, 0, 3, 3.2],
+            [3, 0, 0, 2.8, 3.1],
+            [6.9, 0, 0, 3.3, 3.3],
+            [8, 0, 0, 0.6, 1]
+          ]
+        },
+        {
+          "name": "Fold",
+          "region": 1,
+          "rings": [
+            [1.3, 0, 0, 2.8, 3],
+            [1.8, 0, 0, 3.2, 3.5],
+            [2.2, 0, 0, 2.9, 3.3]
+          ]
+        },
+        {
+          "name": "Second fold",
+          "region": 1,
+          "rings": [
+            [3.3, 0, 0, 2.4, 2.8],
+            [3.8, 0, 0, 3.3, 3.6],
+            [4.3, 0, 0, 2.8, 2.7]
+          ]
+        },
+        {
+          "name": "Cuff",
+          "region": 2,
+          "rings": [
+            [4.7, 0.2, 0, 2.6, 3],
+            [5, 0, 0, 3.8, 4],
+            [6, 0, 0, 4, 4.1],
+            [7.3, 0, 0, 3, 3.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 10,
+      "protect_size": true
+    },
+    "Near Front Shin 0": {
+      "mate": "Far Front Shin 0",
+      "layers": [
+        {
+          "name": "Hinge",
+          "region": 2,
+          "rings": [
+            [-5, -0.4, 0, 1, 1],
+            [-3, -0.3, 0, 4.8, 4.1],
+            [0, 0, 0, 4.9, 5.5],
+            [5, 0, 0, 3.2, 3.5],
+            [8, 0, 0, 2.8, 3],
+            [9, 0, 0, 0.5, 0.9]
+          ]
+        },
+        {
+          "name": "Greave",
+          "region": 0,
+          "rings": [
+            [-4, 1, 0, 1, 1],
+            [-1, 0.6, 0, 5.3, 5.9],
+            [2, 0.5, 0, 4.8, 5.8],
+            [6, 0.4, 0, 3.9, 4.8],
+            [9, 1, 0, 2.2, 4],
+            [10, 2, 0, 0.6, 2]
+          ]
+        },
+        {
+          "name": "Keel",
+          "region": 1,
+          "rings": [
+            [-3, 3, 0, 0.7, 0.9],
+            [0, 5.4, 0, 0.9, 2],
+            [3, 5, 0.2, 0.9, 1.7],
+            [7, 4, 0.2, 0.45, 1.1],
+            [10.5, 2.9, 0.2, 0.35, 0.6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 15,
+      "protect_size": true
+    },
+    "Near Front Shin 1": {
+      "mate": "Far Front Shin 1",
+      "layers": [
+        {
+          "name": "Sleeve",
+          "region": 0,
+          "rings": [
+            [-3, 0.8, 0, 0.5, 1],
+            [-0.6, 0.5, 0, 3.8, 4],
+            [1.2, 0, 0, 3, 3.2],
+            [3, 0, 0, 2.8, 3.1],
+            [6.9, 0, 0, 3.3, 3.3],
+            [8, 0, 0, 0.6, 1]
+          ]
+        },
+        {
+          "name": "Fold",
+          "region": 1,
+          "rings": [
+            [1.3, 0, 0, 2.8, 3],
+            [1.8, 0, 0, 3.2, 3.5],
+            [2.2, 0, 0, 2.9, 3.3]
+          ]
+        },
+        {
+          "name": "Second fold",
+          "region": 1,
+          "rings": [
+            [3.3, 0, 0, 2.4, 2.8],
+            [3.8, 0, 0, 3.3, 3.6],
+            [4.3, 0, 0, 2.8, 2.7]
+          ]
+        },
+        {
+          "name": "Cuff",
+          "region": 2,
+          "rings": [
+            [4.7, 0.2, 0, 2.6, 3],
+            [5, 0, 0, 3.8, 4],
+            [6, 0, 0, 4, 4.1],
+            [7.3, 0, 0, 3, 3.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 10,
+      "protect_size": true
+    },
+    "Near Front Toe": {
+      "mate": "Far Front Toe",
+      "layers": [
+        {
+          "name": "Pads",
+          "region": 0,
+          "rings": [
+            [-7, -1, 0, 1, 1],
+            [-3, -0.1, 0, 4.8, 4.9],
+            [2, 0, 1, 4.9, 6],
+            [8, -3, 3, 0.9, 1]
+          ]
+        },
+        {
+          "name": "Hook",
+          "region": 1,
+          "rings": [
+            [0, 1, 0, 2, 5],
+            [6, -0.6, 3, 2, 4],
+            [11, -4, 5, 0.9, 1]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        },
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 11,
+      "protect_size": true
+    },
+    "Near Mid Upper 0": {
+      "mate": "Far Mid Upper 0",
+      "layers": [
+        {
+          "name": "Hinge",
+          "region": 2,
+          "rings": [
+            [-5, -0.4, 0, 1, 1],
+            [-3, -0.3, 0, 4.8, 4.1],
+            [0, 0, 0, 4.9, 5.5],
+            [5, 0, 0, 3.2, 3.5],
+            [8, 0, 0, 2.8, 3],
+            [9, 0, 0, 0.5, 0.9]
+          ]
+        },
+        {
+          "name": "Greave",
+          "region": 0,
+          "rings": [
+            [-4, 1, 0, 1, 1],
+            [-1, 0.6, 0, 5.3, 5.9],
+            [2, 0.5, 0, 4.8, 5.8],
+            [6, 0.4, 0, 3.9, 4.8],
+            [9, 1, 0, 2.2, 4],
+            [10, 2, 0, 0.6, 2]
+          ]
+        },
+        {
+          "name": "Keel",
+          "region": 1,
+          "rings": [
+            [-3, 3, 0, 0.7, 0.9],
+            [0, 5.4, 0, 0.9, 2],
+            [3, 5, 0.2, 0.9, 1.7],
+            [7, 4, 0.2, 0.45, 1.1],
+            [10.5, 2.9, 0.2, 0.35, 0.6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Petrol shell",
+          "base": [22, 101, 95],
+          "edge": [195, 173, 100],
+          "grain": "Scale",
+          "roughness": 50
+        },
+        {
+          "name": "Moss edge",
+          "base": [114, 163, 121],
+          "edge": [245, 206, 128],
+          "grain": "Scale",
+          "roughness": 64
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 15,
+      "protect_size": true
+    },
+    "Near Mid Upper 1": {
+      "mate": "Far Mid Upper 1",
+      "layers": [
+        {
+          "name": "Sleeve",
+          "region": 0,
+          "rings": [
+            [-3, 0.8, 0, 0.5, 1],
+            [-0.6, 0.5, 0, 3.8, 4],
+            [1.2, 0, 0, 3, 3.2],
+            [3, 0, 0, 2.8, 3.1],
+            [6.9, 0, 0, 3.3, 3.3],
+            [8, 0, 0, 0.6, 1]
+          ]
+        },
+        {
+          "name": "Fold",
+          "region": 1,
+          "rings": [
+            [1.3, 0, 0, 2.8, 3],
+            [1.8, 0, 0, 3.2, 3.5],
+            [2.2, 0, 0, 2.9, 3.3]
+          ]
+        },
+        {
+          "name": "Second fold",
+          "region": 1,
+          "rings": [
+            [3.3, 0, 0, 2.4, 2.8],
+            [3.8, 0, 0, 3.3, 3.6],
+            [4.3, 0, 0, 2.8, 2.7]
+          ]
+        },
+        {
+          "name": "Cuff",
+          "region": 2,
+          "rings": [
+            [4.7, 0.2, 0, 2.6, 3],
+            [5, 0, 0, 3.8, 4],
+            [6, 0, 0, 4, 4.1],
+            [7.3, 0, 0, 3, 3.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 10,
+      "protect_size": true
+    },
+    "Near Mid Shin 0": {
+      "mate": "Far Mid Shin 0",
+      "layers": [
+        {
+          "name": "Hinge",
+          "region": 2,
+          "rings": [
+            [-5, -0.4, 0, 1, 1],
+            [-3, -0.3, 0, 4.8, 4.1],
+            [0, 0, 0, 4.9, 5.5],
+            [5, 0, 0, 3.2, 3.5],
+            [8, 0, 0, 2.8, 3],
+            [9, 0, 0, 0.5, 0.9]
+          ]
+        },
+        {
+          "name": "Greave",
+          "region": 0,
+          "rings": [
+            [-4, 1, 0, 1, 1],
+            [-1, 0.6, 0, 5.3, 5.9],
+            [2, 0.5, 0, 4.8, 5.8],
+            [6, 0.4, 0, 3.9, 4.8],
+            [9, 1, 0, 2.2, 4],
+            [10, 2, 0, 0.6, 2]
+          ]
+        },
+        {
+          "name": "Keel",
+          "region": 1,
+          "rings": [
+            [-3, 3, 0, 0.7, 0.9],
+            [0, 5.4, 0, 0.9, 2],
+            [3, 5, 0.2, 0.9, 1.7],
+            [7, 4, 0.2, 0.45, 1.1],
+            [10.5, 2.9, 0.2, 0.35, 0.6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 15,
+      "protect_size": true
+    },
+    "Near Mid Shin 1": {
+      "mate": "Far Mid Shin 1",
+      "layers": [
+        {
+          "name": "Sleeve",
+          "region": 0,
+          "rings": [
+            [-3, 0.8, 0, 0.5, 1],
+            [-0.6, 0.5, 0, 3.8, 4],
+            [1.2, 0, 0, 3, 3.2],
+            [3, 0, 0, 2.8, 3.1],
+            [6.9, 0, 0, 3.3, 3.3],
+            [8, 0, 0, 0.6, 1]
+          ]
+        },
+        {
+          "name": "Fold",
+          "region": 1,
+          "rings": [
+            [1.3, 0, 0, 2.8, 3],
+            [1.8, 0, 0, 3.2, 3.5],
+            [2.2, 0, 0, 2.9, 3.3]
+          ]
+        },
+        {
+          "name": "Second fold",
+          "region": 1,
+          "rings": [
+            [3.3, 0, 0, 2.4, 2.8],
+            [3.8, 0, 0, 3.3, 3.6],
+            [4.3, 0, 0, 2.8, 2.7]
+          ]
+        },
+        {
+          "name": "Cuff",
+          "region": 2,
+          "rings": [
+            [4.7, 0.2, 0, 2.6, 3],
+            [5, 0, 0, 3.8, 4],
+            [6, 0, 0, 4, 4.1],
+            [7.3, 0, 0, 3, 3.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 10,
+      "protect_size": true
+    },
+    "Near Mid Toe": {
+      "mate": "Far Mid Toe",
+      "layers": [
+        {
+          "name": "Pads",
+          "region": 0,
+          "rings": [
+            [-7, -1, 0, 1, 1],
+            [-3, -0.1, 0, 4.8, 4.9],
+            [2, 0, 1, 4.9, 6],
+            [8, -3, 3, 0.9, 1]
+          ]
+        },
+        {
+          "name": "Hook",
+          "region": 1,
+          "rings": [
+            [0, 1, 0, 2, 5],
+            [6, -0.6, 3, 2, 4],
+            [11, -4, 5, 0.9, 1]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        },
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 11,
+      "protect_size": true
+    },
+    "Near Rear Upper 0": {
+      "mate": "Far Rear Upper 0",
+      "layers": [
+        {
+          "name": "Hinge",
+          "region": 2,
+          "rings": [
+            [-5, -0.4, 0, 1, 1],
+            [-3, -0.3, 0, 4.8, 4.1],
+            [0, 0, 0, 4.9, 5.5],
+            [5, 0, 0, 3.2, 3.5],
+            [8, 0, 0, 2.8, 3],
+            [9, 0, 0, 0.5, 0.9]
+          ]
+        },
+        {
+          "name": "Greave",
+          "region": 0,
+          "rings": [
+            [-4, 1, 0, 1, 1],
+            [-1, 0.6, 0, 5.3, 5.9],
+            [2, 0.5, 0, 4.8, 5.8],
+            [6, 0.4, 0, 3.9, 4.8],
+            [9, 1, 0, 2.2, 4],
+            [10, 2, 0, 0.6, 2]
+          ]
+        },
+        {
+          "name": "Keel",
+          "region": 1,
+          "rings": [
+            [-3, 3, 0, 0.7, 0.9],
+            [0, 5.4, 0, 0.9, 2],
+            [3, 5, 0.2, 0.9, 1.7],
+            [7, 4, 0.2, 0.45, 1.1],
+            [10.5, 2.9, 0.2, 0.35, 0.6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Petrol shell",
+          "base": [22, 101, 95],
+          "edge": [195, 173, 100],
+          "grain": "Scale",
+          "roughness": 50
+        },
+        {
+          "name": "Moss edge",
+          "base": [114, 163, 121],
+          "edge": [245, 206, 128],
+          "grain": "Scale",
+          "roughness": 64
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 15,
+      "protect_size": true
+    },
+    "Near Rear Upper 1": {
+      "mate": "Far Rear Upper 1",
+      "layers": [
+        {
+          "name": "Sleeve",
+          "region": 0,
+          "rings": [
+            [-3, 0.8, 0, 0.5, 1],
+            [-0.6, 0.5, 0, 3.8, 4],
+            [1.2, 0, 0, 3, 3.2],
+            [3, 0, 0, 2.8, 3.1],
+            [6.9, 0, 0, 3.3, 3.3],
+            [8, 0, 0, 0.6, 1]
+          ]
+        },
+        {
+          "name": "Fold",
+          "region": 1,
+          "rings": [
+            [1.3, 0, 0, 2.8, 3],
+            [1.8, 0, 0, 3.2, 3.5],
+            [2.2, 0, 0, 2.9, 3.3]
+          ]
+        },
+        {
+          "name": "Second fold",
+          "region": 1,
+          "rings": [
+            [3.3, 0, 0, 2.4, 2.8],
+            [3.8, 0, 0, 3.3, 3.6],
+            [4.3, 0, 0, 2.8, 2.7]
+          ]
+        },
+        {
+          "name": "Cuff",
+          "region": 2,
+          "rings": [
+            [4.7, 0.2, 0, 2.6, 3],
+            [5, 0, 0, 3.8, 4],
+            [6, 0, 0, 4, 4.1],
+            [7.3, 0, 0, 3, 3.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 10,
+      "protect_size": true
+    },
+    "Near Rear Shin 0": {
+      "mate": "Far Rear Shin 0",
+      "layers": [
+        {
+          "name": "Hinge",
+          "region": 2,
+          "rings": [
+            [-5, -0.4, 0, 1, 1],
+            [-3, -0.3, 0, 4.8, 4.1],
+            [0, 0, 0, 4.9, 5.5],
+            [5, 0, 0, 3.2, 3.5],
+            [8, 0, 0, 2.8, 3],
+            [9, 0, 0, 0.5, 0.9]
+          ]
+        },
+        {
+          "name": "Greave",
+          "region": 0,
+          "rings": [
+            [-4, 1, 0, 1, 1],
+            [-1, 0.6, 0, 5.3, 5.9],
+            [2, 0.5, 0, 4.8, 5.8],
+            [6, 0.4, 0, 3.9, 4.8],
+            [9, 1, 0, 2.2, 4],
+            [10, 2, 0, 0.6, 2]
+          ]
+        },
+        {
+          "name": "Keel",
+          "region": 1,
+          "rings": [
+            [-3, 3, 0, 0.7, 0.9],
+            [0, 5.4, 0, 0.9, 2],
+            [3, 5, 0.2, 0.9, 1.7],
+            [7, 4, 0.2, 0.45, 1.1],
+            [10.5, 2.9, 0.2, 0.35, 0.6]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 15,
+      "protect_size": true
+    },
+    "Near Rear Shin 1": {
+      "mate": "Far Rear Shin 1",
+      "layers": [
+        {
+          "name": "Sleeve",
+          "region": 0,
+          "rings": [
+            [-3, 0.8, 0, 0.5, 1],
+            [-0.6, 0.5, 0, 3.8, 4],
+            [1.2, 0, 0, 3, 3.2],
+            [3, 0, 0, 2.8, 3.1],
+            [6.9, 0, 0, 3.3, 3.3],
+            [8, 0, 0, 0.6, 1]
+          ]
+        },
+        {
+          "name": "Fold",
+          "region": 1,
+          "rings": [
+            [1.3, 0, 0, 2.8, 3],
+            [1.8, 0, 0, 3.2, 3.5],
+            [2.2, 0, 0, 2.9, 3.3]
+          ]
+        },
+        {
+          "name": "Second fold",
+          "region": 1,
+          "rings": [
+            [3.3, 0, 0, 2.4, 2.8],
+            [3.8, 0, 0, 3.3, 3.6],
+            [4.3, 0, 0, 2.8, 2.7]
+          ]
+        },
+        {
+          "name": "Cuff",
+          "region": 2,
+          "rings": [
+            [4.7, 0.2, 0, 2.6, 3],
+            [5, 0, 0, 3.8, 4],
+            [6, 0, 0, 4, 4.1],
+            [7.3, 0, 0, 3, 3.2]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Flexure",
+          "base": [89, 65, 81],
+          "edge": [201, 128, 84],
+          "grain": "Fold",
+          "roughness": 89
+        },
+        {
+          "name": "Gill folds",
+          "base": [189, 99, 60],
+          "edge": [240, 175, 84],
+          "grain": "Fold",
+          "roughness": 85
+        },
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 10,
+      "protect_size": true
+    },
+    "Near Rear Toe": {
+      "mate": "Far Rear Toe",
+      "layers": [
+        {
+          "name": "Pads",
+          "region": 0,
+          "rings": [
+            [-7, -1, 0, 1, 1],
+            [-3, -0.1, 0, 4.8, 4.9],
+            [2, 0, 1, 4.9, 6],
+            [8, -3, 3, 0.9, 1]
+          ]
+        },
+        {
+          "name": "Hook",
+          "region": 1,
+          "rings": [
+            [0, 1, 0, 2, 5],
+            [6, -0.6, 3, 2, 4],
+            [11, -4, 5, 0.9, 1]
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "name": "Dark spine",
+          "base": [18, 53, 68],
+          "edge": [71, 99, 107],
+          "grain": "Scale",
+          "roughness": 78
+        },
+        {
+          "name": "Hardened lip",
+          "base": [175, 69, 40],
+          "edge": [245, 191, 102],
+          "grain": "Keratin",
+          "roughness": 45
+        },
+        {
+          "name": "Rubbed ridge",
+          "base": [177, 145, 76],
+          "edge": [247, 230, 164],
+          "grain": "Keratin",
+          "roughness": 47
+        }
+      ],
+      "stencil": null,
+      "seed": 0,
+      "span": 100,
+      "height": 100,
+      "pitch": 11,
+      "protect_size": true
+    }
+  }
+}

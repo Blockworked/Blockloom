@@ -1,0 +1,51 @@
+sample,plan,generation_us,clearance_us,rejection,play,native_ms
+control,Crawler,2844,30154,,arrived,1286
+control,Wader,1506,28872,,arrived,1286
+0,Crawler,3266,43922,,arrived,1377
+0,Wader,1683,8384,Wader Far Front Toe hits Reef -1 at tick 94: increase lift,unplayed,
+1,Crawler,1921,24583,,arrived,1130
+1,Wader,1438,8399,Wader Near Front Toe hits Reef -1 at tick 85: increase lift,unplayed,
+2,Crawler,2622,31633,,arrived,1379
+2,Wader,1433,26410,,arrived,1462
+3,Crawler,2675,30775,,arrived,1123
+3,Wader,1575,26141,,arrived,933
+4,Crawler,3083,13805,Crawler Crown hits Shelf at tick 129: lower hip or narrow width,unplayed,
+4,Wader,1846,9950,Wader Far Front Toe hits Reef -1 at tick 97: increase lift,unplayed,
+5,Crawler,2744,35527,,arrived,988
+5,Wader,1481,9167,Wader Near Front Toe hits Reef -1 at tick 87: increase lift,unplayed,
+6,Crawler,2880,13712,Crawler Crown hits Shelf at tick 120: lower hip or narrow width,unplayed,
+6,Wader,1624,29467,,arrived,1201
+7,Crawler,2330,28535,,arrived,1056
+7,Wader,1854,9657,Wader Far Front Toe hits Reef -1 at tick 92: increase lift,unplayed,
+8,Crawler,2816,34473,,arrived,1532
+8,Wader,2112,36039,,arrived,1328
+9,Crawler,3255,41080,,arrived,1445
+9,Wader,1388,6828,Wader Far Front Toe hits Reef -1 at tick 69: increase lift,unplayed,
+10,Crawler,2629,33637,,arrived,1124
+10,Wader,1726,9096,Wader Far Front Toe hits Reef -1 at tick 86: increase lift,unplayed,
+11,Crawler,2253,28259,,arrived,1180
+11,Wader,1570,8244,Wader Far Front Toe hits Reef -1 at tick 82: increase lift,unplayed,
+12,Crawler,2840,37663,,arrived,1217
+12,Wader,2156,39333,,arrived,1051
+13,Crawler,2549,31415,,arrived,986
+13,Wader,2015,10700,Wader Far Front Toe hits Reef -1 at tick 107: increase lift,unplayed,
+14,Crawler,1848,24928,,arrived,1055
+14,Wader,1747,9415,Wader Far Front Toe hits Reef -1 at tick 84: increase lift,unplayed,
+15,Crawler,1878,24015,,arrived,790
+15,Wader,1482,7525,Wader Far Front Toe hits Reef -1 at tick 69: increase lift,unplayed,
+16,Crawler,2907,16747,Crawler Mark 1 hits Shelf at tick 147: lower hip or narrow width,unplayed,
+16,Wader,1620,8977,Wader Far Front Toe hits Reef -1 at tick 82: increase lift,unplayed,
+17,Crawler,2940,14685,Crawler Crown hits Shelf at tick 129: lower hip or narrow width,unplayed,
+17,Wader,1766,33874,,arrived,1309
+18,Crawler,2301,27050,,arrived,971
+18,Wader,1517,26905,,arrived,882
+19,Crawler,2926,35957,,arrived,1107
+19,Wader,1620,8276,Wader Far Front Toe hits Reef -1 at tick 74: increase lift,unplayed,
+20,Crawler,2366,29431,,arrived,1053
+20,Wader,1490,8023,Wader Far Front Toe hits Reef -1 at tick 76: increase lift,unplayed,
+21,Crawler,2992,15096,Crawler Crown hits Shelf at tick 131: lower hip or narrow width,unplayed,
+21,Wader,1652,9242,Wader Far Front Toe hits Reef -1 at tick 91: increase lift,unplayed,
+22,Crawler,2518,12332,Crawler Crown hits Shelf at tick 111: lower hip or narrow width,unplayed,
+22,Wader,1642,30273,,arrived,1110
+23,Crawler,2776,33068,,arrived,1333
+23,Wader,1932,8209,Wader Far Front Toe hits Reef -1 at tick 74: increase lift,unplayed,

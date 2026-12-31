@@ -86,6 +86,13 @@ pub(super) const ACTIONS: &[Action] = &[
         "Project",
         "workflow",
     ),
+    action(
+        "editor.creatureSurfaces",
+        "Creature surfaces",
+        "Tools",
+        "palette",
+    ),
+    action("editor.creatureKit", "Creature kit", "Tools", "paw-print"),
     action("editor.roomLayout", "Room layout", "Tools", "layout-grid"),
     action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
@@ -161,10 +168,21 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         "editor.run_in_vr" if state["project"]["world"]["mode"] != "ThreeD" => {
             "Open a 3D scene first"
         }
-        "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
-        | "editor.renameActor" | "editor.scripts" | "editor.lighting" | "editor.newImage"
-        | "editor.newModel" | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation"
+        "editor.run_in_vr"
+        | "editor.publish"
+        | "editor.terrain"
+        | "editor.material"
+        | "editor.renameActor"
+        | "editor.scripts"
+        | "editor.lighting"
+        | "editor.newImage"
+        | "editor.newModel"
+        | "editor.new2DScene"
+        | "editor.new3DScene"
+        | "editor.simulation"
         | "editor.roomLayout"
+        | "editor.creatureKit"
+        | "editor.creatureSurfaces"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
@@ -266,6 +284,8 @@ impl Editor {
             "editor.blocks" => self.toggle_blocks(window, cx),
             "editor.resetLayout" => self.reset_layout(window, cx),
             "editor.swapSidebars" => self.swap_sidebars(cx),
+            "editor.creatureSurfaces" => self.open_kit(true, window, cx),
+            "editor.creatureKit" => self.open_creature_kit(window, cx),
             "editor.roomLayout" => self.open_layout(window, cx),
             "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),
@@ -399,6 +419,8 @@ impl Action {
             "editor.blocks" => "palette",
             "editor.blockRun" => "debug highlight waiting failed errors",
             "editor.assets" => "files images models textures sounds",
+            "editor.creatureSurfaces" => "shape material pattern texture lock grain mark",
+            "editor.creatureKit" => "family parts joints sockets regenerate marking motion",
             "editor.roomLayout" => "modular dungeon generate garden intent constraints preview",
             "editor.ai" => "mcp server",
             "editor.resetLayout" => "restore workspace windows panels",

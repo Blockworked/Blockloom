@@ -901,7 +901,7 @@ pub fn sync_sections(
 
 /// Invokes a Workbench cosmetic paint op (`paint_commit` / `paint_undo`) on a
 /// hosted world plugin and routes its visual-only effects to the host.
-#[cfg(feature = "workbench")]
+#[cfg(any(feature = "workbench", all(test, feature = "plugins")))]
 pub(crate) fn call_workbench_op(
     engine: &mut Engine,
     plugin: &str,

@@ -26,6 +26,7 @@ mod workspace;
 use workspace::{Panels, Tab, Workspace};
 mod edits;
 use blockloom_gpui::{frame, loom_auth, loom_publish};
+mod creature_kit;
 mod game;
 mod graph_canvas;
 mod layout;
@@ -243,6 +244,11 @@ impl Editor {
                             this.sync_machines_run(cx);
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::CreatureKit(id, result)) => {
+                                let form =
+                                    this.modal.as_ref().and_then(dialogs::Modal::creature_kit);
+                                creature_kit::receive(form, &this.commands, id, result, cx);
+                            }
                             Some(backend::PanelReply::Layout(id, result)) => {
                                 let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
                                 layout::receive(form, &this.commands, id, result, cx);

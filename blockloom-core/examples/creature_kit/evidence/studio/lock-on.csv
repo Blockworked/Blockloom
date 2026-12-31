@@ -1,0 +1,79 @@
+form,habitat,sample,generation_us,validation_us,reason,reference,decision,encounter,native_ms,ticks,replay,proposed_sha256
+Lift,original,control,0,307,,,agree,completed,442.395,175/165,identical,75e6837a6b5414194db0a86e18276f8fed554ae22ca77667befa009cba47d4bb
+Lift,original,0,242,180,,,agree,completed,446.048,175/165,identical,4778913febb175dbc71e2b567723cd15adfd88cf3b796b1831a6b07161a7f6fc
+Lift,original,1,225,179,,,agree,completed,446.993,175/165,identical,a68ecde9e366a39fc5540b2a8496e024f496bba4180e705feb28b52ab93da852
+Lift,original,2,234,169,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,28899bef17af409dc62689d52229d39a489a0cd00fe2f9079ceddcfb11862dba
+Lift,original,3,162,128,,,agree,completed,461.554,175/165,identical,5ff5588e1efed35a6122af8700b3d83fea2afdf308c26302574099686856ea8c
+Lift,original,4,220,159,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,5a6f4c92cd61cdf4e0ba63767557e8ee069f4009ef2ddb98838b9e20e5458957
+Lift,original,5,165,132,,,agree,completed,454.768,175/165,identical,020a6b3e68e8d28452a179fc3f1b178293b82c03a6b1c1af45e1abed0c09e25a
+Lift,original,6,226,228,,,agree,completed,468.856,175/165,identical,df175f61414052d243646604843cb7e737430d393ba5c6970d39a35f5a8c9eb4
+Lift,original,7,231,173,,,agree,completed,446.394,175/165,identical,67caa0e27b603ec2a8a3b757b2885bbc4512072df165924c7933ea24888423dd
+Lift,original,8,220,171,,,agree,completed,455.267,175/165,identical,9fb0002a83e08696286964f1f9383948619cc610d4440624f296b4e184eef53a
+Lift,original,9,227,175,,,agree,completed,484.533,175/165,identical,7402c4a369197a891dd85601809136804f38dad62ba49dfe7f2a21b0b1df0760
+Lift,original,10,267,186,,,agree,completed,469.828,175/165,identical,db55ad5a3fe0170fe57bdc2af7fd9cb775a547bd9ae4365798bb116839d8f23d
+Lift,original,11,239,183,,,agree,completed,453.769,175/165,identical,66cc8cf5ef2e13daa8c97ff2cfac42815b0fe3c1a8963041c12bd67768033a66
+Lift,inlet,control,0,342,,,agree,completed,471.903,175/165,identical,b9aa95a2cc65888743559e640fbe99289025e1803a57dd5640ec2812438dde18
+Lift,inlet,0,261,189,,,agree,completed,455.643,175/165,identical,53b73f138f50913b5dbf9125744826a7ff57591432057c993c7a912d8adea776
+Lift,inlet,1,249,179,,,agree,completed,448.944,175/165,identical,949531177c9737e081e42bf68b77f51dd082a531848456b9c6e9b2a288dcb938
+Lift,inlet,2,246,154,Pollen lift strikes East arch during extension: widen the gap or narrow the part,2 / 8,agree,not admitted,,,identical,332e39b1d6e5e6033432b3d294807d3512f8dd8a067a6a60cd84e3e5c4056e9c
+Lift,inlet,3,139,110,,,agree,completed,452.591,175/165,identical,4428c751fcba9950f49b9d3e059125168215b277c7853457d584f85be7a92e91
+Lift,inlet,4,244,169,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,4919edb0e6be31642c424d609d13522597ee7151ee2060c6e08ede4f1591dfb3
+Lift,inlet,5,175,136,,,agree,completed,472.178,175/165,identical,01a0722aa866218a308a652198e0cfba60495a8965da4cd110b1ba8297778fa2
+Lift,inlet,6,217,173,,,agree,completed,502.817,175/165,identical,b81303ad82974659ef1da238a14eaab3babd12e31fb9bb85617fcef07cf1b00f
+Lift,inlet,7,237,282,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,60f905f908e031e3824cf12b574171ab711c82385d6fe8bf4c2d72908f52c4bc
+Lift,inlet,8,204,156,,,agree,completed,476.805,175/165,identical,97f673ce4a904fed12186ff283c97ac6e33c8ca78533864af2d41c0191dba9a9
+Lift,inlet,9,239,158,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,adcede33900426edf6a9f238c2e76fd9cda9f5192f765c5c060b7a8dd33f5bcd
+Lift,inlet,10,173,117,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,d07e0687f80852ffdb03c868c6b536f6ec060d8ebab606bedec0062e97fb22e6
+Lift,inlet,11,185,141,,,agree,completed,512.145,175/165,identical,42e390a5e5ffb4bb5387a208d422940f09723834fa91f972005f6b0ac0b2eefc
+Lift,narrows,control,0,332,,,agree,completed,478.134,175/165,identical,c844b74e58e67373ebb859fce67f559787c32b2593a500fb2a1622f15f0e4c6f
+Lift,narrows,0,232,186,,,agree,completed,517.763,175/165,identical,0ca4b8878b5811f596b23c350ee4b3bd198d6c60d0449dda4aa001dba29e930b
+Lift,narrows,1,266,189,,,agree,completed,480.446,175/165,identical,546c90ef15e341e790aae052c6d0a70f1717eb8f1b348b0d066ec1335428eb32
+Lift,narrows,2,225,180,Pollen lift strikes West arch during extension: widen the gap or narrow the part,2 / 8,agree,not admitted,,,identical,eddacb41be4cb3b821c04d70f63ff7f11b895759220b57720391fbd091b45397
+Lift,narrows,3,149,113,,,agree,completed,473.012,175/165,identical,3086cff34c9ca53366de485a3e3c578c83d674788229d3d4eab54e6acd624a47
+Lift,narrows,4,232,159,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,d4d0d381b487e62257b0b3b9c8fb203dbc6b4ca469a91767c12b7fe59d281df7
+Lift,narrows,5,219,160,,,agree,completed,491.718,175/165,identical,3c7e8a11bc64ad9c515e4e9b4ad1b68743dcedb5208f87a3300146eb1b2425b3
+Lift,narrows,6,216,177,,,agree,completed,492.883,175/165,identical,d2a8d556c8f9b671e109c973f69425eddf8ad5e6c803e275100f86583deca31f
+Lift,narrows,7,266,152,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,686fb011020966c61d099866f7556ceff4dfad72cbc118d9c3003ddeecda2fc5
+Lift,narrows,8,208,161,,,agree,completed,509.165,175/165,identical,1d349436b9ead5a5ccfb53e9d65e6b858c30237ef41c324d7d3e7a528c937d52
+Lift,narrows,9,247,162,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,3bb66f0589afb0217809cc78f60b5681cdb1b792952c2c3d3aa837fece1cf156
+Lift,narrows,10,222,151,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,4ea4c89b01fc70a9cc5e00e9ac04c3ebfa0ca95e110681bef87ce993c74bf596
+Lift,narrows,11,187,171,,,agree,completed,479.792,175/165,identical,170986a5f6e46c07ec55eefe5e826a06d9032009c913e40cbadb5a3ef720a470
+Store,original,control,0,321,,,agree,completed,481.097,177/167,identical,f0458f19c8aa790d28d39644c7ff4d522dcc4ed71d9ed25742da164d9beb3f4d
+Store,original,0,241,208,,,agree,completed,493.326,177/167,identical,8c819b985702a36044afec84695d5e38580499516cb68aa525c3e7610c002b99
+Store,original,1,256,209,,,agree,completed,492.877,177/167,identical,1ca4b2119662b2effc31cf81d2299d05c0e23421edfa585c14eae2429e26e82b
+Store,original,2,240,166,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,ea73de0e47427569305603b537037174b5e3a9c2df939b6b825a6578784cad8f
+Store,original,3,208,160,,,agree,completed,472.133,177/167,identical,58e78bf3f93f3dd7798fd92e6ba0854a0280bd698d8c67ecd07367f1fe29ce2c
+Store,original,4,236,159,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,a974d34d8d61b77f6c9cc8e3f765df147c63d09604168f812cbfcc9c59947a59
+Store,original,5,182,159,,,agree,completed,475.063,177/167,identical,297e2f1cb062b38aa946b7354e27193cebb802a78c9e75eb74799bb801b36932
+Store,original,6,222,166,,,agree,completed,454.97,177/167,identical,cd4c2ff340ab73d772acac6e79cad7f5a9561a6194e5644432f7276f0d9659f2
+Store,original,7,236,169,,,agree,completed,497.723,177/167,identical,64e1567b71d57fa69ddccfc9a1cfd09964a285cd19e80abcb375bafe1f227e4e
+Store,original,8,222,181,,,agree,completed,496.993,177/167,identical,c9101a40027a6603310d3d9cd927fd5e779f91049e6bfc048c35f80fa1b655b9
+Store,original,9,239,184,,,agree,completed,459.105,177/167,identical,4169ce73aeedad6ef5f744dc92465d498a031a06e690c3c9ceaa255f85667f0b
+Store,original,10,229,161,,,agree,completed,498.766,177/167,identical,016a7575951b3b3761f38a2438f44641dc38af654d1da0cba28fcaf64683196c
+Store,original,11,227,155,,,agree,completed,486.726,177/167,identical,d8700c3fbcf5df20f9cac41ee75af3e135869c15d2ad0f03a1b047e7d2100bcc
+Store,inlet,control,0,313,,,agree,completed,484.763,177/167,identical,3f4ba3673070f1794d27fbd82bf04612c2d206e6e3ec0aa1a54e3220d93dbb4b
+Store,inlet,0,240,175,,,agree,completed,482.874,177/167,identical,cb969a1f9faaf31666741e8636c7a57fd4f2b6e5eac13d1c25b8b328183797ad
+Store,inlet,1,231,171,,,agree,completed,505.181,177/167,identical,20130501ffd6d8218bffec985385223eb7db739727e3e555c074ad2c2b3ff6e0
+Store,inlet,2,236,160,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,60b2458648aa15e38b2713ef2e280ae3109c023fb10443f8269ff92719ccdcca
+Store,inlet,3,169,141,,,agree,completed,459.237,177/167,identical,5373de236107a1dc9bbc6ee168f65e1084812076f7412070e9ee9d35921b6fc0
+Store,inlet,4,229,155,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,38da9793156d7d16a6cf41afeacbd8a6925b4776461d4c1d816dc6f877c817ca
+Store,inlet,5,179,141,,,agree,completed,439.484,177/167,identical,0a0b5326e089f7421e138c153d5a87ab12034d372feefb09ad1390ad8fb7a2c7
+Store,inlet,6,222,180,,,agree,completed,432.515,177/167,identical,0ef02f7d925df06da4039acf8a5ee255da733e56861c03ad4e87f4ca9da62528
+Store,inlet,7,231,192,,,agree,completed,446.322,177/167,identical,be2d0caa3cc5d81e9096f68de6555d4ad3663f0a0c3079cae9a3db26d3e8af6d
+Store,inlet,8,234,182,,,agree,completed,434.259,177/167,identical,779b9bd44c0fc4bbb6c87a3a1017c75f099347052548eaf322a100cd50e44f45
+Store,inlet,9,219,172,,,agree,completed,462.381,177/167,identical,c1ba999457cec23de7aba51a621e70f4688e2e19fe23b03d15a131b912619c2a
+Store,inlet,10,214,170,,,agree,completed,469.092,177/167,identical,80f58e74f3e3bb112e1ee4e8f7ef253251011f8245ac00a1f6c9ee5d4114fdf3
+Store,inlet,11,225,164,,,agree,completed,427.832,177/167,identical,2db9e02688607e08633fcdaa1d8487539affc778ac79eeefb2872c323a690d24
+Store,narrows,control,0,303,,,agree,completed,446.832,177/167,identical,109e65368480763afafb6d11823cb618104475ea4b7ac89706fc638be4b6b931
+Store,narrows,0,234,181,,,agree,completed,451.138,177/167,identical,4879a1b8a0a8cdafecb418ae59e9f8f165d910a06e16aa933a7f041165242d22
+Store,narrows,1,233,166,,,agree,completed,442.46,177/167,identical,98e44487f97c265cc29018100a2c8455aecb9864ac9837766611b2b209b2d253
+Store,narrows,2,225,162,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,6aeaea297c7f73ab24618ac18a04f7148dda68a4686bba92ae1525884b80957a
+Store,narrows,3,180,149,,,agree,completed,447.919,177/167,identical,9aad7b15f5e562196c7653c3a9a9703b2628971e82c931a82d539f8ddc5801ef
+Store,narrows,4,225,157,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,b00fbe39e25b8393917463ba4775445e91627e8ef4517c8d51a3d359b808e654
+Store,narrows,5,153,129,,,agree,completed,459.701,177/167,identical,15dd41ad4985d49ac745f95962274f4bbcdb905bb0f0bf9b4d59fd9860f44882
+Store,narrows,6,229,177,,,agree,completed,472.88,177/167,identical,816288d6b670e7fdc1d46a225492c5fcf552a3080daf6777815feba7d069aecd
+Store,narrows,7,216,178,,,agree,completed,467.303,177/167,identical,1b944b6a24a504dd0651bda67c3c6938be052852f7ee8a489a4fc03bb29f9c4a
+Store,narrows,8,241,179,,,agree,completed,451.708,177/167,identical,569a8d328cf88ae566d628b4fd9975cf4dd66fc96a02aac8b2bf3b744386c0a3
+Store,narrows,9,251,181,,,agree,completed,463.755,177/167,identical,5afdeaefce8243e3b7bd7b4992e7e7a78a5cd1bbdf620b675c413ceadb7bd2e4
+Store,narrows,10,246,174,,,agree,completed,465.695,177/167,identical,bc5a3b555dfb715181d41f94b3a93aee06ca6e64ec6fd669c2d4f10c747b62be
+Store,narrows,11,214,174,,,agree,completed,430.446,177/167,identical,30591ec04324c9f809f244374e9a27f95920982ad15bcc0797d708e9d87b4c29

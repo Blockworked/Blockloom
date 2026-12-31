@@ -434,8 +434,10 @@ actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale` and
 turned half a turn about up, since a glTF model faces +Z and an actor faces -Z
 (`model::scene_transform`). It
 loops the animation the look names (the file's first when empty). The
-authored box stands in until the scene is ready, stays for OBJ/FBX or a file
-that won't load, and is always what the actor collides as. `ModelCache` keeps
+actor's own collider stands in until the scene is ready (`dim3::stand_in`), when it is
+one box, sphere or upright capsule at its middle. Otherwise the authored box does. It stays
+for OBJ/FBX or a file that won't load. A collider that follows the look is always the
+authored box. `ModelCache` keeps
 loaded files alive across rebuilds so an edit doesn't flash the box.
 
 A model with an Animation component is driven by the same animator as 2D
@@ -748,3 +750,22 @@ The display image is an independent Bevy asset with a maximum of 640 by
 360 RGBA pixels. Rendering never holds a borrow into the compute buffers.
 In 2D it draws at the origin behind actors at Z -1. In 3D it is an unlit
 6.4 by 3.6 metre plane facing positive Z, with no shadows or collider.
+
+## Offline creature authoring
+
+[Creature kit](../../blockloom-core/examples/creature_kit/STUDIO.md)
+writes ordinary assets and editable blocks. The example walkers use
+`Gait::cruising` and `limb::two_bone` for their keys. Primitive tracks
+use FromLook colliders. A surface book can replace looks with rigid GLB
+parts, exposed lattice faces or drawn sprites. The GLB collider uses the
+same file with the stock mesh basis. The planar collider uses an authored
+outline. Stock model visibility still applies. A distant model can be
+culled while its gameplay components continue running.
+
+The editor checks obstacle sweeps, both sides of the grip and samples of
+each moving seam. Several pins on one joint can protect a patch around
+the pivot. These checks are specific to the submitted tracks and stage.
+Recheck after editing dimensions, contacts, movement or obstacles.
+Rendering and playback do not regenerate accepted surfaces or require a
+voxel provider. [Measurements and limits](../../blockloom-core/examples/creature_kit/RESULTS.md)
+include the separate provider test and the actual process identities.

@@ -1445,6 +1445,7 @@ mod tests {
 
 #[cfg(all(test, feature = "plugins"))]
 mod voxel_integration_tests {
+    mod creature;
     mod material;
     mod portal;
     mod split;

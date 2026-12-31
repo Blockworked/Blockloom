@@ -71,7 +71,7 @@ pub(super) fn mesh_for(visual: &Visual) -> Option<Mesh> {
         Visual::Plane { size, .. } => Some(Cuboid::new(size[0], PLANE_THICKNESS, size[1]).into()),
         // Stands in until the glTF scene streams in (see `model`): a tinted
         // box at the authored scale, so a missing rig is visible rather than
-        // invisible.
+        // invisible. `stand_in` finds a better one when the actor has a solid.
         Visual::Model { scale, .. } => Some(Cuboid::new(scale[0], scale[1], scale[2]).into()),
         // An empty tilemap draws nothing: let the unseen fallback take it.
         Visual::Tilemap { tilemap } => {
@@ -86,12 +86,47 @@ pub(super) fn mesh_for(visual: &Visual) -> Option<Mesh> {
     }
 }
 
+/// The solid a model shows as while its file loads, or when it never does. A disabled
+/// collider counts too: it can give the size of a body that something else moves.
+pub(crate) fn stand_in(actor: &Actor) -> Option<Visual> {
+    use blockloom_core::physics::{ColliderGeometry, ColliderShape, spec::Axis};
+    let Some(Visual::Model { tint, .. }) = actor.visual() else {
+        return None;
+    };
+    let mut solids = actor.components.colliders().filter(|c| !c.trigger);
+    let solid = solids.next()?;
+    if solids.next().is_some() || solid.center != [0.0; 3] || solid.rotation != [0.0; 3] {
+        return None;
+    }
+    let ColliderGeometry::Shape { shape } = &solid.geometry else {
+        return None;
+    };
+    let color = tint.clone();
+    match *shape {
+        ColliderShape::Box { size } => Some(Visual::Cuboid { color, size }),
+        ColliderShape::Sphere { radius } => Some(Visual::Sphere { color, radius }),
+        ColliderShape::Capsule {
+            radius,
+            height,
+            axis: Axis::Y,
+        } => Some(Visual::Capsule {
+            color,
+            radius,
+            height,
+        }),
+        _ => None,
+    }
+}
+
 fn surface_mesh(
     actor: &Actor,
     visual: &Visual,
     cache: &mut crate::performance::RenderCache,
     meshes: &mut Assets<Mesh>,
 ) -> Option<Handle<Mesh>> {
+    if let Some(solid) = stand_in(actor) {
+        return cache.mesh(&solid, meshes);
+    }
     let Some(material) = actor.components.material() else {
         return cache.mesh(visual, meshes);
     };
@@ -1267,6 +1302,106 @@ fn glow<M: Material + Clone>(
             .insert((MeshMaterial3d(made), OwnGlow(authored, id)));
     }
     true
+}
+
+#[cfg(test)]
+mod stand_in_tests {
+    use super::*;
+    use blockloom_core::components::ActorComponent;
+    use blockloom_core::physics::{ColliderShape, ColliderSpec, spec::Axis};
+
+    fn worn(shape: Option<ColliderShape>, change: impl Fn(&mut ColliderSpec)) -> Actor {
+        let mut actor = Actor::new(
+            "Foot",
+            Visual::Model {
+                path: "assets/creatures/gone.glb".into(),
+                tint: "#ffffff".into(),
+                scale: [1.0; 3],
+                animation: String::new(),
+            },
+        );
+        if let Some(shape) = shape {
+            let mut collider = ColliderSpec::new(shape);
+            change(&mut collider);
+            actor
+                .components
+                .insert(ActorComponent::Collider { collider });
+        }
+        actor
+    }
+
+    fn drawn(actor: &Actor) -> Vec3 {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut cache = crate::performance::RenderCache::default();
+        let visual = actor.visual().unwrap();
+        let handle = surface_mesh(actor, visual, &mut cache, &mut meshes).unwrap();
+        let bevy::mesh::VertexAttributeValues::Float32x3(points) = meshes
+            .get(&handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+        else {
+            panic!("positions");
+        };
+        let points = points.iter().map(|p| Vec3::from(*p));
+        let low = points.clone().fold(Vec3::MAX, Vec3::min);
+        points.fold(Vec3::MIN, Vec3::max) - low
+    }
+
+    #[test]
+    fn a_model_without_its_file_is_as_big_as_the_solid_it_collides_as() {
+        let near = |actor: &Actor, size: [f32; 3]| {
+            let drawn = drawn(actor);
+            assert!(
+                (drawn - Vec3::from(size)).abs().max_element() < 0.005,
+                "{drawn} {size:?}"
+            );
+        };
+        let leg = ColliderShape::Box {
+            size: [0.09, 0.42, 0.09],
+        };
+        near(&worn(Some(leg.clone()), |_| {}), [0.09, 0.42, 0.09]);
+        near(
+            &worn(Some(ColliderShape::Sphere { radius: 0.07 }), |_| {}),
+            [0.14; 3],
+        );
+        let capsule = |axis| ColliderShape::Capsule {
+            radius: 0.05,
+            height: 0.2,
+            axis,
+        };
+        near(&worn(Some(capsule(Axis::Y)), |_| {}), [0.1, 0.3, 0.1]);
+        // A trunk is moved by its controller and only carries its size.
+        near(
+            &worn(Some(leg.clone()), |c| c.enabled = false),
+            [0.09, 0.42, 0.09],
+        );
+        // Nothing here says how big these look, so they keep the authored box.
+        near(&worn(None, |_| {}), [1.0; 3]);
+        near(&worn(Some(leg.clone()), |c| c.trigger = true), [1.0; 3]);
+        near(&worn(Some(leg), |c| c.center = [0.0, 1.0, 0.0]), [1.0; 3]);
+        near(&worn(Some(capsule(Axis::X)), |_| {}), [1.0; 3]);
+        // Blocks sense that solid too, not a box of one metre around it.
+        let sensed = |actor: &Actor| {
+            let mode = blockloom_core::scene::Mode::ThreeD;
+            crate::world::collider_shape(actor, mode, &Transform::default())
+        };
+        let ball = worn(Some(ColliderShape::Sphere { radius: 0.07 }), |_| {});
+        let radius = 0.07;
+        assert_eq!(
+            sensed(&ball),
+            blockloom_core::sense::ColliderShape::Ball { radius }
+        );
+        // Other looks draw themselves, whatever they collide as.
+        let mut ball = worn(Some(ColliderShape::Sphere { radius: 2.0 }), |_| {});
+        let color = "#ffffff".to_string();
+        ball.components.set_visual(Visual::Cuboid {
+            color,
+            size: [0.3; 3],
+        });
+        assert!(stand_in(&ball).is_none());
+        near(&ball, [0.3; 3]);
+    }
 }
 
 #[cfg(test)]

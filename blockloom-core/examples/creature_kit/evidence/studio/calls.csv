@@ -1,0 +1,7 @@
+form,view,start,end,active,crest_idle,crest_raised,min_cream,median_cream,sampled,span
+keywing-smooth,play,77,87,11,70.0,114.0,725,1088,49,269
+keywing-smooth,far,87,96,10,39.0,64.5,211,294,48,122
+keywing-grid,play,78,87,10,77.0,117.0,1064,1358,48,220
+keywing-grid,far,76,86,11,43.0,65.29,316,390,49,128
+keywing-paper,play,59,69,11,77.0,111.98,997,1028,49,211
+keywing-paper,far,60,70,11,39.0,57.76,251,266,49,109

@@ -205,6 +205,13 @@ impl Editor {
             .is_some()
         {
             Some("Finish the room layout in the main window.")
+        } else if self
+            .modal
+            .as_ref()
+            .and_then(crate::dialogs::Modal::creature_kit)
+            .is_some()
+        {
+            Some("Finish the creature in the main window.")
         } else {
             None
         }

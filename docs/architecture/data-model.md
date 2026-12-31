@@ -499,3 +499,48 @@ Each review carries the normalized request digest, verifier version, scene
 digest, measured solid bounds, the actual crossing graph, reserved player
 radius and winning route. Reopening recomputes the evidence from the saved
 project. Only a live preview reports whether its preference search finished.
+
+## Creature authoring
+
+`creature_kit::Rig` binds a family-scoped role path, socket and function
+to an actor ID in a single saved scene. Its motion and behavior names
+describe the baked strands. They never select runtime code. The offline
+checker rejects duplicate bindings, missing sockets, cycles, dimension
+mismatches and missing collision. The primitive cubic controls store
+solid runs of eighth-metre cells. These runs do not specify subcells.
+The other controls use native round shapes or a separate 2D chart.
+
+An optional surface book in `surfaces.json` describes role-local
+layers, material regions, stencils, pins and contact envelopes.
+Layered cubic parts use a 3.125 cm lattice in each rigid part's
+own frame. The baker writes its exposed faces into an ordinary mesh.
+Only the optional occupancy trial groups those cells into 8 by 8 by 8
+masks for the VOXEL provider. Smooth parts use textured single-scene
+models. Planar parts use separate sprites and outlines.
+
+`looks.json` pins an immutable index under `assets/creatures/editions`
+by family, profile and digest. Its files are content-addressed.
+[A part reference](../creature-references.md) resolves against a specific
+edition. Physics, poses and actor IDs remain with the consuming project.
+That project [asks by slot, side and size](../creature-wearing.md).
+A part reference alone does not identify a live occurrence.
+
+The [kit](../../blockloom-core/examples/creature_kit/README.md) keeps its
+recipe, binding manifest and review ancestry beside the editable project.
+Play reads only the normal saved actors. No optional authoring file changes
+project loading, the pack schema or the runtime ABI.
+
+The planar family editor uses the same kit. Its version 1 recipe gives the
+family a UUID and parts monotonic numbers. Each plate has a named parent
+face, a tangent offset and a fixed or sliding joint. An eye and telescoping
+grip enable input and delivery. Inlays inherit their host's motion and
+mirror in local coordinates. Size locks include pulse travel. Face locks
+include ink and pattern. Selection only changes the chosen unlocked
+parameters. It cannot add roles, wire actions or invent a new graph.
+
+The compiler checks socket cycles, travel, overlap throughout the stroke,
+the three coordinates used by DistanceTo and the carried item's swept
+envelope. Its output is an ordinary two-scene project. The contact,
+parent, save slot, input and scene blocks in the resulting project own
+the encounter. Loading a project never invokes the compiler. A new
+family revision is a separate project with its own save namespace.

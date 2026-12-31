@@ -145,6 +145,7 @@ impl Backend {
             library: library::list(),
             open: None,
             layout: Default::default(),
+            creature_kit_review: None,
             session_id: blockloom_core::sync::new_session(),
             selected_actor: None,
             invalid_field_buffers: Default::default(),
