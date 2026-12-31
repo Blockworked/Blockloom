@@ -2,6 +2,7 @@
 pub mod family;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod history;
+pub mod provider;
 use crate::{project::Project, scene::Visual};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
