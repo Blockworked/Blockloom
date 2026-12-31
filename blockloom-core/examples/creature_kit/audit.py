@@ -53,6 +53,26 @@ def blocked(path, half, centre, extent):
     return np.flatnonzero(hit & (np.maximum(enter, 0) <= np.minimum(leave, 1)))
 
 
+def round_hit(a, b, radius, centre, box):
+    # Squared distance to an AABB is quadratic between changes of closest feature.
+    start = a - centre
+    v = b - a
+    cuts = {0., 1.}
+    for x, speed, r in zip(start, v, box):
+        if speed:
+            cuts.update(t for t in ((-r-x)/speed, (r-x)/speed) if 0 < t < 1)
+    boundaries = sorted(cuts)
+    for left, right in zip(boundaries, boundaries[1:]):
+        mid = start + v * ((left+right)/2)
+        moving = np.where(abs(mid) > box, v, 0)
+        delta = start - np.clip(mid, -box, box)
+        t = np.clip(-moving.dot(delta) / max(1.e-20, moving.dot(moving)), left, right)
+        d = np.maximum(abs(start + v*t) - box, 0)
+        if d.dot(d) <= radius*radius:
+            return True
+    return False
+
+
 def audit(pack):
     scene, = pack["project"]["scenes"]
     dim = 2 if scene["world"]["mode"] == "TwoD" else 3
@@ -72,7 +92,10 @@ def audit(pack):
                 continue
             hits = blocked(path, half, c, h + pad)
             if hits.size:
-                raise ValueError(f"{name} strikes {block} during tick {hits[0]}")
+                look = next(part["visual"] for part in actors[name]["components"] if part["component"]=="Look")
+                for t in hits:
+                    if "radius" not in look or round_hit(path[t],path[t+1],half[0],c,h):
+                        raise ValueError(f"{name} strikes {block} during tick {t}")
     if "key" in parts:
         handle, grip = parts["handle"]
         key, load = parts["key"]

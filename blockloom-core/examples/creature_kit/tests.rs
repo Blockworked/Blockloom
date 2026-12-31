@@ -170,15 +170,15 @@ fn all_profiles_require_the_payload_and_both_jaws() {
         let control = Bird::authored(profile);
         let clip = compile(&control).unwrap();
         assert_eq!(clip, compile(&control).unwrap());
-        clearance(&clip, &Port::new(false)).unwrap();
+        clearance(&clip, &Port::new(false), profile).unwrap();
         let narrow = Port::new(true);
-        let reason = clearance(&clip, &narrow).unwrap_err();
+        let reason = clearance(&clip, &narrow, profile).unwrap_err();
         assert!(reason.starts_with("key strikes"), "{reason}");
         let mut empty = clip.clone();
         for pose in &mut empty {
             pose.retain(|p| p.key != "key");
         }
-        clearance(&empty, &narrow).unwrap();
+        clearance(&empty, &narrow, profile).unwrap();
         for (t, pose) in clip.iter().enumerate() {
             let part = |role: &str| pose.iter().find(|p| p.key == role).unwrap();
             let delta = part("crest").at.y - part("head").at.y;

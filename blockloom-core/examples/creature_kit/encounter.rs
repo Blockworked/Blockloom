@@ -284,7 +284,7 @@ fn track(a: &mut Actor, profile: Profile, rig: &Rig, clip: &Clip, i: usize) {
 }
 
 pub fn bake(b: &Bird, clip: &Clip, port: &Port, far: bool) -> Result<(Project, Rig), String> {
-    clearance(clip, port)?;
+    clearance(clip, port, b.profile)?;
     let profile = b.profile;
     let mode = if profile == Planar {
         Mode::TwoD

@@ -3,7 +3,7 @@ use blockloom_core::{
     creature_kit::{
         Function::*,
         Profile::{self, *},
-        draw, swept_overlap,
+        draw, swept_ball, swept_overlap,
     },
     creature_motion::{Flight, FlightInput, FlightSettings},
 };
@@ -431,7 +431,7 @@ pub fn compile(b: &Bird) -> Result<Clip, String> {
         .collect())
 }
 
-pub fn clearance(clip: &Clip, port: &Port) -> Result<(), String> {
+pub fn clearance(clip: &Clip, port: &Port, profile: Profile) -> Result<(), String> {
     if clip.len() != END + 1 {
         return Err("Missing keys: bake the entire attempt".into());
     }
@@ -465,7 +465,31 @@ pub fn clearance(clip: &Clip, port: &Port) -> Result<(), String> {
         }
         for (a, b) in frames[0].iter().zip(&frames[1]) {
             for (centre, size) in port.blocks() {
-                if swept_overlap(a.at, b.at, a.size * 0.5, centre, size * 0.5) {
+                let project = |v: Vec3| {
+                    if profile == Planar {
+                        v.truncate().extend(0.)
+                    } else {
+                        v
+                    }
+                };
+                let hit = if a.round && profile != Cubic {
+                    swept_ball(
+                        project(a.at),
+                        project(b.at),
+                        a.size.x * 0.5,
+                        project(centre),
+                        project(size) * 0.5,
+                    )
+                } else {
+                    swept_overlap(
+                        project(a.at),
+                        project(b.at),
+                        project(a.size) * 0.5,
+                        project(centre),
+                        project(size) * 0.5,
+                    )
+                };
+                if hit {
                     return Err(format!(
                         "{} strikes gate at tick {tick}: widen the port or reduce the load",
                         a.key

@@ -7,7 +7,7 @@ use blockloom_core::{
     build,
     creature_kit::{
         Profile::{self, *},
-        Rig,
+        Rig, family,
     },
     pack::GamePack,
     project,
@@ -24,6 +24,11 @@ fn checked(dir: &Path) -> Result<project::Project> {
         }
     } else {
         let rig = serde_json::from_slice::<Rig>(&data)?;
+        if rig.motion == "socket-slides.v1" {
+            let spec = serde_json::from_slice(&fs::read(dir.join("recipe.json"))?)?;
+            family::review_project(&spec, &game, &rig)?;
+            return Ok(game);
+        }
         rig.verify(&game, REQUIRED)?;
         for (key, binding) in &rig.roles {
             if game
@@ -74,10 +79,12 @@ pub fn run(args: &[String]) -> Result<()> {
     match args {
         [cmd, count, player] if cmd == "sweep" => sweep(count.parse()?, player),
         [name, path, options @ ..] => {
-            let profile=match name.as_str(){
-                "smooth"=>Smooth,"cubic"=>Cubic,"paper"=>Planar,
-                "voxel"=>return Err("VOXEL lacks a named animated actor socket and custody binding for subcell assemblies: author a native cubic rig or supply a compatible provider".into()),
-                _=>return Err("Unsupported profile: choose smooth, cubic or paper".into())
+            let profile = match name.as_str() {
+                "smooth" => Smooth,
+                "cubic" => Cubic,
+                "paper" => Planar,
+                "voxel" => return Err(blockloom_core::creature_kit::provider::ACTOR_LIMIT.into()),
+                _ => return Err("Unsupported profile: choose smooth, cubic or paper".into()),
             };
             propose(profile, Path::new(path), options)
         }
@@ -181,7 +188,7 @@ fn sweep(count: u32, player: &str) -> Result<()> {
             let generation = start.elapsed().as_micros();
             let port = Port::new(false);
             let start = Instant::now();
-            let check = clearance(&clip, &port);
+            let check = clearance(&clip, &port, profile);
             let validation = start.elapsed().as_micros();
             print!("{label},{profile:?},{generation},{validation},");
             if let Err(reason) = check {
@@ -206,5 +213,19 @@ fn sweep(count: u32, player: &str) -> Result<()> {
     if failures > 0 {
         return Err(format!("{failures} failed encounters: inspect native log").into());
     }
+    Ok(())
+}
+
+pub fn family(source: &Path, out: &Path) -> Result<()> {
+    let base = Base::read(source)?;
+    let bytes = fs::read(source)?;
+    let spec = serde_json::from_slice(&bytes)?;
+    fs::create_dir(out)?;
+    fs::write(out.join("recipe.json"), bytes)?;
+    let (game, rig) = family::build(&spec).inspect_err(|e| {
+        let _ = fs::write(out.join("rejected.txt"), e);
+    })?;
+    GamePack::new(game).write(&out.join("game.pack"))?;
+    history::seal(out, Some(base), &serde_json::to_string_pretty(&rig)?)?;
     Ok(())
 }
