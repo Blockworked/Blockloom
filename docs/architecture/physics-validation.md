@@ -413,6 +413,14 @@ shadow on both legs, the pennant under the probe, and the state after
 pause, resume and a second Play. Stop, close and compare the project
 files. Run the same sequence with the exported native binary.
 
+Also try a manual jump from a fresh start. Hold Shift, W and D together
+for about a quarter second. Release D, keep sprinting and press Space
+after another third of a second. Aim at the middle of the orange cloth.
+Check that it folds around the player, the rider lands in the next room
+and S still moves the rider back. The native
+`running_jump_into_the_pennant` test drives the same movement actions
+and checks the cloth load, frame continuity and elapsed time.
+
 A launch near the end of a shuttle stroke can put the trailing edge into
 the jamb well after the player has landed. Sweep every launch tick with
 the `BLOCKLOOM_BANNER_PHASES=all` command in the

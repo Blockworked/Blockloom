@@ -456,10 +456,12 @@ impl Tick {
         bodies: &Bodies,
         shapes: &Shapes,
         simulation: &rp::RapierContextSimulation,
-    ) -> crate::contacts::MappedPairs {
+    ) -> (crate::contacts::MappedPairs, bool) {
+        let mut crossed = false;
         let hits = self.capture(slice.clock, start, bodies, shapes, simulation);
         for sheet in &mut self.sheets {
             let sb = &bodies.soft_bodies[sheet.handle];
+            let before = sheet.report.crossings;
             sheet.measure(
                 elapsed,
                 slice,
@@ -468,6 +470,7 @@ impl Tick {
                 simulation,
             );
             let report = &mut sheet.report;
+            crossed |= report.crossings != before;
             report.segments += 1;
             for edge in sb.edges() {
                 let [a, b] = edge.vertices.map(|i| &sb.particles()[i as usize]);
@@ -486,7 +489,7 @@ impl Tick {
                 }
             }
         }
-        hits
+        (hits, crossed)
     }
 
     pub(crate) fn publish(self, world: &mut World, fraction: f32) {
