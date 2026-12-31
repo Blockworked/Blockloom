@@ -115,8 +115,11 @@ destination. A position on the span or on the cart cannot receive a courier.
 Binding checks every live landing. If a branch is blocked, use **Tab**
 to reach its number, move onto a free bank, then try binding again.
 
-1. **T**, **Enter** permanently binds this family to one courier and one
-   portable ticket. This disables free switching, forking and retirement.
+1. **T** asks about binding. The prompt explains that binding permanently
+   disables forks, free switching and deletion. **Esc** declines without
+   a write. **Enter** binds this family to one courier and one ticket.
+   Pressing **F** after binding explains the restriction even on a head
+   with no bookmark.
 2. **T** selects a destination. Cycle with **T**, then press **Enter** to
    depart. The accepted departure puts the courier in durable transit.
    No branch has controls or a spendable ticket in transit.
@@ -133,9 +136,66 @@ Travel must be enabled to operate a bound family. Restoring that permission
 allows a suspended journey to continue. Revocation never releases the ticket,
 grants a second courier or completes the trip.
 
+## Build a lighthouse from Empty 2D
+
+1. Open **Studio > New**, name the project Lighthouse, choose **2D** and
+   **Empty**, then **Create**. In Actors, delete Player and Ground using
+   each actor's menu. Confirm both deletions and save.
+2. Choose **Project > Project settings > Checkpoints**. Turn on **Enable
+   offline checkpoint forks** and **Apply**. Do this only on a project you
+   want to convert. It clears editor undo. The scene file stays intact.
+3. Choose **Add actor > Square** or **Ball**. Use the Inspector pencil to
+   rename the actor, enter X and Y under Transform, then set Color and the
+   dimensions under Appearance. The stage runs from X -520 to 520 and
+   Y -195 to 205. Create the background first. For a short version, use
+   the following shapes in order. The [window test](../scripts/test-checkpoint-scene.py)
+   gives every Inspector input for the full 59-shape version, including
+   the boat, shore, moon and railing.
+
+| Actor | Shape | X | Y | Width by height or radius | Color | Visible |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| Sky | Square | 0 | 5 | 1040 by 400 | `#15233C` | Yes |
+| Water | Square | 0 | -138 | 1040 by 114 | `#113352` | Yes |
+| Tower | Square | -144 | 0 | 93 by 184 | `#F6E5CC` | Yes |
+| Band | Square | -144 | 12 | 93 by 38 | `#D75F48` | Yes |
+| Dome | Ball | -144 | 138 | 34 | `#DB694B` | Yes |
+| Lantern room | Square | -144 | 117 | 69 by 51 | `#091E33` | Yes |
+| Glass | Square | -144 | 117 | 54 by 39 | `#28445A` | Yes |
+| Lamp | Ball | -144 | 117 | 16 | `#14253B` | Yes |
+| Beam | Square | 201 | 117 | 636 by 35 | `#FFE1843D` | No |
+| Halo | Ball | -144 | 117 | 33 | `#FFE18459` | No |
+| Signal | Ball | -144 | 117 | 17 | `#FFDD73` | No |
+
+4. In **Code > Events**, select Beam. Drag **WHEN R PRESSED** onto the
+   canvas. Open the key dropdown, choose **Record a key**, press **L** and
+   snap **show myself** underneath. Repeat on Halo and Signal. One press
+   changes the three actors together.
+5. On Signal, add a separate **WHEN Q PRESSED** with **say** and enter
+   “Keeper: Did you see a light?” Add **WHEN R PRESSED**, snap **if recorded
+   visible** below it, and type “I saw the signal” in **offer** and
+   “Keeper: Send the pilot boat.” in **reply**. Save. Only the recorded
+   visibility of Signal can unlock this choice.
+6. **Play**. Press **S F Enter L S**. A lights the lamp and saves turn 1.
+   **R** still refuses because A has no observation. Press **Tab F Enter Q**
+   for the keeper's question in dark B. **R** still refuses there.
+7. **H H** shows the lit recording on A. **L**, **Q**, **R** and **S**
+   cannot run here. Press **I**. B stays dark and offers the new answer.
+   Press **R** for the keeper's response. The note identifies branch 2,
+   turn 1 and recording 4. **Esc** quits. Close Studio and reopen this
+   project twice. Each time, **Play** and press **Tab** three times to
+   check Start, A and B.
+8. In **Checkpoints**, allow **Archive in builds**. **Build** for the local
+   desktop, extract the ZIP, and launch Lighthouse. Repeat steps 6 and 7
+   in its separate player family. Quit, then disable **View the archive**
+   in Studio and apply. Build again and run the new ZIP in the same
+   disposable profile. The choice, response and note disappear. **H**,
+   **I** and **R** cannot recover them. The earlier authorized build keeps
+   its own permissions.
+
 ## Author a control and build
 
-In **Code**, open **Events** on the Controls actor. Follow a single lowercase letter key press with
+In a bridge or supply project, open **Code > Events** on the Controls actor.
+Follow a single lowercase letter key press with
 **checkpoint room** and a literal command. The starters bind Q to save,
 W to fork and E to switch. Supply also has a V key with **if the note shows**
 and two actions. That block uses the imported evidence in live play.
@@ -228,6 +288,19 @@ viewing and kills its own exported window during transit. Finally it
 imports an editable source ZIP, runs the edited controls on a new
 family and compares the original preview and player files byte for byte.
 
+To check the binding prompt and the lighthouse through actual windows,
+install ImageMagick, Tesseract with English data, Python Pillow and Xlib,
+and dbus-run-session. Use the native binaries built above. Both scripts
+start private displays. The lighthouse test only operates Studio through
+the mouse, keyboard and normal window close events. It reads project
+and save files to check the result. Remove `--keep` to discard its
+temporary directory, including the screenshots and two export generations.
+
+```sh
+python3 scripts/test-checkpoint-authoring.py target/debug/blockloom-shell --verify-hud
+python3 scripts/test-checkpoint-scene.py target/debug/blockloom --keep
+```
+
 For the Rust checks on Linux x86-64, give each test binary an empty home.
 This leaves the build tools on the normal Cargo configuration. The real
 export test also needs the local player built above.
@@ -249,9 +322,9 @@ exec "$@"
 SH
 chmod 700 "$scratch/run-isolated"
 export BLOCKLOOM_TEST_PLAYER="$PWD/target/debug/blockloom-runtime"
-cargo test --locked -p blockloom-core --lib -- checkpoint save::tests project::tests:: pack::tests:: change::tests:: --include-ignored
+cargo test --locked -p blockloom-core --lib -- checkpoint save::tests project::tests:: pack::tests:: change::tests:: --include-ignored --test-threads=1 --nocapture
 cargo test --locked -p blockloom-core --test verbs --test simulation --test golden
-cargo test --locked -p blockloom-core --test vm --test codegen -- save_slots saved_variables scene key_press
+cargo test --locked -p blockloom-core --test vm --test codegen -- save scene key_press
 cargo test --locked -p blockloom-runtime --no-default-features --features plugins,workbench --lib -- checkpoint_baseline checkpoint_bridge ordinary_save_guard --include-ignored --nocapture
 cargo test --locked -p blockloom-runtime --no-default-features --features plugins,workbench --lib -- living::tests:: once_per_saved_world_door a_saved_machine_goes_on --skip what_a_frame_costs
 cargo test --locked -p blockloom-app --lib -- commands::checkpoint shell::tests::
@@ -260,6 +333,12 @@ cargo test --locked -p blockloom -p blockloom-hub
 ```
 
 ## What the native checks measure
+
+The ordinary slot test starts from literal unbranched JSON files. It loads
+8 units from the default slot and 12 from Night, updates Night to 13, and
+starts two more processes. The default file must stay byte-identical,
+the older actor data and credits must survive, and no checkpoint family
+may appear.
 
 The baseline uses Workbench to switch between the ordinary and winter
 save branches. Each starts at zero and ends with its own stock, 4 and 10.
@@ -284,6 +363,48 @@ over invalid ancestry and retained evidence. The tests keep unrelated
 files and never promote abandoned writes. The ordinary save test also puts
 a readable file back after a failed read. Queued writes stay blocked until
 a successful reload of that slot.
+
+### Full families and recovery
+
+Run the real-size cases alone with the same isolated runner and
+`BLOCKLOOM_TEST_PLAYER` setting. These are opt-in because they write
+and verify complete 8 MiB documents many times.
+
+```sh
+cargo test --locked -p blockloom-core --lib -- checkpoint::tests::capacity:: checkpoint::custody::tests:: --include-ignored --nocapture --test-threads=1
+```
+
+The writer counts the 32-byte checksum and all serialized history,
+including inactive cuts, observations and trip receipts. With two live
+depots at tick 2, each owes four steps. Each reserves 512 bytes for a
+visit plus 128 per step, a combined 2,048 bytes. Ordinary growth must
+leave another 1,024 bytes. An accepted departure normally leaves another
+512 bytes. A settled source can use a pending destination's own visit.
+Every departure leaves at least 512 bytes. The widest encoded change
+after departure, including refreshed readiness, landing, acknowledgement,
+reopening and spending, fits in 315 bytes. The size test includes 20-digit
+fields and growth of the request hash. A fresh cancellation remains
+recorded. Repeated new journeys can exhaust the family. A refused
+departure leaves control at the source.
+
+| Case | Boundary in bytes | Expected result |
+| --- | ---: | --- |
+| Cold read | 8,388,608 | One below and exactly at open twice. One above refuses twice. No replacement. |
+| New mark with two tick-2 heads | 8,385,536 | One below and exactly at commit. One above preserves the old file. |
+| New transit between those heads | 8,386,048 | One below and exactly at can finish, return and settle. One above preserves the holder. |
+| New transit after both heads settle | 8,388,096 | Cancel one byte below. Activate exactly at the bound. One above preserves the holder. |
+
+The fixture builds its prefix with the room reducer and calibrates using
+legal recording grants and names. The final operations go through the
+real file writer. The cold read cases also use valid, checksummed V1
+documents whose sizes reach the outer limit. A reader can open a full
+document even if the writer would refuse to add more history to it.
+A separate test gives a full family to the native
+Supply player. The crash matrix interrupts 14 writes at four boundaries
+each. It covers cancellation in transit and after readiness, retry,
+activation, refreshed grants and the single spend. Linux also imposes
+a file-size limit on one disposable child during readiness. That write
+returns `EFBIG` independently of the logical family cap.
 
 ### Full copy cost
 
@@ -332,7 +453,11 @@ measurements establish neither large-world scaling nor a release budget.
 
 The storage root is `blockloom/checkpoints` below the chosen data directory.
 Samples use `bridge` and `supply`. Authored rooms use `PROJECT_ID/preview`
-and `PROJECT_ID/player`. Each family has a UUID marker held under a native
+and `PROJECT_ID/player`. Shape scenes append the version of their ordered
+actors, components and key actions. Renaming an actor, moving a strand or
+changing archive permissions keeps the version. Rule or geometry edits
+leave the earlier family in its own directory.
+Each family has a UUID marker held under a native
 exclusive file lock and one checksummed `heads` document.
 
 | Identity | Meaning inside the family |
@@ -349,7 +474,8 @@ at A's turn 1. Saving it is a fourth event at the same turn. If another
 branch records an identical cut, its payout and recording still have
 different identities. The Living clock advances only with a tick action.
 
-Each head and saved turn owns a complete independent value. It contains
+Each head and saved turn owns a complete independent value. In a fixed
+room it contains
 the project identity, courier position or landing anchor, bridge, cart,
 dispatch outcome and accepted payout, coin count, optional full Living
 calendar and named state, plus any imported observation. The sealed mark
@@ -361,11 +487,17 @@ last request returns the previous decision only with permission. Older or
 changed requests must refresh. Reopening never grants controls through a
 historical acknowledgement.
 
+An authored shape head contains each actor's visible flag and color, the
+version of its fixed scene and key program, a dialogue key and any note.
+The player rechecks access and the source fact before offering, selecting
+or displaying a protected line. A denied export replaces both texts and
+the condition with a fingerprint. Archive playback suppresses dialogue.
+These scenes have no courier, scripts, bodies or running clocks.
+
 The actor roots are projections of the stopped values. The room checks all
-three raw actor identities, the one control marker, transforms, visibility
+raw actor identities, the one control marker, transforms, visibility
 and the empty effects queue before admitting a turn. Historical sprites
-have no actor IDs, input, audio or gameplay logic. The room uses fixed
-built-in art. No solver, arbitrary VM, guest, plugin, external effect,
+have no actor IDs, input, audio or gameplay logic. No solver, arbitrary VM, guest, plugin, external effect,
 live device or network authority runs inside a cut. Authored controls are
 checked input mappings. Unsupported handlers and providers refuse Play
 and Build.
@@ -373,8 +505,9 @@ and Build.
 Every commit checks the entire family, including pinned marks of retired
 parents. It stages a full candidate on the same filesystem, flushes it,
 checks the predecessor again, replaces the document and syncs its directory
-on Unix. The document is limited to 8 MiB, with 1 KiB reserved for completing
-admitted transfers. The old and staged documents together use at most
+on Unix. The document is limited to 8 MiB, with admission checks for
+[recovery and pending deliveries](#full-families-and-recovery).
+The old and staged documents together use at most
 16 MiB plus the marker. Unrelated files and abandoned staging files remain
 untouched and may use additional space. Restore a verified copy into a
 separate profile if a family is unreadable. Even an interrupted first save
