@@ -9,6 +9,7 @@ use super::spec::{BodyType, ColliderSpec, RigidbodySpec};
 use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
+pub mod captured;
 mod corridor_valley;
 pub mod gatehouse;
 pub mod lily_pad;
@@ -20,7 +21,7 @@ pub mod terrarium;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 25] = [
+pub const SAMPLES: [&str; 27] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -45,6 +46,8 @@ pub const SAMPLES: [&str; 25] = [
     "corridor-valley",
     "sketched-valley",
     "gatehouse",
+    "captured-workshop",
+    "captured-outcrop",
     "terrarium",
 ];
 
@@ -53,7 +56,8 @@ pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
         | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
-        | "corridor-valley" | "sketched-valley" | "gatehouse" | "terrarium" => &[Mode::ThreeD],
+        | "corridor-valley" | "sketched-valley" | "gatehouse" | "captured-workshop"
+        | "captured-outcrop" | "terrarium" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -91,6 +95,8 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "corridor-valley" => corridor_valley::build(name, mode),
         "sketched-valley" => sketched_valley::build(name, mode),
         "gatehouse" => gatehouse::build(name, mode),
+        "captured-workshop" => captured::workshop(name, mode),
+        "captured-outcrop" => captured::outcrop(name, mode),
         "terrarium" => terrarium::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",

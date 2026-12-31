@@ -375,7 +375,8 @@ pub fn prepare_for_export(project: &Project, seal_workbench: bool) -> Project {
 }
 
 impl GamePack {
-    pub fn new(project: Project) -> Self {
+    pub fn new(mut project: Project) -> Self {
+        crate::captured::strip(&mut project);
         let mut pack = PACK_BASE;
         if project.systems.iter().any(|s| s.enabled) {
             pack = pack.max(PACK_SYSTEMS);

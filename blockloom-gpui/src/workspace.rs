@@ -985,6 +985,7 @@ impl Editor {
             ("editor.cutscenes", PanelId::Cutscenes, "Cutscenes", "video"),
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
+            ("editor.captures", PanelId::Captures, "Captures", "camera"),
             ("editor.creatures", PanelId::Creatures, "Creatures", "dna"),
         ] {
             let active = self.panel_visible_anywhere(&panel);

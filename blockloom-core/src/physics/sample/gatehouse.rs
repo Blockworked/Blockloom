@@ -32,23 +32,29 @@ const HALF: f32 = 0.15;
 /// How high the second floor is.
 const UP: f32 = 4.0;
 
-struct Works<'a> {
-    scene: &'a mut Scene,
-    library: &'a MaterialLibrary,
-    root: String,
-    machine: MachineSpec,
+pub(super) struct Works<'a> {
+    pub(super) scene: &'a mut Scene,
+    pub(super) library: &'a MaterialLibrary,
+    pub(super) root: String,
+    pub(super) machine: MachineSpec,
 }
 
 impl Works<'_> {
     /// Adds a kit as a part and answers its id.
-    fn kit(&mut self, kit: Kit, label: &str, at: [f32; 3], turn: f32) -> Result<String, String> {
+    pub(super) fn kit(
+        &mut self,
+        kit: Kit,
+        label: &str,
+        at: [f32; 3],
+        turn: f32,
+    ) -> Result<String, String> {
         let spot = Spot::new(Vec3::from(at), turn);
         let made = kits::add(self.scene, self.library, &self.root, kit, label, spot)?;
         kits::join(&mut self.machine, label, &made).ok_or_else(|| format!("{label} is no part"))
     }
 
     /// Something to work, from `place`.
-    fn control(
+    pub(super) fn control(
         &mut self,
         kit: Kit,
         label: &str,
@@ -64,7 +70,7 @@ impl Works<'_> {
         Ok(id)
     }
 
-    fn does(&mut self, id: &str) -> Option<&mut Does> {
+    pub(super) fn does(&mut self, id: &str) -> Option<&mut Does> {
         self.machine.part_mut(id).map(|p| &mut p.does)
     }
 
@@ -75,7 +81,7 @@ impl Works<'_> {
         id
     }
 
-    fn logic(&mut self, label: &str, op: LogicOp, inputs: &[(&str, &str)]) -> String {
+    pub(super) fn logic(&mut self, label: &str, op: LogicOp, inputs: &[(&str, &str)]) -> String {
         let logic = Logic {
             op,
             ..Logic::default()
@@ -91,7 +97,7 @@ impl Works<'_> {
         id
     }
 
-    fn place(&mut self, label: &str, at: [f32; 3]) -> String {
+    pub(super) fn place(&mut self, label: &str, at: [f32; 3]) -> String {
         let marker = kits::place_marker(&format!("{label} mark"), Vec3::from(at), &self.root);
         let actor = self.scene.add_actor(marker);
         let id = self.machine.fresh_id(label);
@@ -117,7 +123,7 @@ impl Works<'_> {
         id
     }
 
-    fn way(&mut self, from: &str, to: &str, when: &[(&str, &str)]) {
+    pub(super) fn way(&mut self, from: &str, to: &str, when: &[(&str, &str)]) {
         let id = self.machine.fresh_id(&format!("{from} to {to}"));
         self.machine.ways.push(Way {
             id,
@@ -130,7 +136,13 @@ impl Works<'_> {
     }
 
     /// A light over an opening that shows whether it can be walked through.
-    fn lamp(&mut self, label: &str, at: [f32; 3], part: &str, port: &str) -> Result<(), String> {
+    pub(super) fn lamp(
+        &mut self,
+        label: &str,
+        at: [f32; 3],
+        part: &str,
+        port: &str,
+    ) -> Result<(), String> {
         let id = self.kit(Kit::Lamp, label, at, 0.0)?;
         self.machine.wire((part, port), (&id, "in"));
         Ok(())
@@ -165,7 +177,7 @@ fn track() -> Corridor {
 }
 
 /// Blocks that let a player pick a crate up with F and put it down again.
-fn carried(name: &str) -> Vec<Arc<crate::blocks::Strand>> {
+pub(super) fn carried(name: &str) -> Vec<Arc<crate::blocks::Strand>> {
     let held = || {
         op(
             Op::Eq,

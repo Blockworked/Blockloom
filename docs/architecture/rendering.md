@@ -438,6 +438,11 @@ authored box stands in until the scene is ready, stays for OBJ/FBX or a file
 that won't load, and is always what the actor collides as. `ModelCache` keeps
 loaded files alive across rebuilds so an edit doesn't flash the box.
 
+An actor whose Material names an albedo texture has that drawn on its model in
+place of the file's own materials (`model::dress`), so a model's surface can be
+edited like any other. A Material with only a color leaves the model alone,
+and taking the texture away gives the file's own materials back.
+
 A model with an Animation component is driven by the same animator as 2D
 (`anim2d::step_animations`, on the fixed tick, in both dimensions): states,
 transitions, crossfades, markers, `when animation ends` and root motion. A 3D

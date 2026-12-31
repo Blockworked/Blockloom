@@ -155,6 +155,8 @@ impl Backend {
             watch_blocks: false,
             living_watch: Default::default(),
             machines: Default::default(),
+            captures: Default::default(),
+            captures_moved: 0,
             creatures: Default::default(),
             block_run: Default::default(),
             block_run_sent: None,

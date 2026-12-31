@@ -53,18 +53,18 @@ pub struct Trial {
 
 /// What the walker does this tick.
 #[derive(Resource, Default)]
-struct Walker {
+pub(crate) struct Walker {
     id: String,
     /// Somewhere to find its own way to.
     seek: Option<Vec3>,
     /// Straight there, for getting on and off things that move.
-    steer: Option<Vec3>,
+    pub(crate) steer: Option<Vec3>,
     ask: Option<Effect>,
     /// A crate it holds in front of it, and where.
     carry: Option<(String, Vec3)>,
 }
 
-fn drive(
+pub(crate) fn drive(
     engine: NonSend<Engine>,
     mut walker: ResMut<Walker>,
     mut effects: ResMut<PendingEffects>,
@@ -92,6 +92,15 @@ fn drive(
     {
         speed.linear = ((*to - here) * GRIP).clamp_length_max(8.0);
         speed.angular = Vec3::ZERO;
+    }
+}
+
+impl Walker {
+    pub(crate) fn of(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            ..default()
+        }
     }
 }
 
@@ -238,12 +247,13 @@ impl World {
             .and_then(|id| project.actor(&id).map(|a| a.placement().position))
             .ok_or("Its start has no actor to stand at: give the place one")?;
         let walker = walker(&mut project, start)?;
+        shapes(&project, dir.as_deref())?;
         blockloom_core::value::register_blockloom_operators();
         let (_tx, rx) = std::sync::mpsc::channel();
         let mut engine = Engine::new(rx, Mode::ThreeD);
         engine.vm.load(&project);
         engine.project = project;
-        engine.project_dir = dir;
+        (engine.project_dir, engine.cooks) = (dir, true);
         let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
         app.insert_resource(Walker {
             id: walker.clone(),
@@ -579,9 +589,24 @@ fn first(troubles: Vec<blockloom_core::machine::Trouble>) -> String {
     found.map_or("It doesn't work".into(), |t| t.message)
 }
 
+/// Says why the physics of a trial would be refused, since a world without
+/// any only stands still. It gets the shapes of model files ready as well.
+pub(crate) fn shapes(project: &Project, dir: Option<&Path>) -> Result<(), String> {
+    use blockloom_core::physics::PhysicsPlan;
+    use blockloom_core::physics::cook::{FolderCollision, Source};
+    let Some(dir) = dir else { return Ok(()) };
+    let lookup = FolderCollision::new(dir, Source::Cook);
+    let (mode, physics) = (project.world.mode, &project.physics);
+    let plan = PhysicsPlan::build_with(&project.actors, mode, physics, &lookup);
+    match plan.errors().next() {
+        Some(issue) => Err(issue.message.clone()),
+        None => Ok(()),
+    }
+}
+
 /// The project's player, made to find its own way, or a body like the stock
 /// one where there is none.
-fn walker(project: &mut Project, start: [f32; 3]) -> Result<String, String> {
+pub(crate) fn walker(project: &mut Project, start: [f32; 3]) -> Result<String, String> {
     use blockloom_core::physics::controller::CharacterControllerSpec;
     use blockloom_core::physics::motor::CharacterMotorSpec;
     let steered = |a: &Actor| {

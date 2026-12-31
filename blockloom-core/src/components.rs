@@ -74,6 +74,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Terrain",
     "Corridor",
     "Worldgen",
+    "Captured",
     "Machine",
     "Sprite",
     "Fracture",
@@ -532,6 +533,11 @@ pub enum ActorComponent {
     Worldgen {
         worldgen: Box<crate::worldgen::Worldgen>,
     },
+    /// What was adopted here from a capture of a real place. An editor's own
+    /// note, which no game carries. 3D only.
+    Captured {
+        captured: Box<crate::captured::Captured>,
+    },
     /// Doors, lifts, switches and stores joined into one working thing, with
     /// rules about what may happen when. 3D only.
     Machine {
@@ -626,6 +632,7 @@ impl ActorComponent {
             ActorComponent::Terrain { .. } => "Terrain",
             ActorComponent::Corridor { .. } => "Corridor",
             ActorComponent::Worldgen { .. } => "Worldgen",
+            ActorComponent::Captured { .. } => "Captured",
             ActorComponent::Machine { .. } => "Machine",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
@@ -1195,6 +1202,14 @@ impl Components {
     pub fn corridor_mut(&mut self) -> Option<&mut crate::corridor::Corridor> {
         match self.get_mut("Corridor") {
             Some(ActorComponent::Corridor { corridor }) => Some(corridor),
+            _ => None,
+        }
+    }
+
+    /// What was adopted from a capture onto the actor, if something was.
+    pub fn captured(&self) -> Option<&crate::captured::Captured> {
+        match first!(self, Captured) {
+            Some(ActorComponent::Captured { captured }) => Some(captured),
             _ => None,
         }
     }

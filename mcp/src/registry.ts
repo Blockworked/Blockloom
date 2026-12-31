@@ -34,6 +34,15 @@ const STRING_KINDS = new Set([
   "property target",
   "property path",
   "component type",
+  "path of a .blockcapture (list-captures)",
+  "piece id",
+  "piece id of before",
+  "id or name of an actor in the scene",
+  "offer id",
+  "wire id",
+  "part.input, such as gate.drive",
+  "part.output, such as lever.on",
+  "part id",
 ]);
 
 const OPEN_OBJECT = z.record(z.string(), z.unknown());
@@ -46,7 +55,7 @@ function proseToSchema(ty: string): z.ZodType {
   if (STRING_KINDS.has(ty)) return z.string();
   // A lone kebab-case word is a dropdown with one choice so far ("physics-playground").
   if (/^[a-z]+(-[a-z]+)+$/.test(ty)) return z.enum([ty]);
-  if (ty === "number") return z.number();
+  if (/^number\b/.test(ty) || ty === "degrees round") return z.number();
   if (ty === "array") return z.array(z.unknown());
   if (ty === "asset paths or folders to load at startup (JSON array)") return z.array(z.string());
   if (ty === "any value") return z.unknown();
@@ -54,7 +63,7 @@ function proseToSchema(ty: string): z.ZodType {
   if (ty === "#RRGGBB") return z.string().regex(/^#[0-9a-fA-F]{6}$/);
   if (ty === "[x, y, z]") return z.array(z.number());
   if (ty === "[[u, v]]" || ty === "[[x0, y0, x1, y1]]") return z.array(z.array(z.number()));
-  if (ty === "[source paths]" || ty === "[actor ids]" || ty === "[plugin ids]" || ty === "[key sequences]") return z.array(z.string());
+  if (ty === "[source paths]" || ty === "[actor ids]" || ty === "[plugin ids]" || ty === "[piece ids]" || ty === "[key sequences]") return z.array(z.string());
   if (ty === "[slot values]") return z.array(z.union([z.string(), z.number(), z.boolean()]));
   if (ty.startsWith("[")) return z.array(OPEN_OBJECT);
   if (ty.includes("object") || ty.startsWith("{")) return OPEN_OBJECT;

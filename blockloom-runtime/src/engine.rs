@@ -563,6 +563,9 @@ pub struct Engine {
     /// The open project's folder, which is where its assets and its built
     /// script libraries are. `None` until the editor says.
     pub project_dir: Option<PathBuf>,
+    /// Makes collision shapes from model files that have none yet, as a trial
+    /// outside the editor has to. A shipped game only reads what it came with.
+    pub cooks: bool,
     /// Each actor's loaded scripts, by actor id, in component order. Reopened
     /// on every rebuild, so a script edited and rebuilt between runs takes
     /// effect on the next Play.
@@ -782,6 +785,7 @@ impl Engine {
             starting: false,
             prewarm: false,
             project_dir: None,
+            cooks: false,
             scripts: HashMap::new(),
             scripts_started: HashSet::new(),
             script_events: Vec::new(),

@@ -41,6 +41,7 @@ impl Problem {
             "corridors" => "Corridors",
             "worldgen" => "World generation",
             "machines" => "Machines",
+            "captures" => "Captures",
             "creatures" => "Creatures",
             "scripts" => "Script",
             "blocks" => "Block",

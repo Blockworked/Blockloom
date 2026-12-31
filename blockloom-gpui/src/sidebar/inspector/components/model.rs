@@ -47,6 +47,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("VrWorn", "Worn in VR"),
             ("Moisture", "Moisture"),
             ("Machine", "Machine"),
+            ("Captured", "Captured place"),
             ("Conveyor", "Conveyor belt"),
             ("Hazard", "Hurt volume"),
             ("Emitter", "Particle emitter"),
@@ -59,6 +60,8 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
 pub(super) fn available(tag: &str, three: bool) -> bool {
     match tag {
         "Light2d" | "Parallax" | "Conveyor" | "Hazard" => !three,
+        // Only adopting a capture makes one.
+        "Captured" => false,
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
         | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" | "Machine" => three,
         // Baked by the desktop editor; a browser has nowhere to keep one.

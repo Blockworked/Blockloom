@@ -910,6 +910,65 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
             )?),
+            "list_captures" => commands::captures::list(state),
+            "create_capture" => {
+                commands::captures::create(state, app, &arg::<String>(&args, "name")?)
+            }
+            "read_capture" => commands::captures::read(state, &arg::<String>(&args, "capture")?),
+            "add_capture_files" => commands::captures::add_files(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "files")?,
+                arg(&args, "about")?,
+            ),
+            "edit_capture" => commands::captures::edit(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                &arg::<Value>(&args, "change")?,
+                arg(&args, "revision")?,
+            ),
+            "undo_capture" => {
+                commands::captures::undo(state, app, &arg::<String>(&args, "capture")?)
+            }
+            "work_out_capture" => {
+                commands::captures::work_out(state, app, &arg::<String>(&args, "capture")?)
+            }
+            "same_capture_piece" => commands::captures::same(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                &arg::<String>(&args, "piece")?,
+                arg::<Option<String>>(&args, "was")?.filter(|id| !id.is_empty()),
+            ),
+            "view_capture" => commands::captures::view(
+                state,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "look")?,
+            ),
+            "check_capture" => commands::captures::check_it(
+                state,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "body")?,
+            ),
+            "adopt_capture" => commands::captures::adopt(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "revision")?,
+                arg::<Option<Vec<String>>>(&args, "again")?.unwrap_or_default(),
+                arg::<Option<bool>>(&args, "plan")?.unwrap_or(false),
+            ),
+            "try_capture" => commands::captures::try_it(state, &arg::<String>(&args, "capture")?),
+            "capture_land_reference" => {
+                commands::captures::land_reference(state, &arg::<String>(&args, "capture")?)
+            }
+            "delete_capture" => to_json(commands::captures::delete(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+            )?),
             "create_machine" => to_json(commands::machines::create_machine(
                 state,
                 app,

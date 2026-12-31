@@ -171,6 +171,13 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             .into_iter()
             .map(|line| Problem::new("worldgen", "warning", line)),
     );
+    if let Some(dir) = s.project_dir() {
+        out.extend(
+            super::captures::troubles(project, dir)
+                .into_iter()
+                .map(|(severity, line)| Problem::new("captures", severity, line)),
+        );
+    }
     out.extend(
         super::machines::troubles(project)
             .into_iter()

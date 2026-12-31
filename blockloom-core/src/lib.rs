@@ -49,6 +49,7 @@ pub mod branches;
 pub mod build;
 pub mod build_control;
 pub mod camera2d;
+pub mod captured;
 pub mod change;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod checkout;
