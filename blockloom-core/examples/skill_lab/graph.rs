@@ -348,6 +348,49 @@ pub fn build(w: &Workshop, c: &Case, p: Policy) -> Project {
         },
     ]);
     strand(&mut helper, 0, steps);
+    // This ordinary playmode test also runs directly on the unmodified game pack.
+    let expected = w.choose(p, seen);
+    let result = if expected == goal {
+        all(vec![
+            is("terminal", "delivered"),
+            is("custody", goal.key()),
+            is("cargo", &w.parcel),
+            is("arrival", "arrived"),
+            is("board", "accepted"),
+            not(is("receipt", "none")),
+            eq(var("receipt"), var("ticket")),
+        ])
+    } else {
+        all(vec![
+            is("terminal", "refused"),
+            is("custody", "helper"),
+            is("receipt", "none"),
+        ])
+    };
+    strand(
+        &mut helper,
+        1800,
+        vec![
+            K::WhenTestRuns {
+                name: "Check service".into(),
+            },
+            K::WaitUntil {
+                condition: not(is("terminal", "running")),
+            },
+            verb(
+                "expect",
+                vec![
+                    all(vec![
+                        is("Skill Choice v1", expected.key()),
+                        result,
+                        eq(claim(), text("")),
+                    ]),
+                    text("Unexpected service outcome: inspect the selected routine and receipt"),
+                ],
+            ),
+            verb("pass_test", vec![]),
+        ],
+    );
     doc.actors.push(helper);
     doc
 }
