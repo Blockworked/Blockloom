@@ -435,6 +435,12 @@ pub fn apply_lifetimes(
                 engine.last_created.insert(actor.clone(), id.clone());
                 spawn_runtime_actor(&mut commands, &mut engine, dimension.0, made);
             }
+            Effect::Arrive { made } => {
+                if engine.entities.contains_key(&made.id) {
+                    continue;
+                }
+                spawn_runtime_actor(&mut commands, &mut engine, dimension.0, (**made).clone());
+            }
             Effect::DeleteActor { actor } => delete_actor(&mut commands, &mut engine, actor),
             Effect::SetParent { actor, parent } => {
                 set_parent(&mut engine, actor, parent, &mut transforms)
@@ -668,6 +674,7 @@ pub(crate) fn spawn_together(
     );
     for actor in new {
         if done.is_ok() {
+            engine.arrived.insert(actor.id.clone());
             engine.spawned.insert(actor.id.clone(), actor);
         } else {
             forget_actor(commands, engine, &actor.id);

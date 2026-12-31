@@ -20,6 +20,7 @@ use crate::queries::d3::World3;
 use crate::vr_player::HeldPairs;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
+use blockloom_core::components::ActorComponent;
 use blockloom_core::creature::body::{self, JOINT, Making};
 use blockloom_core::creature::mind::{Does, Seen};
 use blockloom_core::creature::plan::Pose;
@@ -36,14 +37,17 @@ use blockloom_core::physics::joints;
 use blockloom_core::physics::query::{
     QueryFilter, QueryRequest, QueryService, QueryShape, TriggerPolicy,
 };
+use blockloom_core::physics::spec::{BodyType, ColliderShape, ColliderSpec, RigidbodySpec};
 use blockloom_core::project::Actor;
-use blockloom_core::scene::Mode;
+use blockloom_core::scene::{Mode, Placement, Visual};
 use blockloom_core::vm::Effect;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// Bodies put together in one step.
 const AT_ONCE: usize = 3;
+/// Parts on screen at once. Whoever doesn't fit goes on without a body.
+const MOST_PIECES: usize = 600;
 /// Steps a new body is watched before it counts as sound.
 const WATCHED: u64 = 4;
 /// Steps after that in which a new body may still settle.
@@ -154,6 +158,8 @@ pub(crate) struct Bodies {
     all: BTreeMap<u32, Stand>,
     trials: BTreeMap<u64, Trial>,
     debris: Vec<Debris>,
+    /// What physics wouldn't have. It goes in the next step.
+    refused: Vec<String>,
     /// Why somebody near has no body.
     pub missing: BTreeMap<u32, String>,
     steps: u64,
@@ -275,10 +281,11 @@ impl Bodies {
         stands
             .chain(self.trials.values().flat_map(|t| &t.actors))
             .chain(self.debris.iter().flat_map(|d| &d.actors))
+            .chain(&self.refused)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.all.is_empty() && self.trials.is_empty() && self.debris.is_empty()
+        self.actors().next().is_none()
     }
 }
 
@@ -290,21 +297,39 @@ struct Site<'a, 'w, 's> {
     ours: std::collections::HashSet<String>,
     /// What fell off and lies about. It gives way.
     debris: Vec<String>,
+    /// What the worlds that follow this one are told.
+    news: Vec<Effect>,
 }
 
 impl Site<'_, '_, '_> {
     fn remove(&mut self, actors: Vec<String>) {
         crate::physics_install::uninstall(self.commands, actors.clone());
-        for actor in &actors {
-            crate::world::forget_actor(self.commands, self.engine, actor);
+        for actor in actors {
+            crate::world::forget_actor(self.commands, self.engine, &actor);
+            self.news.push(Effect::DeleteActor { actor });
         }
+    }
+
+    /// Puts parts into the run together, here and in the worlds that follow.
+    fn put(&mut self, new: Vec<Actor>, others: &[Actor]) -> Result<(), String> {
+        let news = new.iter().filter_map(|actor| {
+            let look = actor.visual()?.clone();
+            let place = actor.placement().clone();
+            let made = shown_to_others(&actor.id, &actor.name, look, place).into();
+            Some(Effect::Arrive { made })
+        });
+        let news: Vec<Effect> = news.collect();
+        crate::world::spawn_together(self.commands, self.engine, Mode::ThreeD, new, others)?;
+        self.news.extend(news);
+        Ok(())
     }
 
     fn loose(&self, id: &str) -> bool {
         self.ours.contains(id)
             || self.engine.actor(id).is_some_and(|actor| {
                 actor.components.character_controller().is_some()
-                    || (actor.components.rigidbody()).is_some_and(|b| b.body_type == rp_dynamic())
+                    || (actor.components.rigidbody())
+                        .is_some_and(|b| b.body_type == BodyType::Dynamic)
             })
     }
 
@@ -377,8 +402,34 @@ impl Site<'_, '_, '_> {
     }
 }
 
-fn rp_dynamic() -> blockloom_core::physics::spec::BodyType {
-    blockloom_core::physics::spec::BodyType::Dynamic
+/// A part as a world sees it that only follows: its look and something to
+/// bump into. What moves it and holds it together stays with the host.
+pub(crate) fn shown_to_others(id: &str, name: &str, look: Visual, place: Placement) -> Actor {
+    let shape = match &look {
+        Visual::Cuboid { size, .. } => Some(ColliderShape::Box { size: *size }),
+        Visual::Sphere { radius, .. } => Some(ColliderShape::Sphere { radius: *radius }),
+        Visual::Capsule { radius, height, .. } => Some(ColliderShape::Capsule {
+            radius: *radius,
+            height: *height,
+            axis: blockloom_core::physics::spec::Axis::Y,
+        }),
+        _ => None,
+    };
+    let mut actor = Actor::new(name, look);
+    actor.id = id.to_string();
+    actor.components.set_placement(place);
+    if let Some(shape) = shape {
+        actor.components.insert(ActorComponent::Rigidbody {
+            rigidbody: RigidbodySpec {
+                body_type: BodyType::Kinematic,
+                ..Default::default()
+            },
+        });
+        actor.components.insert(ActorComponent::Collider {
+            collider: ColliderSpec::new(shape),
+        });
+    }
+    actor
 }
 
 fn looks(engine: &Engine) -> impl Fn(&str) -> Option<blockloom_core::scene::Visual> + use<'_> {
@@ -438,7 +489,7 @@ fn build(
         );
     }
     let actors = limbs.into_iter().map(|l| l.actor).collect();
-    crate::world::spawn_together(site.commands, site.engine, Mode::ThreeD, actors, &[])?;
+    site.put(actors, &[])?;
     Ok(Stand {
         family: family.to_string(),
         owner: 0,
@@ -505,13 +556,7 @@ fn attach(
         .ok_or("What it grows on has no body")?;
     body::stand(&mut other, pose(live));
     let actor = limb.actor.clone();
-    crate::world::spawn_together(
-        site.commands,
-        site.engine,
-        Mode::ThreeD,
-        vec![limb.actor],
-        &[other],
-    )?;
+    site.put(vec![limb.actor], &[other])?;
     Ok(actor)
 }
 
@@ -532,8 +577,9 @@ pub(super) fn stage(
     if !living.left.is_empty() {
         let left = std::mem::take(&mut living.left);
         crate::physics_install::uninstall(&mut commands, left.clone());
-        for actor in &left {
-            crate::world::forget_actor(&mut commands, &mut engine, actor);
+        for actor in left {
+            crate::world::forget_actor(&mut commands, &mut engine, &actor);
+            effects.0.push(Effect::DeleteActor { actor });
         }
     }
     let Some(open) = &mut living.open else {
@@ -567,7 +613,9 @@ pub(super) fn stage(
         engine: &mut engine,
         commands: &mut commands,
         service: &service,
+        news: Vec::new(),
     };
+    site.remove(std::mem::take(&mut bodies.refused));
     let before = bodies.actors().count();
     bodies.sync(&mut world, near, &mut site, &places);
     bodies.trials(&mut world, near, &mut site, &places);
@@ -578,6 +626,7 @@ pub(super) fn stage(
     if bodies.steps % 8 == 1 || bodies.actors().count() != before || held.1.is_empty() {
         held.1 = bodies.groups();
     }
+    effects.0.append(&mut site.news);
     bodies.publish(&world);
 }
 
@@ -668,7 +717,7 @@ impl Bodies {
         let s = world.state();
         // Who is near, the nearest region first, as many as there is room for.
         let mut wanted: Vec<(u32, u32)> = Vec::new();
-        for (who, _) in &all.all {
+        for who in all.all.keys() {
             // It is being tried with one part more.
             if (self.trials.values()).any(|t| matches!(&t.of, Of::Lift { who: w, .. } if w == who))
             {
@@ -682,6 +731,11 @@ impl Bodies {
         }
         wanted.sort_by_key(|(who, _)| (!self.all.contains_key(who), *who));
         wanted.truncate(near.most);
+        let mut pieces = 0;
+        wanted.retain(|(who, _)| {
+            pieces += all.all[who].parts.len();
+            pieces <= MOST_PIECES
+        });
         let gone: Vec<u32> = self
             .all
             .keys()
@@ -1513,10 +1567,9 @@ impl Look<'_, '_, '_> {
 /// world, or taken down.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn measure(
-    mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut living: ResMut<Living>,
-    mut engine: NonSendMut<Engine>,
+    engine: NonSend<Engine>,
     constraints: Option<Res<Constraints>>,
     placed: Placed,
     colliders: Query<(), With<rp::RapierColliderHandle>>,
@@ -1682,10 +1735,5 @@ pub(super) fn measure(
             }
         }
     }
-    if !remove.is_empty() {
-        crate::physics_install::uninstall(&mut commands, remove.clone());
-        for actor in &remove {
-            crate::world::forget_actor(&mut commands, &mut engine, actor);
-        }
-    }
+    bodies.refused.append(&mut remove);
 }

@@ -1,8 +1,9 @@
 //! Bring a guest's local scene up to the last complete host snapshot.
 use super::{Effect, Engine};
 use bevy::color::{ColorToPacked, Srgba};
-use bevy::prelude::{Component, Entity};
+use bevy::prelude::{Component, Entity, Quat, Transform, Vec3};
 use blockloom_core::physics::controller::{self, ControllerProperty};
+use blockloom_core::scene::{Placement, Visual};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +51,11 @@ impl LiveColor {
 struct Presentation {
     name: String,
     created: bool,
+    /// The host put it together by itself, and this is all of its look.
+    #[serde(default)]
+    arrived: bool,
+    #[serde(default)]
+    visual: Option<Visual>,
     parent: Option<String>,
     speech: Option<String>,
     tint: Option<LiveColor>,
@@ -62,6 +68,8 @@ struct Actor {
     id: String,
     template: String,
     position: [f32; 3],
+    #[serde(default)]
+    placement: Placement,
     live: Presentation,
 }
 
@@ -81,6 +89,7 @@ fn structural_change(effect: &Effect) -> Option<&str> {
         | Effect::SetParent { actor: id, .. }
         | Effect::AttachComponent { actor: id, .. }
         | Effect::DetachComponent { actor: id, .. } => Some(id),
+        Effect::Arrive { made } => Some(&made.id),
         _ => None,
     }
 }
@@ -152,10 +161,16 @@ impl RecentEffects {
         let mut actors = Vec::with_capacity(state.actors.len());
         for a in state.actors.values() {
             let live = serde_json::from_slice(&a.appearance)?;
+            let stands = Transform {
+                translation: Vec3::from_slice(&a.pose[..3]),
+                rotation: Quat::from_slice(&a.pose[3..7]),
+                scale: Vec3::from_slice(&a.pose[7..10]),
+            };
             actors.push(Actor {
                 id: a.id.clone(),
                 template: a.template.clone(),
                 position: [a.pose[0], a.pose[1], a.pose[2]],
+                placement: crate::world::placement_of(&stands, [1.0; 3]),
                 live,
             });
         }
@@ -207,6 +222,20 @@ impl Roster {
                         actor: actor.template.clone(),
                         clone: id.clone(),
                         of: actor.template.clone(),
+                    });
+                } else if live.arrived && engine.actor(id).is_none() {
+                    let look = live.visual.clone().unwrap_or(Visual::Sphere {
+                        color: "#888888".into(),
+                        radius: 0.05,
+                    });
+                    repairs.push(Effect::Arrive {
+                        made: crate::living::bodies::shown_to_others(
+                            id,
+                            &live.name,
+                            look,
+                            actor.placement,
+                        )
+                        .into(),
                     });
                 } else if live.created && id == &actor.template && engine.actor(id).is_none() {
                     repairs.push(Effect::CreateActor {
@@ -379,6 +408,8 @@ mod tests {
                     appearance: serde_json::to_vec(&Presentation {
                         name: id.into(),
                         created: false,
+                        arrived: false,
+                        visual: None,
                         parent: None,
                         speech: Some("Ready".into()),
                         tint: None,
@@ -427,5 +458,47 @@ mod tests {
         assert_eq!(engine.speech["Lobby"], "Ready");
         assert!(matches!(repairs.as_slice(), [Effect::DeleteActor { actor }] if actor == "Coin"));
         assert!(recent.actors.is_empty());
+    }
+
+    #[test]
+    fn a_late_guest_is_brought_what_the_host_put_together() {
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(receiver, blockloom_core::scene::Mode::ThreeD);
+        let mut state = Snapshot {
+            scene: engine.project.active_scene().name.clone(),
+            tick: 3,
+            ..Default::default()
+        };
+        let mut pose = [0.; 16];
+        (pose[0], pose[1], pose[6]) = (2., 1., 1.);
+        pose[7..10].fill(1.);
+        state.actors.insert(
+            "leg".into(),
+            ActorState {
+                id: "leg".into(),
+                template: "leg".into(),
+                pose,
+                visible: true,
+                reset_tick: 0,
+                appearance: serde_json::to_vec(&serde_json::json!({
+                    "name": "Moss Leg", "created": true, "arrived": true, "parts": 0,
+                    "visual": Visual::Sphere { color: "#112233".into(), radius: 0.2 },
+                }))
+                .unwrap(),
+            },
+        );
+        let mut repairs = Vec::new();
+        let roster = RecentEffects::default().read(&state).unwrap().unwrap();
+        roster.catch_up(&mut engine, &mut repairs, |_| None);
+        let [Effect::Arrive { made }] = repairs.as_slice() else {
+            panic!("{repairs:?}")
+        };
+        assert_eq!((made.id.as_str(), made.name.as_str()), ("leg", "Moss Leg"));
+        assert_eq!(made.placement().position, [2., 1., 0.]);
+        assert!(matches!(
+            made.visual(),
+            Some(Visual::Sphere { radius: 0.2, .. })
+        ));
+        assert_eq!(made.components.colliders().count(), 1);
     }
 }

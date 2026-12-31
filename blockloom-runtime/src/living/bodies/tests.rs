@@ -1,12 +1,9 @@
 use super::*;
 use crate::simulation::headless;
-use blockloom_core::components::ActorComponent;
 use blockloom_core::creature::kits::{Kit, Stuff};
 use blockloom_core::creature::recipe::{BodyNeed, CreatureSpec, Family, Founders};
 use blockloom_core::living::spec::LivingSpec;
-use blockloom_core::physics::spec::{ColliderShape, ColliderSpec};
 use blockloom_core::project::Project;
-use blockloom_core::scene::Visual;
 use serde_json::{Value, json};
 use std::path::Path;
 

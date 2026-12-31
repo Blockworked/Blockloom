@@ -1144,6 +1144,7 @@ fn capture(
         let mut presentation = serde_json::json!({
             "name": actor.name, "visual": actor.visual(), "parent": e.parents.get(&id.0),
             "created": e.spawned.contains_key(&id.0) && !e.clones.contains_key(&id.0),
+            "arrived": e.arrived.contains(&id.0),
             "speech": e.speech.get(&id.0),
             "controller": blockloom_core::physics::controller::spec_of(&id.0).map(|s|s.enabled),
             "parts": crate::server::roster::parts(&e, &id.0),

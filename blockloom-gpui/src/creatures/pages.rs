@@ -663,21 +663,14 @@ impl CreaturesPanel {
     }
 
     fn measured(&self, measures: &Value) -> Div {
-        let mut out = vec![];
-        for (measure, label) in Self::measures(None) {
-            if let Some(n) = measures[&measure].as_i64() {
-                let (word, unit) = label.split_once(", ").unwrap_or((&label, ""));
-                out.push(format!("{word} {n} {unit}").trim().to_string());
-            }
-        }
-        self.line(out.join(", "), "textDim")
+        self.line(super::form::measured(measures), "textDim")
     }
 
     fn findings(&self, findings: &Value) -> Vec<AnyElement> {
         let all = findings.as_array().into_iter().flatten();
         all.map(|finding| {
             let (glyph, tone) = match finding["is"].as_str() {
-                Some("pass") => ("check", "success"),
+                Some("pass") => ("check", "accent"),
                 Some("fail") => ("x", "danger"),
                 _ => ("circle-help", "warning"),
             };
@@ -1064,7 +1057,7 @@ impl CreaturesPanel {
         let (words, tone) = match (line.gone, line.trouble.is_empty(), line.sound) {
             (true, ..) => (String::new(), "textDim"),
             (_, false, _) => (format!("Its body: {}", line.trouble), "warning"),
-            (_, _, true) => ("Physics holds every part it should have".into(), "success"),
+            (_, _, true) => ("Physics holds every part it should have".into(), "accent"),
             _ => (
                 "Nobody is near, so it has no body on screen".into(),
                 "textDim",
@@ -1165,7 +1158,7 @@ impl Render for CreaturesPanel {
             }
         };
         let note = (self.refused.clone().map(|why| (why, "danger")))
-            .or_else(|| self.said.clone().map(|said| (said, "success")));
+            .or_else(|| self.said.clone().map(|said| (said, "accent")));
         div()
             .track_focus(&self.focus)
             .flex()

@@ -1,6 +1,7 @@
 //! What the Creatures panel's fields read and write: a family's document as
 //! JSON, and rows of fields that each name a place in it. No drawing here.
 use blockloom_core::creature::mind::{Cue, Does, Mood, Until};
+use blockloom_core::creature::propose::Measure;
 use blockloom_core::creature::recipe::{
     Family, Founders, Gene, HoldKind, Num, PartSpec, Recipe, Role, Slot, Solid,
 };
@@ -170,7 +171,11 @@ pub(super) fn write(doc: &mut Value, field: &Field, raw: &str) -> Result<(), Str
                     .collect::<Result<_, _>>()?
             };
             // Empty is no turn and no way along, as the field says.
-            let all = if all.is_empty() { vec![json!(0); 3] } else { all };
+            let all = if all.is_empty() {
+                vec![json!(0); 3]
+            } else {
+                all
+            };
             if all.len() != 3 {
                 return Err(format!("{label}: write three numbers, such as 0, 100, 0"));
             }
@@ -748,6 +753,27 @@ pub(super) fn rows(
     }
 }
 
+/// What a body measures, the way one would say it.
+pub(super) fn measured(measures: &Value) -> String {
+    let all = Measure::ALL.into_iter().filter_map(|measure| {
+        let n = measures[measure.word()].as_i64()?;
+        let metres = n as f64 / 1000.0;
+        Some(match measure {
+            Measure::Leaves | Measure::Eyes if n == 0 => return None,
+            Measure::Height => format!("{metres:.2} m high"),
+            Measure::Width => format!("{metres:.2} m wide"),
+            Measure::Length => format!("{metres:.2} m long"),
+            Measure::Grams => format!("{metres:.1} kg"),
+            Measure::Speed => format!("walks {metres:.2} m a second"),
+            Measure::Cost => format!("takes {n} to grow"),
+            Measure::Parts | Measure::Feet | Measure::Eyes | Measure::Leaves => {
+                format!("{n} {}", measure.word())
+            }
+        })
+    });
+    all.collect::<Vec<_>>().join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -872,5 +898,16 @@ mod tests {
                 part.slots.len() + 1
             );
         }
+    }
+
+    #[test]
+    fn measures_read_like_words() {
+        let said = measured(&json!({
+            "parts": 19, "feet": 6, "eyes": 0, "height": 721, "grams": 21144, "speed": 1140, "cost": 50,
+        }));
+        assert_eq!(
+            said,
+            "19 parts, 6 feet, 0.72 m high, 21.1 kg, walks 1.14 m a second, takes 50 to grow"
+        );
     }
 }

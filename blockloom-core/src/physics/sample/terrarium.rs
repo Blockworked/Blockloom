@@ -208,13 +208,13 @@ fn board() -> Vec<crate::blocks::Strand> {
     vec![
         strand(0, show),
         key(
-            340,
+            620,
             "e",
             ask(vec![hurt], "It lost a limb. Watch it grow back."),
         ),
-        key(640, "f", ask(vec![feed], "It took 20 nectar.")),
+        key(1360, "f", ask(vec![feed], "It took 20 nectar.")),
         key(
-            940,
+            2100,
             "l",
             vec![K::IfElse {
                 condition: op(

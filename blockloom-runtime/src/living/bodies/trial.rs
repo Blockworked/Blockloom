@@ -5,13 +5,10 @@
 
 use super::*;
 use crate::simulation::headless;
-use blockloom_core::components::ActorComponent;
 use blockloom_core::creature::mind::{Cue, MindSpec, Mood, Until};
 use blockloom_core::creature::recipe::{BodyNeed, CreatureSpec, Family, Founders};
 use blockloom_core::living::spec::{KindSpec, LivingSpec, RegionSpec, ResourceSpec};
-use blockloom_core::physics::spec::{ColliderShape, ColliderSpec};
 use blockloom_core::project::Project;
-use blockloom_core::scene::Visual;
 use serde::Serialize;
 
 /// Seconds it is given to stand, to walk and to grow back.

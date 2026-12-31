@@ -58,8 +58,7 @@ fn a_guest_sees_whole_bodies_and_decides_nothing_about_them() {
     let parts = |host: &App| {
         let living = host.world().resource::<Living>();
         let world = lock(living.world().expect("the host runs it"));
-        let who = world.creatures().unwrap().all[&0].parts.len();
-        who
+        world.creatures().unwrap().all[&0].parts.len()
     };
     let whole = parts(&host);
     assert!(whole > 10);
@@ -75,6 +74,26 @@ fn a_guest_sees_whole_bodies_and_decides_nothing_about_them() {
             "{actor} {at} {}",
             here[actor]
         );
+    }
+
+    // Every part looks the same there and can be bumped into. What moves it
+    // stayed with the host.
+    let looks = |app: &App| {
+        let engine = app.world().non_send::<Engine>();
+        let mut seen = Vec::new();
+        for id in there.keys() {
+            let actor = engine.actor(id).unwrap();
+            seen.push((id.clone(), actor.visual().cloned().unwrap()));
+        }
+        seen
+    };
+    assert_eq!(looks(&host), looks(&guest));
+    let engine = guest.world().non_send::<Engine>();
+    for id in there.keys() {
+        let made = &engine.actor(id).unwrap().components;
+        assert_eq!(made.colliders().count(), 1);
+        assert_eq!(made.constraints().count(), 0);
+        assert!(made.character_motor().is_none());
     }
 
     // The host's world takes a leg off. The guest's own process has no world

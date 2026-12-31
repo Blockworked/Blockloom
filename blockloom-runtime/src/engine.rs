@@ -600,6 +600,9 @@ pub struct Engine {
     /// `create actor` block conjured. Looked up before the project, so the
     /// rest of the runtime asks one question to find any actor at all.
     pub spawned: Watched<Actor>,
+    /// Those of them the host put together by itself, like the parts of a
+    /// creature.
+    pub arrived: HashSet<String>,
     /// Authored actors as `set property` left them this run, looked up
     /// before the document. Cleared on every rebuild.
     live: Watched<Actor>,
@@ -795,6 +798,7 @@ impl Engine {
             document: 0,
             attached: Default::default(),
             spawned: Default::default(),
+            arrived: Default::default(),
             live: Default::default(),
             specs: Default::default(),
             clones: Default::default(),
@@ -902,6 +906,7 @@ impl Engine {
     /// Retiring an ID also retires the actor's cached component snapshot.
     pub(crate) fn forget_live_actor(&mut self, id: &str) {
         self.spawned.remove(id);
+        self.arrived.remove(id);
         self.live.remove(id);
         self.specs.get_mut().remove(id);
     }
