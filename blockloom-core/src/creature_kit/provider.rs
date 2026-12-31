@@ -1,4 +1,6 @@
 //! Optional assembly operations. The caller owns serialization and native effect dispatch.
+mod carving;
+pub use carving::{Host, hosts};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

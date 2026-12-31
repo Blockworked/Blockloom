@@ -19,7 +19,8 @@ fn main() -> Result<(), String> {
     let path = args
         .next()
         .ok_or("Missing provider: supply the trusted native VOXEL library path")?;
-    let require = args.next().as_deref() == Some("--require-actor");
+    let request = args.next();
+    let require = request.as_deref() == Some("--require-actor");
     let m = NativeModule::load(
         Path::new(&path),
         BTreeSet::from([Capability::ProjectStorage]),
@@ -28,6 +29,12 @@ fn main() -> Result<(), String> {
             .for_plugin("com.blockworked.voxel"),
     )?;
     let call = |op: &str, args: Value| m.call_json(op, &args).map_err(|e| format!("{op}: {e:?}"));
+    if request.as_deref() == Some("--cells") {
+        let file = args
+            .next()
+            .ok_or("Missing file: supply a baked cells.json")?;
+        return import_masks(&file, call);
+    }
     let mut provider = Assemblies(call);
     call(
         "world.start",
@@ -116,5 +123,56 @@ fn main() -> Result<(), String> {
     if require {
         return Err(ACTOR_LIMIT.into());
     }
+    Ok(())
+}
+
+fn import_masks(
+    file: &str,
+    call: impl Fn(&str, Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    use blockloom_core::creature_kit::provider::hosts;
+    use std::collections::BTreeMap;
+    let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
+    let art: BTreeMap<String, Vec<[i16; 3]>> =
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let mut provider = Assemblies(&call);
+    let mut cells = 0usize;
+    let mut hosts_checked = 0;
+    let mut full = 0usize;
+    let mut edits = 0;
+    for (role, samples) in &art {
+        let masks = hosts(samples)?;
+        call(
+            "world.start",
+            json!({"resources":[{"type_id":"world","payload":{"preset":"empty","size":[32,32,32]}}]}),
+        )?;
+        let origin = |k: &[i32; 3]| k.map(|n| n + 16);
+        for (key, mask) in &masks {
+            let at = origin(key);
+            let [x, y, z] = at;
+            let xy = json!({"x":x,"y":y,"z":z,"material":"stone"});
+            call("set", xy)?;
+            edits += provider
+                .sculpt(at, mask, "stone")
+                .map_err(|e| format!("{role} {e}"))?;
+            full += usize::from(mask.count() == 512);
+        }
+        let saved = call("world.save", json!({}))?;
+        call("world.restore", saved)?;
+        for (key, mask) in &masks {
+            let [x, y, z] = origin(key);
+            let contents = call("contents", json!({"x":x,"y":y,"z":z}))?;
+            if !mask.matches(&contents, "stone") {
+                return Err(format!("{role} lost {key:?}: check host save and restore"));
+            }
+            hosts_checked += 1;
+        }
+        cells += samples.len();
+    }
+    println!(
+        "{}",
+        json!({"roles":art.len(),"restored_hosts":hosts_checked,"solid":full,"carved":hosts_checked-full,
+        "subcells":cells,"edits":edits,"occupancy_only":true,"material":"stone","actor_custody":false})
+    );
     Ok(())
 }
