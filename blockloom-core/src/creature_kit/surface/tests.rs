@@ -154,6 +154,7 @@ fn reflected_mesh_and_column_samples_are_symmetric_and_triangles_point_out() {
     near.sort();
     far.sort();
     assert!(near == far);
+    assert!(a.facets(1.) == b.facets(-1.));
     assert!(a.outward() && b.outward());
     let mesh = load_mesh("slot.glb", &a.glb(s).unwrap(), &|_| None).unwrap();
     for index in mesh.indices.chunks_exact(3) {
@@ -204,6 +205,57 @@ fn disconnected_layers_and_an_off_host_stencil_cannot_replace_the_accepted_look(
             .contains("leaves its host")
     );
     rig.verify(&game, &[]).unwrap();
+}
+
+#[test]
+fn a_draw_moves_only_enabled_tips_without_baking_the_change_into_the_sections() {
+    let (mut book, rig, game) = example(Profile::Smooth);
+    let face = book.parts.get_mut("limb").unwrap();
+    let original = face.layers[0].rings.clone();
+    face.layers[0].bend = Some(Bend {
+        left: true,
+        limit: 36,
+        offset: 0,
+        locked: false,
+    });
+    face.protect_size = true;
+    let before = book.bake(&game, &rig).unwrap();
+    let draw = |b: &Book, seed| b.propose("limb", seed, Change::Detail).unwrap();
+    let edited = (1..50)
+        .map(|n| draw(&book, n))
+        .find(|b| b.parts["limb"].layers[0].bend.unwrap().offset != 0)
+        .unwrap();
+    let s = &edited.parts["limb"];
+    let offset = s.layers[0].bend.unwrap().offset;
+    assert!(offset.unsigned_abs() <= 36);
+    assert_eq!(s.stencil, book.parts["limb"].stencil);
+    assert_eq!((s.span, s.height), (100, 100));
+    assert_eq!(s.layers[0].rings, original);
+    assert_eq!(edited, draw(&book, s.seed));
+    assert_eq!(edited, draw(&draw(&book, 88), s.seed));
+    let model = Form::new(s, false).unwrap();
+    let knots = &model.strips[0].knots;
+    assert_eq!(knots[0][1], offset as f32 * 0.1);
+    assert_eq!(knots.last().unwrap(), original.last().unwrap());
+    let after = edited.bake(&game, &rig).unwrap();
+    assert_ne!(before.assets, after.assets);
+    let mut locked = edited.clone();
+    locked.parts.get_mut("limb").unwrap().layers[0]
+        .bend
+        .as_mut()
+        .unwrap()
+        .locked = true;
+    assert_eq!(
+        draw(&locked, 1234).parts["limb"].layers,
+        locked.parts["limb"].layers
+    );
+    let mut wrong = locked;
+    wrong.parts.get_mut("limb").unwrap().layers[0]
+        .bend
+        .as_mut()
+        .unwrap()
+        .offset = 37;
+    assert!(wrong.validate(&rig).unwrap_err().contains("invalid bend"));
 }
 
 mod edition;

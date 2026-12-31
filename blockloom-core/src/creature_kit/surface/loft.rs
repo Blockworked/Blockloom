@@ -12,6 +12,9 @@ fn tangent(d: f32, e: f32) -> f32 {
 fn interpolate(rings: &[Ring], i: usize, t: f32) -> Ring {
     let a = rings[i];
     let b = rings[i + 1];
+    if t == 1. {
+        return b;
+    }
     let d = b[0] - a[0];
     let mut result = [0.; 5];
     result[0] = a[0] + d * t;
@@ -52,9 +55,14 @@ impl Strip {
                     continue;
                 }
                 let mut r = interpolate(source, i, j as f32 / divisions as f32);
+                let fraction = (r[0] - source[0][0]) / (source.last().unwrap()[0] - source[0][0]);
                 r[0] *= s.span as f32 / 100.;
                 r[1] *= s.height as f32 / 100.;
                 r[3] *= s.height as f32 / 100.;
+                if let Some(bend) = layer.bend {
+                    let u = if bend.left { 1. - fraction } else { fraction };
+                    r[1] += f32::from(bend.offset) * 0.1 * u * u * (3. - 2. * u);
+                }
                 if reflected {
                     r[2] = -r[2]
                 }

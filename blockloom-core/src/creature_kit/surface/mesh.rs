@@ -1,5 +1,6 @@
 //! One mesh per moving slot. The renderer and collider read the same GLB.
 mod cells;
+mod filter;
 mod glb;
 use super::{
     loft::{Form, Strip},
@@ -36,6 +37,31 @@ impl Mesh {
                 let n = (v(1).position - v(0).position).cross(v(2).position - v(0).position);
                 n.dot(v(0).normal + v(1).normal + v(2).normal) > 0.
             })
+    }
+    #[cfg(test)]
+    pub(super) fn facets(&self, mirror: f32) -> Vec<[[i32; 5]; 3]> {
+        let mut facets: Vec<_> = self
+            .triangles
+            .values()
+            .flat_map(|t| t.chunks_exact(3))
+            .map(|t| {
+                let mut f: [_; 3] = std::array::from_fn(|i| {
+                    let v = self.vertices[t[i] as usize];
+                    [
+                        v.position.x,
+                        v.position.y,
+                        v.position.z * mirror,
+                        v.uv.x,
+                        v.uv.y,
+                    ]
+                    .map(|n| (n * 10000.).round() as i32)
+                });
+                f.sort();
+                f
+            })
+            .collect();
+        facets.sort();
+        facets
     }
     pub fn regions(&self) -> usize {
         self.triangles.len()
@@ -150,7 +176,8 @@ fn charts(form: &Form<'_>) -> Result<(Vec<Chart>, RgbaImage), String> {
                     j as f32 - chart.y as f32 + 0.5,
                 );
                 let p = chart_point(l, unit * span);
-                let [r, g, b] = bytes(form.sample(l, p, false));
+                let [r, g, b] =
+                    bytes(form.sample_with(l, p, false, |q| filter::coverage(q, p, l, unit, span)));
                 img.put_pixel(i, j, Rgba([r, g, b, 255]));
             }
         }
@@ -197,8 +224,14 @@ impl Form<'_> {
                         let start = first + i as u32 * steps;
                         let x = start + j;
                         let y = start + (j + 1) % steps;
-                        mesh.face(l.region, [x, y, x + steps]);
-                        mesh.face(l.region, [x + steps, y, y + steps]);
+                        // Reflect the diagonal too. UV interpolation must land on the same mark.
+                        if j < steps / 2 {
+                            mesh.face(l.region, [x, y, x + steps]);
+                            mesh.face(l.region, [x + steps, y, y + steps]);
+                        } else {
+                            mesh.face(l.region, [y, y + steps, x]);
+                            mesh.face(l.region, [y + steps, x + steps, x]);
+                        }
                     }
                 }
             }

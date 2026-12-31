@@ -258,6 +258,36 @@ impl Panel {
             );
         view
     }
+    fn bend(&self, cx: &Context<Self>) -> Div {
+        use blockloom_core::creature_kit::surface::Bend;
+        let p = self.painter();
+        let layer = &p.shown().layers[p.layer];
+        let mut view=stack().child(title("Layer bends")).child(self.layer_picker(cx))
+            .child(self.caption("Choose the end to lift or lower. New detail varies that end within the range. The other end stays at its authored position."))
+            .child(row().children([("Left tip",true),("Right tip",false)].map(|(name,left)|{
+                self.paint_button(name,layer.bend.is_some_and(|b|b.left==left),true,cx,move|s,p|{
+                    s.layers[p.layer].bend.get_or_insert(Bend{left,limit:10,offset:0,locked:false}).left=left;
+                })
+            })));
+        if let Some(b) = layer.bend {
+            view=view.child(self.dial("Range",format!("{:.1}",f32::from(b.limit)*0.1),cx,|s,p,d|{
+                let b=s.layers[p.layer].bend.as_mut().unwrap();
+                let amount=if p.fine {1}else{10};
+                b.limit=(i32::from(b.limit)+d*amount).clamp(1,500) as u16;
+            })).child(self.dial("Tip offset",format!("{:.1}",f32::from(b.offset)*0.1),cx,|s,p,d|{
+                let b=s.layers[p.layer].bend.as_mut().unwrap();
+                let amount=if p.fine {1}else{10};
+                b.offset+=(d*amount) as i16;
+            })).child(row().child(self.paint_button(if b.locked{"Unlock bend"}else{"Lock bend"},b.locked,true,cx,|s,p|{
+                let b=s.layers[p.layer].bend.as_mut().unwrap();
+                b.locked=!b.locked;
+            })).child(self.paint_button("Remove bend",false,true,cx,|s,p|s.layers[p.layer].bend=None)))
+            .child(self.caption("Lock this bend to keep the current offset. The size lock protects span and height separately."));
+        } else {
+            view = view.child(self.caption("This layer keeps its original contour."));
+        }
+        view
+    }
     pub(super) fn properties(&self, cx: &Context<Self>) -> Div {
         let p = self.painter();
         let unit = if p.book.profile == blockloom_core::creature_kit::Profile::Planar {
@@ -278,6 +308,7 @@ impl Panel {
                 Tab::Form => self.form_fields(cx),
                 Tab::Region => self.materials(cx),
                 Tab::Pattern => self.pattern(cx),
+                Tab::Bend => self.bend(cx),
             })
     }
 }

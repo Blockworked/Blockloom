@@ -73,6 +73,16 @@ fn tooth(x: f32) -> f32 {
 
 impl Form<'_> {
     pub fn sample(&self, l: &Strip, p: Vec2, flat: bool) -> Vec3 {
+        self.sample_with(l, p, flat, |q| if inside(q, p) { 1. } else { 0. })
+    }
+
+    pub(super) fn sample_with(
+        &self,
+        l: &Strip,
+        p: Vec2,
+        flat: bool,
+        coverage: impl FnOnce(&[[f32; 2]]) -> f32,
+    ) -> Vec3 {
         let m = &self.surface.materials[l.region];
         let r = l.ring(p.x);
         let h = ((p.y - r[1]) / r[3]).clamp(-1., 1.);
@@ -95,27 +105,31 @@ impl Form<'_> {
         let phase = hash(1, 2, seed);
         let broad = noise(x * 0.33, y * 0.59, seed);
         let fleck = noise(x * 1.13, y * 3.1, seed);
-        let (mut tone, mix) = match m.grain {
+        let (tone, mix) = match m.grain {
             Grain::Vane => {
                 // Directional barbs gather around the spine in small groups.
                 let k = x + (0.72 + 0.26 * phase) * y.abs() + 0.55 * broad + phase;
                 let band = noise(k * 0.78, y * 0.12, seed);
                 let fine = line(tooth(k), 0.39);
+                let barb = line(tooth(k * 1.37 - 0.22 * band), 0.33) * (0.3 + 0.7 * band);
                 let root = ease((u - 0.15) * 1.8);
                 let spine = line(y, 0.28) * root;
                 let fringe = ease((edge - 0.84) * 7.);
                 (
-                    0.84 + 0.13 * root + 0.18 * band - 0.052 * fine - 0.19 * fringe + 0.06 * h,
-                    0.38 * spine + 0.1 * fine + 0.62 * (1. - ease(u * 6.)) * broad,
+                    0.84 + 0.13 * root + 0.20 * band - 0.072 * fine - 0.065 * barb - 0.19 * fringe
+                        + 0.06 * h,
+                    0.48 * spine + 0.05 * fine + 0.10 * barb + 0.62 * (1. - ease(u * 6.)) * broad,
                 )
             }
             Grain::Keratin => {
                 let grain = noise(0.18 * x, y * 2.6, seed);
-                let worn = ease((edge - 0.78 + 0.14 * (fleck - 0.5)) * 7.);
+                let worn = ease((edge - 0.71 + 0.21 * (fleck - 0.5)) * 6.);
+                let scratch = line(tooth(x * 0.68 + 0.44 * y + 0.19 * broad), 0.18);
+                let scuff = scratch * ease((edge - 0.31) * 3.) * ease((grain - 0.33) * 3.);
                 let nick = ease((noise(x * 0.9, y * 0.3, seed.wrapping_add(1)) - 0.68) * 7.) * worn;
                 (
-                    0.93 + 0.1 * h + 0.085 * grain - 0.13 * nick,
-                    0.75 * worn + 0.19 * nick + 0.06 * grain,
+                    0.93 + 0.1 * h + 0.13 * grain - 0.36 * nick - 0.18 * scuff,
+                    0.86 * worn + 0.30 * scuff + 0.06 * grain,
                 )
             }
             Grain::Scale => {
@@ -146,17 +160,15 @@ impl Form<'_> {
                 0.12 * ease((edge - 0.8) * 5.),
             ),
         };
-        let mut color = rgb(m.base).lerp(rgb(m.edge), mix.clamp(0., 1.));
-        if let Some(stencil) = &self.surface.stencil
-            && inside(&stencil.points, p)
-        {
-            color = rgb(stencil.ink);
-            tone = 0.97 + 0.04 * broad + 0.025 * h;
+        let mut color = rgb(m.base).lerp(rgb(m.edge), mix.clamp(0., 1.)) * tone;
+        if let Some(stencil) = &self.surface.stencil {
+            let ink = rgb(stencil.ink) * (0.97 + 0.04 * broad + 0.025 * h);
+            color = color.lerp(ink, coverage(&stencil.points));
         }
         if flat {
-            tone *= 0.92 + 0.17 * (1. - h * h).sqrt() + 0.095 * h;
-            tone *= 1. - 0.36 * ease((edge - 0.81) * 6.);
+            color *= 0.92 + 0.17 * (1. - h * h).sqrt() + 0.095 * h;
+            color *= 1. - 0.36 * ease((edge - 0.81) * 6.);
         }
-        color * tone
+        color
     }
 }

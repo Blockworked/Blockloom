@@ -78,6 +78,9 @@ def exercise(app, bus, out, player, scale, reopen):
             click("Increase Span")
             click("Next")
             capture(out, bus, "span")
+            click("Layer bends")
+            click("Lock bend")
+            capture(out, bus, "bend")
             click("Colour")
             click("Material")
             click("Increase Texture scale")
@@ -114,7 +117,18 @@ def exercise(app, bus, out, player, scale, reopen):
         assert a["stencil"]["locked"] and a["stencil"] == b["stencil"]
         assert a["span"] + 5 == b["span"] and a["seed"] != b["seed"] == 25
         a.update(seed=25, span=b["span"])
-        assert original == updated
+        changed = 0
+        for i, (x, y) in enumerate(zip(a["layers"], b["layers"])):
+            if "bend" not in x:
+                continue
+            left, right = x["bend"], y["bend"]
+            assert abs(right["offset"]) <= left["limit"]
+            if i == 1:
+                left["locked"] = True
+            else:
+                changed += int(left["offset"] != right["offset"])
+                left["offset"] = right["offset"]
+        assert changed >= 2 and original == updated
     for file in ("recipe.json", "rig.json"):
         assert json.loads((new / file).read_text()) == json.loads((source / file).read_text())
     assert set(file.name for file in (new / "assets/creatures").iterdir()) - set(

@@ -13,6 +13,7 @@ enum Tab {
     Form,
     Region,
     Pattern,
+    Bend,
 }
 struct Revision {
     book: Book,
@@ -270,7 +271,9 @@ impl Panel {
         let p = self.painter();
         if p.alternative.is_some() {
             return stack()
-                .child(self.caption("Compare the change on this role. All other roles stay fixed."))
+                .child(
+                    self.caption("Compare this surface and its mirror. Other surfaces stay fixed."),
+                )
                 .child(
                     row()
                         .child(self.act("Before", p.before, true, cx, |p| p.before = true))
@@ -393,6 +396,7 @@ impl Panel {
                 (Tab::Form, "Shape"),
                 (Tab::Region, "Material"),
                 (Tab::Pattern, "Marking"),
+                (Tab::Bend, "Layer bends"),
             ]
             .map(|(tab, label)| {
                 self.act(label, p.tab == tab, active, cx, move |p| p.tab = tab)

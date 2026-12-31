@@ -51,6 +51,18 @@ pub struct Layer {
     pub name: String,
     pub region: usize,
     pub rings: Vec<Ring>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<Bend>,
+}
+
+/// The opposite end stays put. Offsets are in tenths of a centimetre or a drawing unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bend {
+    pub left: bool,
+    pub limit: u16,
+    pub offset: i16,
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,6 +195,15 @@ impl Book {
         let n = |field: &str| draw(seed as u64, &self.family, &format!("{path}/{field}"));
         if change != Change::Size {
             part.seed = seed;
+            for l in &mut part.layers {
+                if let Some(bend) = &mut l.bend
+                    && !bend.locked
+                {
+                    let limit = i32::from(bend.limit);
+                    let sample = n(&format!("layer/{}/bend", l.name)) % (2 * limit + 1) as u32;
+                    bend.offset = (sample as i32 - limit) as i16;
+                }
+            }
             if let Some(s) = &mut part.stencil
                 && !s.locked
             {
@@ -228,6 +249,14 @@ impl Surface {
         }
         let mut names = BTreeSet::new();
         for layer in &self.layers {
+            if let Some(b) = layer.bend
+                && (!(1..=500).contains(&b.limit) || b.offset.unsigned_abs() > b.limit)
+            {
+                return Err(format!(
+                    "layer {} has an invalid bend: set the range between 0.1 and 50 and keep the tip within it",
+                    layer.name
+                ));
+            }
             if !names.insert(&layer.name)
                 || bad(&layer.name)
                 || layer.region >= self.materials.len()
@@ -269,6 +298,7 @@ impl Surface {
             stencil: None,
             layers: vec![Layer {
                 name: "Contour".into(),
+                bend: None,
                 region: 0,
                 rings: [-1., -0.7, 0., 0.7, 1.]
                     .map(|s: f32| {
