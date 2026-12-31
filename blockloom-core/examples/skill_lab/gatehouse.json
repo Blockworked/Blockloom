@@ -1,0 +1,19 @@
+{
+  "version": 1, "authority": "single-host",
+  "helper": "Keeper", "parcel": "Brass-key",
+  "left": {"station":"West-lock","job":"open-west","speed":260,"switch_at":44},
+  "right": {"station":"East-lock","job":"open-east","speed":280,"switch_at":55},
+  "observe_mark":true, "observe_phase":true,
+  "permitted":[true,true], "budget":190, "reverse_recipe":true,
+  "fallback":"Wait", "manual":["Right","Left","Left","Right"],
+  "practice":[
+    {"lineage":"postern","distance":128,"radius":5,"walls":[[0,50,72,24]],"window":146},
+    {"lineage":"bailey","distance":170,"radius":8,"walls":[[-112,8,18,100]],"window":154}
+  ],
+  "evaluation":[
+    {"lineage":"keep","distance":200,"radius":11,"walls":[[122,-12,26,118],[-116,-10,26,118]],"window":162},
+    {"lineage":"drawbridge","distance":236,"radius":12,"walls":[[132,-36,28,160],[-158,12,32,110]],"window":175}
+  ],
+  "play":{"lineage":"arch","distance":182,"radius":9,"walls":[[105,6,24,130]],"window":169},
+  "signal":0
+}

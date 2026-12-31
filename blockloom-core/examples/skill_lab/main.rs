@@ -141,9 +141,10 @@ fn main() -> Result<()> {
     let root = Path::new(dir);
     let player = fs::canonicalize(runtime)?;
     if !root.try_exists()? {
-        println!("Choose a starter to copy into your own practice folder. orchard");
+        println!("Choose a starter to copy into your own practice folder. orchard | gatehouse");
         let template = match input()?.as_str() {
             "orchard" => include_str!("orchard.json"),
+            "gatehouse" => include_str!("gatehouse.json"),
             _ => return Ok(()),
         };
         fs::create_dir(root)?;

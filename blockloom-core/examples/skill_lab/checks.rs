@@ -11,7 +11,7 @@ use std::path::Path;
 
 pub fn check(player: &Path) -> Result<()> {
     use Fault::*;
-    for data in [include_str!("orchard.json")] {
+    for data in [include_str!("orchard.json"), include_str!("gatehouse.json")] {
         let w: Workshop = serde_json::from_str(data)?;
         w.validate()?;
         let mut bad = w.clone();
