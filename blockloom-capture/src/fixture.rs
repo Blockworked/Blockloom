@@ -8,7 +8,7 @@ use crate::spec::{Basis, Capture, Shot, SizeFrom, Source};
 use crate::view::{Depth, Photo, View, each};
 use crate::work::Ready;
 use glam::{DVec2, DVec3};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 type Look = fn(DVec3) -> [f64; 3];
 
@@ -179,11 +179,11 @@ impl Solid {
                     return None;
                 }
                 while t < end {
-                    let next = t + (gap * 0.45).max(0.002);
+                    let next = t + (gap * 0.85).max(0.003);
                     let then = far(o + d * next);
                     if then <= 0.0 {
                         let (mut lo, mut hi) = (t, next);
-                        for _ in 0..30 {
+                        for _ in 0..20 {
                             let mid = (lo + hi) / 2.0;
                             if far(o + d * mid) > 0.0 {
                                 lo = mid
@@ -672,20 +672,92 @@ pub fn workshop_poses(count: usize) -> Vec<Pose> {
         .collect()
 }
 
+fn hill(x: f64, z: f64) -> f64 {
+    2.6 * libm::exp(-((x + 5.0) * (x + 5.0) + (z + 5.5) * (z + 5.5)) / 26.0)
+}
+
+/// Something slow to work out, kept on a grid and read between its corners.
+struct Kept {
+    lo: DVec3,
+    step: f64,
+    size: [usize; 3],
+    all: Vec<f32>,
+}
+
+impl Kept {
+    fn new(lo: [f64; 3], hi: [f64; 3], step: f64, of: impl Fn(DVec3) -> f64 + Sync) -> Self {
+        let size = [0, 1, 2].map(|a| ((hi[a] - lo[a]) / step).ceil() as usize + 1);
+        let lo = DVec3::from(lo);
+        let rows = each((0..size[1] * size[2]).collect(), |n| {
+            let (y, z) = (n % size[1], n / size[1]);
+            let at = |x: usize| lo + DVec3::new(x as f64, y as f64, z as f64) * step;
+            (0..size[0]).map(|x| of(at(x)) as f32).collect::<Vec<_>>()
+        });
+        let all = rows.concat();
+        Self {
+            lo,
+            step,
+            size,
+            all,
+        }
+    }
+
+    fn at(&self, p: DVec3) -> Option<f64> {
+        let q = (p - self.lo) / self.step;
+        let (mut near, mut part) = ([0; 3], [0.0; 3]);
+        for a in 0..3 {
+            if !(q[a] >= 0.0 && q[a] <= (self.size[a] - 1) as f64) {
+                return None;
+            }
+            near[a] = (q[a] as usize).min(self.size[a].max(2) - 2);
+            part[a] = (q[a] - near[a] as f64) as f32;
+        }
+        let [x, y, z] = near;
+        let [w, h, d] = self.size;
+        let get =
+            |x: usize, y: usize, z: usize| self.all[(z.min(d - 1) * h + y.min(h - 1)) * w + x];
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let row = |y, z| mix(get(x, y, z), get(x + 1, y, z), part[0]);
+        let flat = |z| match h {
+            1 => row(0, z),
+            _ => mix(row(y, z), row(y + 1, z), part[1]),
+        };
+        Some(f64::from(mix(flat(z), flat(z + 1), part[2])))
+    }
+}
+
 /// How high the outcrop's open ground lies, before its rocks.
 pub fn meadow(x: f64, z: f64) -> f64 {
-    let hill = 2.6 * libm::exp(-((x + 5.0) * (x + 5.0) + (z + 5.5) * (z + 5.5)) / 26.0);
+    static LAND: OnceLock<Kept> = OnceLock::new();
+    let land = LAND.get_or_init(|| {
+        let edge = 17.0;
+        Kept::new([-edge, 0.0, -edge], [edge, 0.0, edge], 0.06, |p| {
+            rolling(p.x, p.z)
+        })
+    });
+    land.at(DVec3::new(x, 0.0, z))
+        .unwrap_or_else(|| rolling(x, z))
+}
+
+fn rolling(x: f64, z: f64) -> f64 {
     let roll = 0.9 * noise(DVec3::new(x * 0.16 + 3.0, 0.0, z * 0.16 + 9.0));
     let bump = 0.12 * rough(DVec3::new(x * 0.9, 4.0, z * 0.9));
-    hill + roll + bump - 0.6
+    hill(x, z) + roll + bump - 0.6
 }
 
 fn meadow_far(p: DVec3) -> f64 {
+    // Well over the highest it can be here, how high is near enough.
+    let over = p.y - hill(p.x, p.z) - 0.9 - 0.12 + 0.6;
+    if over > 0.25 {
+        return over * 0.72;
+    }
     (p.y - meadow(p.x, p.z)) * 0.72
 }
 
-fn slab_far(p: DVec3, at: DVec3, half: DVec3, tilt: f64, round: f64) -> f64 {
-    let q = about(DVec3::new(0.0, 0.0, 1.0), -tilt) * (p - at);
+/// `tilt` is the sine and the cosine of how far it leans.
+fn slab_far(p: DVec3, at: DVec3, half: DVec3, [s, c]: [f64; 2], round: f64) -> f64 {
+    let q = p - at;
+    let q = DVec3::new(q.x * c + q.y * s, q.y * c - q.x * s, q.z);
     let d = q.abs() - half + DVec3::splat(round);
     d.max(DVec3::ZERO).length() + d.max_element().min(0.0) - round
 }
@@ -696,26 +768,33 @@ fn ledge_far(p: DVec3) -> f64 {
         p,
         DVec3::new(-0.5, 0.5, 0.0),
         DVec3::new(1.5, 1.5, 1.6),
-        0.08,
+        [0.079_914_7, 0.996_801_7],
         0.35,
     );
     let cap = slab_far(
         p,
         DVec3::new(0.35, 2.05, 0.1),
         DVec3::new(2.25, 0.55, 1.8),
-        -0.05,
+        [-0.049_979_2, 0.998_750_3],
         0.3,
     );
     let rock = foot.min(cap);
     if rock > 0.6 {
         return rock - 0.25;
     }
-    rock + 0.22 * (rough(p * 1.4) - 0.5) + 0.05 * (noise(p * 6.0) - 0.5)
+    static WORN: OnceLock<Kept> = OnceLock::new();
+    let worn = |p: DVec3| 0.22 * (rough(p * 1.4) - 0.5) + 0.05 * (noise(p * 6.0) - 0.5);
+    let kept = WORN.get_or_init(|| Kept::new([-3.2, -2.2, -3.2], [3.2, 3.6, 3.2], 0.08, worn));
+    rock + kept.at(p).unwrap_or_else(|| worn(p))
 }
 
 fn boulder_far(p: DVec3) -> f64 {
     let q = p / DVec3::new(0.62, 0.45, 0.52);
-    ((q.length() - 1.0) * 0.45) + 0.09 * (rough(p * 2.6) - 0.5)
+    let far = (q.length() - 1.0) * 0.45;
+    if far > 0.3 {
+        return far - 0.05;
+    }
+    far + 0.09 * (rough(p * 2.6) - 0.5)
 }
 
 fn grass(p: DVec3) -> [f64; 3] {
@@ -791,7 +870,12 @@ pub fn outcrop_poses(count: usize) -> Vec<Pose> {
             let a = std::f64::consts::TAU * (n as f64 + 0.5) / count as f64 * 2.0;
             let far = if n < count / 2 { 5.6 } else { 7.4 };
             let (x, z) = (far * libm::cos(a), far * libm::sin(a));
-            let high = if n < count / 2 { 1.7 } else { 3.1 };
+            // Every other one near by is held up on a pole, to see on top.
+            let high = match (n < count / 2, n % 2) {
+                (true, 0) => 1.7,
+                (true, _) => 4.2,
+                _ => 3.1,
+            };
             let at = DVec3::new(x, meadow(x, z).max(0.0) + high, z);
             let to = [[-0.4, 0.9, -1.0], [0.8, 0.2, 0.8], [-1.2, 0.4, 0.4]][n % 3];
             Pose::looking(at, DVec3::from(to))

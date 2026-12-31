@@ -3,14 +3,18 @@
 //! they saw nothing.
 
 use crate::draw::{NOTHING, draw, plain};
+use crate::spec::Region;
 use crate::view::View;
 use crate::work::Piece;
-use glam::{DVec2, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Score {
     pub id: String,
+    /// How many spots its depth says something about. With none, only its
+    /// colors were compared.
+    pub spots: u32,
     /// Share of what the shot saw that something was made of.
     pub there: f32,
     /// How far off that is, for half of it and for nine in ten, in metres.
@@ -20,12 +24,15 @@ pub struct Score {
     pub right: f32,
     /// Share where something stands in air the shot looked through.
     pub false_solid: f32,
-    /// Share of the picture that is its author's word.
+    /// Share of what the shot saw that is its author's word here. Nothing
+    /// above counts it, for nobody claimed to have seen it.
     pub word: f32,
-    /// How close the colours are, in decibels, where it was seen. 0 is no
+    /// How far off half of that is, in metres.
+    pub word_half: f32,
+    /// How close the colors are, in decibels, where it was seen. 0 is no
     /// photo.
     pub color: f32,
-    /// The same if every pixel were the photo's own middle colour.
+    /// The same if every pixel were the photo's own middle color.
     pub blank: f32,
 }
 
@@ -41,7 +48,7 @@ pub fn all(pieces: &[Piece]) -> (Vec<[Vec3; 3]>, Vec<(u32, u32)>) {
     (triangles, of)
 }
 
-/// The colour a piece has at a spot of one of its triangles.
+/// The color a piece has at a spot of one of its triangles.
 pub fn color(piece: &Piece, t: usize, [u, v]: [f32; 2]) -> [f32; 3] {
     if let Some(rgb) = paint(&piece.paint) {
         return rgb;
@@ -64,7 +71,9 @@ pub fn paint(text: &str) -> Option<[f32; 3]> {
     Some([(v >> 16) as f32, ((v >> 8) & 255) as f32, (v & 255) as f32])
 }
 
-pub fn score(view: &View, pieces: &[Piece], cell: f32) -> Score {
+/// Holds a shot against the pieces, as far as the part that was worked on
+/// goes.
+pub fn score(view: &View, pieces: &[Piece], cell: f32, part: &Region) -> Score {
     let (triangles, of) = all(pieces);
     let mut out = Score {
         id: view.id.clone(),
@@ -75,7 +84,8 @@ pub fn score(view: &View, pieces: &[Piece], cell: f32) -> Score {
     {
         let lens = plain(&view.deep);
         let canvas = draw(&lens, &view.pose, &triangles, false);
-        let (mut offs, mut seen, mut right, mut wrong, mut word) = (vec![], 0u32, 0u32, 0u32, 0u32);
+        let (mut offs, mut words) = (vec![], vec![]);
+        let (mut seen, mut right, mut wrong) = (0u32, 0u32, 0u32);
         for y in 0..lens.size[1] {
             for x in 0..lens.size[0] {
                 // The same way through a lens that bends and one that doesn't.
@@ -89,6 +99,11 @@ pub fn score(view: &View, pieces: &[Piece], cell: f32) -> Score {
                 if jump > truth * 0.1 {
                     continue;
                 }
+                let spot = lens.ray(px).map(|r| view.pose.out(r * f64::from(truth)));
+                let inside = |p: DVec3| (0..3).all(|a| p[a] > part.lo[a] && p[a] < part.hi[a]);
+                if !spot.is_some_and(inside) {
+                    continue;
+                }
                 seen += 1;
                 let n = (y * lens.size[0] + x) as usize;
                 let made = canvas.deep[n];
@@ -96,24 +111,30 @@ pub fn score(view: &View, pieces: &[Piece], cell: f32) -> Score {
                     continue;
                 }
                 let (p, t) = of[canvas.which[n] as usize];
-                word += u32::from(pieces[p as usize].model.authored[t as usize]);
                 let slack = 3.0 * (cell + view.doubt(truth.into()) as f32);
                 let off = (made - truth).abs();
+                if pieces[p as usize].model.authored[t as usize] {
+                    words.push(off);
+                    continue;
+                }
                 offs.push(off);
                 right += u32::from(off < slack);
                 wrong += u32::from(made < truth - slack);
             }
         }
-        let share = |n: u32| n as f32 / seen.max(1) as f32;
-        offs.sort_by(f32::total_cmp);
-        let at = |q: f32| {
-            offs.get(((offs.len().max(1) - 1) as f32 * q) as usize)
-                .copied()
-                .unwrap_or(0.0)
+        let claimed = seen - words.len() as u32;
+        let share = |n: usize| n as f32 / claimed.max(1) as f32;
+        let at = |all: &mut Vec<f32>, q: f32| {
+            all.sort_by(f32::total_cmp);
+            let n = ((all.len().max(1) - 1) as f32 * q) as usize;
+            all.get(n).copied().unwrap_or(0.0)
         };
-        out.there = share(offs.len() as u32);
-        (out.half, out.most) = (at(0.5), at(0.9));
-        (out.right, out.false_solid, out.word) = (share(right), share(wrong), share(word));
+        out.spots = seen;
+        out.there = share(offs.len());
+        (out.right, out.false_solid) = (share(right as usize), share(wrong as usize));
+        (out.half, out.most) = (at(&mut offs, 0.5), at(&mut offs, 0.9));
+        out.word = words.len() as f32 / seen.max(1) as f32;
+        out.word_half = at(&mut words, 0.5);
     }
     if let Some(photo) = &view.photo {
         let lens = plain(&view.lens.sized(view.lens.size.map(|v| (v / 2).max(1))));

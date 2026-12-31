@@ -6,7 +6,7 @@ use crate::calibrate::Standing;
 use crate::show::solid;
 use crate::surface::distance;
 use crate::view::View;
-use crate::work::{Piece, Proxy, Worked};
+use crate::work::{Names, Piece, Proxy, Worked};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,6 +59,8 @@ pub struct Passage {
     pub piece: String,
     pub opening: usize,
     pub middle: Vec3,
+    /// The floor right in it, or its lower rim where there is none.
+    pub foot: Vec3,
     pub clear: [f32; 2],
     pub authored: bool,
     pub way: Way,
@@ -166,7 +168,13 @@ fn through(views: &[&View], p: Vec3, cell: f32) -> bool {
 }
 
 /// `views` may be the ones kept out as well: they saw what was empty too.
-pub fn check(worked: &Worked, pieces: &[Piece], views: &[&View], body: &Body) -> Checked {
+pub fn check(
+    worked: &Worked,
+    names: &Names,
+    pieces: &[Piece],
+    views: &[&View],
+    body: &Body,
+) -> Checked {
     let solids = Solids::new(pieces);
     let mut out = Checked::default();
     for piece in pieces.iter().filter(|p| !p.skip) {
@@ -175,7 +183,7 @@ pub fn check(worked: &Worked, pieces: &[Piece], views: &[&View], body: &Body) ->
             .iter()
             .filter(|p| through(views, **p, worked.cell))
             .count();
-        let own = worked.ids.iter().position(|id| *id == piece.id);
+        let own = names.ids.iter().position(|id| *id == piece.id);
         let mut bare = (0, 0);
         if let Some(own) = own {
             let slack = worked.cell * 1.5 + piece.spread;
@@ -206,6 +214,11 @@ pub fn check(worked: &Worked, pieces: &[Piece], views: &[&View], body: &Body) ->
                     opening: k,
                     middle: slab.face.put(middle),
                     clear: opening.clear.to_array(),
+                    foot: {
+                        let from = foot + Vec3::Y * body.step;
+                        let down = solids.below(from, body.step * 2.0 + 0.05);
+                        down.map_or(foot, |down| from - Vec3::Y * down)
+                    },
                     authored: opening.authored,
                     way: pass(
                         &solids,

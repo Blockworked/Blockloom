@@ -196,6 +196,8 @@ mod volumes;
 )]
 mod vr_player;
 mod vr_seen;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod walkthrough;
 mod watched;
 mod water;
 mod weather2d;
@@ -329,6 +331,10 @@ pub fn run_process() {
             #[cfg(not(target_os = "android"))]
             if args.get(1).is_some_and(|a| a == "--try-machine") {
                 std::process::exit(machines::trial::main(&args));
+            }
+            #[cfg(not(target_os = "android"))]
+            if args.get(1).is_some_and(|a| a == "--try-walk") {
+                std::process::exit(walkthrough::main(&args));
             }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));
@@ -1124,7 +1130,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         .add_systems(
             Update,
             (
-                model::watch_models,
+                (model::watch_models, model::dress),
                 (model::remask, model::pause_rigs, model::drive_animations).chain(),
                 (
                     light_probes::start_bakes,

@@ -11,6 +11,7 @@ pub enum PanelReply {
     Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
     Machines(u64, Result<Value, String>),
+    Captures(u64, Result<Value, String>),
     Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
     Scene(u64, Result<Value, String>),
@@ -295,6 +296,21 @@ pub fn start(
                             PanelReply::Assets(token, result)
                         } else {
                             PanelReply::Plugins(token, result)
+                        });
+                    }
+                }
+                Ok((name, mut args)) if args.get("_captures").is_some() => {
+                    let taken = args.as_object_mut().and_then(|a| a.remove("_captures"));
+                    let token = taken.and_then(|v| v.as_u64()).unwrap_or_default();
+                    // Raw photos are read for nearly all of these.
+                    let quick = ["edit_capture", "undo_capture", "create_capture"];
+                    if quick.contains(&name) {
+                        panel = Some(PanelReply::Captures(token, backend.dispatch(name, args)));
+                    } else {
+                        let (worker, sent) = (backend.clone(), published.clone());
+                        std::thread::spawn(move || {
+                            let result = worker.dispatch(name, args);
+                            let _ = sent.send(PanelReply::Captures(token, result));
                         });
                     }
                 }

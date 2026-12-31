@@ -245,6 +245,10 @@ and installs only the bridge beside the editor.
   along it, the baked picture and solid, and what movement (`Track`), worldgen
   (`Footprint`) and navigation (`Network`) read. No Bevy and no I/O. See
   Corridors in `docs/architecture/corridors.md`.
+- **`blockloom-capture`** - photos, depth maps and scans of a real place worked
+  out into pieces an author can correct: calibration, depth, surfaces, openings,
+  textures and the checks. No Bevy, no I/O, and only the editor links it - see
+  `docs/architecture/captures.md`.
 - **`blockloom-worldgen`** - world generation for any kind of world: `.blockgen`
   graphs (noise, climate, biomes, regions, caves, rivers, corridors, props and
   structures from a seed), the editor's source and catalog, and fitting one to
@@ -394,6 +398,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/physics.md` (Physics): Physics document, Physics runtime, Physics queries, Physics inspector, Character controller, Character motor and input actions, Player camera, presets and profiles, Constraints and integration, Upgrade, samples and shipping, Doorways between turned rooms.
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
+- `docs/architecture/captures.md` (Captures): The crate, What is claimed, Where the raw files are, Adopting, In the editor, Not here yet, The samples.
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.

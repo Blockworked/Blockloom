@@ -6,7 +6,7 @@
 use crate::camera::{Lens, LensKind};
 use crate::spec::Region;
 use crate::view::{Depth, View, each};
-use glam::{DVec2, DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::sync::Arc;
 
 /// Photos are worked with about this wide.
@@ -41,16 +41,16 @@ impl Grey {
         })
     }
 
-    fn near(&self, px: DVec2) -> Option<f32> {
+    fn near(&self, px: Vec2) -> Option<f32> {
         let (x, y) = (px.x - 0.5, px.y - 0.5);
-        if x < 0.0 || y < 0.0 {
+        if !(x >= 0.0 && y >= 0.0) {
             return None;
         }
         let (i, j) = (x as usize, y as usize);
         if i + 1 >= self.size[0] || j + 1 >= self.size[1] {
             return None;
         }
-        let (u, v) = (x.fract() as f32, y.fract() as f32);
+        let (u, v) = (x.fract(), y.fract());
         let at = |i: usize, j: usize| self.light[j * self.size[0] + i];
         let top = at(i, j) * (1.0 - u) + at(i + 1, j) * u;
         let low = at(i, j + 1) * (1.0 - u) + at(i + 1, j + 1) * u;
@@ -102,7 +102,8 @@ fn others(views: &[&View], n: usize, mid: f64) -> Vec<usize> {
     let mut out: Vec<(f64, usize)> = views
         .iter()
         .enumerate()
-        .filter(|(o, _)| *o != n)
+        // One kept out is measured against the others, and never helps them.
+        .filter(|(o, other)| *o != n && !other.held)
         .filter_map(|(o, other)| {
             let apart = own.pose.at.distance(other.pose.at);
             let turn = own.pose.ahead().dot(other.pose.ahead()).clamp(-1.0, 1.0);
@@ -127,13 +128,14 @@ pub fn deepen(
     let picked: Vec<usize> = (0..views.len())
         .filter(|n| {
             let v = &views[*n];
-            v.photo.is_some() && v.depth.is_none() && !v.held && v.lens.kind == LensKind::Flat
+            v.photo.is_some() && v.lens.kind == LensKind::Flat
         })
         .collect();
-    if picked.is_empty() {
+    // One that came with a depth map helps the others, and keeps its own.
+    if picked.iter().all(|n| views[*n].depth.is_some()) {
         return Ok(0);
     }
-    if picked.len() < 3 {
+    if picked.iter().filter(|n| !views[**n].held).count() < 3 {
         return Err("Working depth out from photos takes three or more of the same place from different spots".into());
     }
     let region = region.ok_or(
@@ -144,7 +146,10 @@ pub fn deepen(
     let greys: Vec<Grey> = own.iter().filter_map(|v| Grey::of(v)).collect();
     let done = std::sync::atomic::AtomicUsize::new(0);
     let rough = each((0..own.len()).collect(), |n| {
-        let out = sweep(&own, &greys, n, lo, hi);
+        let out = match own[n].depth.is_some() {
+            true => (measured(own[n], &greys[n]), vec![]),
+            false => sweep(&own, &greys, n, lo, hi),
+        };
         let count = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         tell(
             "Working depth out from the photos",
@@ -155,6 +160,9 @@ pub fn deepen(
     // A depth holds when another photo's own says the same.
     let firm = each((0..own.len()).collect(), |n| {
         let (deep, near) = &rough[n];
+        if near.is_empty() {
+            return vec![];
+        }
         let grey = &greys[n];
         let [w, h] = grey.size;
         let mut out = vec![0.0f32; w * h];
@@ -192,6 +200,13 @@ pub fn deepen(
     });
     let mut made = Vec::new();
     for (k, metres) in firm.into_iter().enumerate() {
+        if own[k].depth.is_some() {
+            continue;
+        }
+        let metres = match metres.is_empty() {
+            true => vec![0.0; greys[k].light.len()],
+            false => metres,
+        };
         let grey = &greys[k];
         let near = &rough[k].1;
         let apart = near
@@ -225,6 +240,22 @@ pub fn deepen(
         }
     }
     Ok(count)
+}
+
+/// A view's own depth map, at the pixels its photo is worked with.
+fn measured(view: &View, grey: &Grey) -> Vec<f32> {
+    let [w, h] = grey.size;
+    let Some(depth) = &view.depth else {
+        return vec![0.0; w * h];
+    };
+    (0..w * h)
+        .map(|k| {
+            let px = DVec2::new((k % w) as f64 + 0.5, (k / w) as f64 + 0.5);
+            let bent = grey.lens.ray(px).and_then(|r| view.deep.see(r));
+            let seen = bent.and_then(|p| depth.around(p));
+            seen.map_or(0.0, |(z, jump)| if jump < z * 0.1 { z } else { 0.0 })
+        })
+        .collect()
 }
 
 /// Every depth in turn for every pixel of one photo: how well the others
@@ -293,6 +324,19 @@ fn sweep(
         .chain(level.map(|y| (y, true)));
     let mut best = vec![(-1.0f32, 0.0f32, 0u16); count];
     let mut second = vec![(-1.0f32, 0.0f32); count];
+    // Along a ray, where a straight lens sees a spot goes by one division, so
+    // the turning is done once and not for every depth.
+    let turned: Vec<(Vec<Vec3>, Vec3)> = near
+        .iter()
+        .map(|o| {
+            let to = &views[*o].pose;
+            let back = to.turn.inverse();
+            let ways = ways
+                .iter()
+                .map(|w| (back * w.unwrap_or_default()).as_vec3());
+            (ways.collect(), to.within(view.pose.at).as_vec3())
+        })
+        .collect();
     let mut last: Vec<Vec<f32>> = Vec::new();
     let mut deeps: Vec<Vec<f32>> = Vec::new();
     let (mut other, mut mixed) = (vec![0.0f32; count], vec![0.0f32; count]);
@@ -310,13 +354,23 @@ fn sweep(
             })
             .collect();
         let mut top = vec![[-1.0f32; 2]; count];
-        for o in &near {
-            let (to, look) = (views[*o], &greys[*o]);
+        for (o, (turned, from)) in near.iter().zip(&turned) {
+            let look = &greys[*o];
+            let straight = look.lens.bend == [0.0; 5];
+            let [focal, centre] =
+                [look.lens.focal, look.lens.centre].map(|v| DVec2::from(v).as_vec2());
             for k in 0..count {
-                let value = ways[k].filter(|_| deep[k] > 0.0).and_then(|way| {
-                    let p = view.pose.at + way * f64::from(deep[k]);
-                    look.near(look.lens.see(to.pose.within(p))?)
-                });
+                let spot = *from + turned[k] * deep[k];
+                let seen = if deep[k] <= 0.0 {
+                    None
+                } else if !straight {
+                    look.lens.see(spot.as_dvec3()).map(|p| p.as_vec2())
+                } else if spot.z > 1e-4 {
+                    Some(spot.truncate() / spot.z * focal + centre)
+                } else {
+                    None
+                };
+                let value = seen.and_then(|px| look.near(px));
                 // Far from anything a photo holds, so the patch doesn't match.
                 other[k] = value.unwrap_or(-4000.0);
             }

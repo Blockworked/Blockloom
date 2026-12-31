@@ -10,6 +10,7 @@ mod assets;
 mod backend;
 mod block_run;
 mod build_game;
+mod captures;
 mod commands;
 mod cutscenes;
 mod devices;
@@ -96,6 +97,7 @@ struct Editor {
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
+    captures: Option<Entity<captures::CapturesPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -250,6 +252,9 @@ impl Editor {
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
                             }
+                            Some(backend::PanelReply::Captures(token, result)) => {
+                                this.captures_reply(token, result, cx);
+                            }
                             Some(backend::PanelReply::Loom(token, result)) => {
                                 if let Some(modal) = &this.modal {
                                     modal.loom_reply(token, result, cx);
@@ -378,6 +383,7 @@ impl Editor {
                             this.cutscenes = None;
                             this.living = None;
                             this.machines = None;
+                            this.captures = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -389,6 +395,7 @@ impl Editor {
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
                         this.sync_machines(cx);
+                        this.sync_captures(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -450,6 +457,7 @@ impl Editor {
             cutscenes: None,
             living: None,
             machines: None,
+            captures: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -749,6 +757,10 @@ impl Editor {
                 }
             }
             "_gpui_machine" => self.open_machine(actor(), window, cx),
+            "_gpui_capture" => {
+                let capture = args["capture"].as_str().unwrap_or_default();
+                self.open_capture(capture.into(), window, cx);
+            }
             "remove_actor" => {
                 self.open_dialog(dialogs::Action::DeleteActor(actor(), name()), window, cx)
             }
@@ -1053,6 +1065,9 @@ impl Render for Editor {
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(captures) = &self.captures {
+                captures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(living) = &self.living {
                 living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1190,6 +1205,7 @@ impl Render for Editor {
         self.show_cutscenes(cx);
         self.show_living(cx);
         self.show_machines(cx);
+        self.show_captures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)

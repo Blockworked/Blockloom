@@ -3,7 +3,7 @@ use blockloom_capture::camera::{Lens, Pose};
 use blockloom_capture::fixture;
 use blockloom_capture::show::{Mode, orbit, show};
 use blockloom_capture::spec::Region;
-use blockloom_capture::work::{finish, work};
+use blockloom_capture::work::{finish, names, work};
 use glam::DVec3;
 
 fn write(path: String, size: [u32; 2], rgb: &[[u8; 3]]) {
@@ -35,7 +35,12 @@ fn main() {
             });
         }
         let worked = work(&capture, &ready, &|_, _| {}).unwrap();
-        let pieces = finish(&capture, &ready, &worked);
+        let pieces = finish(
+            &capture,
+            &ready,
+            &worked,
+            &names(&capture, &worked.segments),
+        );
         for view in ready.views.iter().filter(|v| v.held).take(3) {
             let photo = view.photo.as_ref().unwrap();
             write(

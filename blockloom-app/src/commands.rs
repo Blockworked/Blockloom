@@ -51,6 +51,7 @@ use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 mod adapter_check;
+pub(crate) mod captures;
 mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod corridors;
@@ -628,6 +629,7 @@ pub(crate) fn open_project(
                 tracing::warn!("Couldn't tidy the terrain store: {e}");
             }
             corridors::tidy(project, &dir);
+            captures::tidy(project, &dir);
         }
     }
     emit(app, &mut s);
@@ -704,7 +706,13 @@ pub(crate) fn create_project(
         sync_ide(&dir);
     }
     emit(app, &mut s);
-    Ok(())
+    drop(s);
+    match sample.as_deref().map(str::trim) {
+        Some(sample) if captures::samples::is_captured(sample) => {
+            captures::samples::lay_out(state, app, sample)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Saves the open project and goes back to the Dashboard. When the save fails

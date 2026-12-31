@@ -21,11 +21,11 @@ use std::sync::Arc;
 
 type Made = Result<(), String>;
 
-fn forever(kinds: Vec<K>) -> K {
+pub(super) fn forever(kinds: Vec<K>) -> K {
     K::Forever { body: body(kinds) }
 }
 
-fn when(condition: Value, then: Vec<K>) -> K {
+pub(super) fn when(condition: Value, then: Vec<K>) -> K {
     K::If {
         condition,
         body: body(then),
@@ -36,7 +36,7 @@ fn not(value: Value) -> Value {
     op(Op::Not, vec![value])
 }
 
-fn wait(seconds: f64) -> K {
+pub(super) fn wait(seconds: f64) -> K {
     K::Wait {
         duration: num(seconds),
     }
@@ -52,12 +52,12 @@ fn glide(seconds: f64, at: [f64; 3], easing: TweenEasing) -> K {
     }
 }
 
-fn scripts(actor: &mut Actor, strands: Vec<Strand>) {
+pub(super) fn scripts(actor: &mut Actor, strands: Vec<Strand>) {
     actor.graph.strands = strands.into_iter().map(Arc::new).collect();
 }
 
 /// A marker with one component and, if it is to be seen, a plate on the floor.
-fn mark(name: &str, at: [f32; 3], color: &str, component: ActorComponent) -> Actor {
+pub(super) fn mark(name: &str, at: [f32; 3], color: &str, component: ActorComponent) -> Actor {
     let mut actor = actor_at(name, cuboid(color, [0.7, 0.04, 0.7]), at);
     actor.components.insert(component);
     actor
@@ -79,7 +79,7 @@ fn stop(name: &str, at: [f32; 3], deck: &str) -> Actor {
 
 /// Someone who goes between places by themselves, for ever, and says how it
 /// is going over their head.
-fn courier(
+pub(super) fn courier(
     scene: &mut Scene,
     library: &MaterialLibrary,
     (name, color): (&str, &str),

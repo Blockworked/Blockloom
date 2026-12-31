@@ -53,18 +53,18 @@ pub struct Trial {
 
 /// What the walker does this tick.
 #[derive(Resource, Default)]
-struct Walker {
+pub(crate) struct Walker {
     id: String,
     /// Somewhere to find its own way to.
     seek: Option<Vec3>,
     /// Straight there, for getting on and off things that move.
-    steer: Option<Vec3>,
+    pub(crate) steer: Option<Vec3>,
     ask: Option<Effect>,
     /// A crate it holds in front of it, and where.
     carry: Option<(String, Vec3)>,
 }
 
-fn drive(
+pub(crate) fn drive(
     engine: NonSend<Engine>,
     mut walker: ResMut<Walker>,
     mut effects: ResMut<PendingEffects>,
@@ -92,6 +92,15 @@ fn drive(
     {
         speed.linear = ((*to - here) * GRIP).clamp_length_max(8.0);
         speed.angular = Vec3::ZERO;
+    }
+}
+
+impl Walker {
+    pub(crate) fn of(id: &str) -> Self {
+        Self {
+            id: id.into(),
+            ..default()
+        }
     }
 }
 
@@ -581,7 +590,7 @@ fn first(troubles: Vec<blockloom_core::machine::Trouble>) -> String {
 
 /// The project's player, made to find its own way, or a body like the stock
 /// one where there is none.
-fn walker(project: &mut Project, start: [f32; 3]) -> Result<String, String> {
+pub(crate) fn walker(project: &mut Project, start: [f32; 3]) -> Result<String, String> {
     use blockloom_core::physics::controller::CharacterControllerSpec;
     use blockloom_core::physics::motor::CharacterMotorSpec;
     let steered = |a: &Actor| {

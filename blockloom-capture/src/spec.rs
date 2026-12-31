@@ -59,7 +59,8 @@ pub enum DepthKind {
 pub struct DepthSource {
     #[serde(flatten)]
     pub source: Source,
-    /// Metres that one step of the file is.
+    /// How long one step of the file is, in the lengths the poses are in:
+    /// metres, unless rulers say otherwise.
     pub step: f64,
     #[serde(default)]
     pub kind: DepthKind,
@@ -108,7 +109,7 @@ pub struct Scan {
     pub id: String,
     #[serde(flatten)]
     pub source: Source,
-    /// Metres that one step of the file is.
+    /// How long one step of the file is, in the lengths the poses are in.
     pub step: f64,
     #[serde(default)]
     pub pose: Pose,
@@ -249,9 +250,23 @@ pub struct Decision {
     pub rough: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metal: Option<f64>,
-    /// A plain colour in place of what the photos say.
+    /// How heavy a loose one is, in kilograms. Left out, its size says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mass: Option<f64>,
+    /// A hand in VR can pick it up.
+    pub grab: bool,
+    /// A plain color in place of what the photos say.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub paint: String,
+}
+
+/// Splats trained on the same photos, to look at in the editor and no more.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Splats {
+    #[serde(flatten)]
+    pub source: Source,
+    /// Of the capture's own lengths, how long one of the file's is.
+    pub step: f64,
 }
 
 /// Something its author added because nobody saw it.
@@ -318,6 +333,8 @@ pub struct Capture {
     pub lenses: Vec<Lens>,
     pub shots: Vec<Shot>,
     pub scans: Vec<Scan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splats: Option<Splats>,
     pub marks: Vec<Mark>,
     pub rulers: Vec<Ruler>,
     pub level: Level,
@@ -348,6 +365,7 @@ impl Default for Capture {
             lenses: vec![],
             shots: vec![],
             scans: vec![],
+            splats: None,
             marks: vec![],
             rulers: vec![],
             level: Level::default(),
@@ -403,7 +421,10 @@ impl Capture {
             let depth = s.depth.as_ref().map(|d| &d.source);
             s.photo.iter().chain(depth)
         });
-        shots.chain(self.scans.iter().map(|s| &s.source))
+        let splats = self.splats.iter().map(|s| &s.source);
+        shots
+            .chain(self.scans.iter().map(|s| &s.source))
+            .chain(splats)
     }
 
     /// Whether the document holds together. What it can't settle by itself,
@@ -461,6 +482,9 @@ impl Capture {
                         .into(),
                 ));
             }
+        }
+        if let Some(splats) = &self.splats {
+            step(splats.step).map_err(|why| format!("The splats: {why}"))?;
         }
         for scan in &self.scans {
             let named = |why: String| format!("Scan \"{}\": {why}", scan.id);

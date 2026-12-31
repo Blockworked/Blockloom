@@ -1,4 +1,4 @@
-//! Splats: soft coloured blobs that look like a place when there are enough
+//! Splats: soft colored blobs that look like a place when there are enough
 //! of them. They hold how it looked and nothing about what is solid, so they
 //! are only shown beside a result in the editor, and only once shots that
 //! were kept out say they look right. No piece is made from them, and no
@@ -25,7 +25,7 @@ pub struct Splat {
 }
 
 /// The usual file of splats: a PLY whose points carry sizes and turns.
-/// Colours that change with where one stands are read at their middle.
+/// Colors that change with where one stands are read at their middle.
 pub fn splats(cloud: &Cloud) -> Result<Vec<Splat>, String> {
     let column = |name: &str| {
         cloud.more.get(name).ok_or_else(|| {
@@ -181,7 +181,7 @@ pub struct Judged {
     pub shots: u32,
     /// Share of those photos they cover.
     pub cover: f32,
-    /// How close the colours are in decibels, and how close one plain colour
+    /// How close the colors are in decibels, and how close one plain color
     /// would be.
     pub color: f32,
     pub blank: f32,
@@ -195,7 +195,7 @@ impl Judged {
         }
         if self.cover < 0.8 || self.color < self.blank + 5.0 {
             return Err(format!(
-                "These splats don't look like the photos that were kept out: they cover {:.0} percent and are {:.0} decibels close, where one plain colour is {:.0}",
+                "These splats don't look like the photos that were kept out: they cover {:.0} percent and are {:.0} decibels close, where one plain color is {:.0}",
                 self.cover * 100.0,
                 self.color,
                 self.blank
@@ -298,7 +298,7 @@ mod tests {
         let said = judge(&made, &ready.views);
         println!("{} {said:?}", made.len());
         said.good().unwrap();
-        // The same place in the wrong colours, and half a place.
+        // The same place in the wrong colors, and half a place.
         let grey: Vec<Splat> = made
             .iter()
             .map(|s| Splat {

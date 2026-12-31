@@ -71,6 +71,7 @@ pub const COMPONENTS: &[&str] = &[
     "Terrain",
     "Corridor",
     "Worldgen",
+    "Captured",
     "Machine",
     "Fracture",
     "Water",
@@ -100,6 +101,7 @@ fn label(name: &str) -> &str {
         "MovingDeck" => "Moving deck",
         "DeckStop" => "Deck stop",
         "Worldgen" => "World generator",
+        "Captured" => "Captured place",
         other => other,
     }
 }
@@ -107,8 +109,10 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Corridor" | "Machine" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
-        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => Some("3d"),
+        "Corridor" | "Captured" | "Machine" | "Fracture" | "Grabbable" | "VrPlayer"
+        | "VrSticks" | "VrWorn" | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => {
+            Some("3d")
+        }
         _ => None,
     }
 }
@@ -147,6 +151,7 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Terrain" => "terrain",
         "Corridor" => "corridor",
         "Worldgen" => "worldgen",
+        "Captured" => "captured",
         "Machine" => "machine",
         "Sprite" => "sprite",
         "Water" => "water",

@@ -131,6 +131,10 @@ pub(crate) struct AppState {
     /// The machine the Machines panel has open, and what was worked out for
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
+    /// The capture that was last worked out.
+    pub(crate) captures: crate::commands::captures::Shared,
+    /// Goes up with every change of a capture's document.
+    pub(crate) captures_moved: u64,
     pub(crate) block_run: BlockRun,
     /// What the window was last sent of [`Self::block_view`].
     pub(crate) block_run_sent: Option<BlockRun>,
@@ -495,6 +499,8 @@ pub(crate) struct StateDto {
     pub(crate) selected_actor: Option<String>,
     /// The screen selected instead of an actor, by its file.
     pub(crate) selected_screen: Option<String>,
+    /// Goes up with every change of a capture's document.
+    pub(crate) captures_moved: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) portal_revision: Option<String>,
     pub(crate) can_undo: bool,
@@ -654,6 +660,7 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
         project,
         selected_actor: s.actor_id(),
         selected_screen: s.screen_selected().map(str::to_owned),
+        captures_moved: s.captures_moved,
         portal_revision: s
             .open
             .as_ref()

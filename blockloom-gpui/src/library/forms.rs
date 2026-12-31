@@ -112,6 +112,14 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Gatehouse",
             "Get past linked gates, a crate door, a charged lift, a bridge and a rail cart. Open Machines to rewire them.",
         ),
+        "captured-workshop" => (
+            "Captured workshop",
+            "A room worked out from photos and depth maps, which takes a while to make. Carry its crate to the plate to get out. Open Captures to correct it.",
+        ),
+        "captured-outcrop" => (
+            "Captured outcrop",
+            "Ground, a ledge and boulders worked out from photos and a few depth maps, which takes a while to make. Find three stakes, or open Captures to correct it.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -526,6 +534,8 @@ mod tests {
                     | "corridor-valley"
                     | "sketched-valley"
                     | "gatehouse"
+                    | "captured-workshop"
+                    | "captured-outcrop"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -546,6 +556,8 @@ mod tests {
                         | "corridor-valley"
                         | "sketched-valley"
                         | "gatehouse"
+                        | "captured-workshop"
+                        | "captured-outcrop"
                 ) {
                     ""
                 } else {

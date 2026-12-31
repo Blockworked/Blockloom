@@ -706,6 +706,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Machine" => {
             "Join doors, lifts, levers and other actors into one thing that works together."
         }
+        "Captured" => {
+            "Remembers which capture the actors under it came from, so a new look at the place brings them up to date."
+        }
         "JobSpot" => "Mark a place one character at a time can claim to work, sit or stand guard.",
         "Pathfinder" => {
             "Find routes this character's own body fits, over ground that can change or move."
@@ -802,6 +805,7 @@ impl Panel {
                 "Corridor" => "route",
                 "Worldgen" => "mountain",
                 "Machine" => "cog",
+                "Captured" => "camera",
                 _ => "box",
             };
             let toggle = inspector
@@ -867,23 +871,30 @@ impl Panel {
                     b.child(head)
                         .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
                 })
-                .when(tag == "Machine", |b| {
-                    let args = json!({"actorId": self.scope["actorId"]});
-                    let (hover, count) = (kit.c("hover"), |list: &str| {
-                        self.parts[tag]["machine"][list]
-                            .as_array()
-                            .map_or(0, Vec::len)
-                    });
-                    b.child(format!(
-                        "{} parts, {} wires",
-                        count("parts"),
-                        count("wires")
-                    ))
-                    .child(
+                .when(matches!(tag, "Machine" | "Captured"), |b| {
+                    let part = &self.parts[tag];
+                    let count = |list: &Value| list.as_array().map_or(0, Vec::len);
+                    let hover = kit.c("hover");
+                    let (said, label, open, args) = if tag == "Machine" {
+                        let machine = &part["machine"];
+                        let said = format!(
+                            "{} parts, {} wires",
+                            count(&machine["parts"]),
+                            count(&machine["wires"])
+                        );
+                        let args = json!({"actorId": self.scope["actorId"]});
+                        (said, "Open in Machines", "_gpui_machine", args)
+                    } else {
+                        let captured = &part["captured"];
+                        let said = format!("{} pieces", count(&captured["made"]));
+                        let args = json!({"capture": captured["capture"]});
+                        (said, "Open in Captures", "_gpui_capture", args)
+                    };
+                    b.child(said).child(
                         div()
-                            .id("open-machine")
+                            .id(label)
                             .role(Role::Button)
-                            .aria_label("Open in Machines")
+                            .aria_label(label)
                             .tab_index(0)
                             .px_2()
                             .py(px(3.))
@@ -893,14 +904,16 @@ impl Panel {
                             .bg(kit.c("panelRaised"))
                             .hover(move |s| s.bg(hover))
                             .cursor_pointer()
-                            .child("Open in Machines")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(("_gpui_machine", args.clone()))
-                            })),
+                            .child(label)
+                            .on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit((open, args.clone()))),
+                            ),
                     )
                 })
                 .when(
-                    tag != "Machine" && !paired && !portal.is_some_and(|p| p.draft.is_some()),
+                    !matches!(tag, "Machine" | "Captured")
+                        && !paired
+                        && !portal.is_some_and(|p| p.draft.is_some()),
                     |body| body.child(detail.form.clone()),
                 );
             if let Some(portal) = portal {

@@ -47,16 +47,21 @@ pub struct Worked {
     /// By the segment they are of.
     pub slabs: BTreeMap<usize, Slab>,
     pub land: Option<Land>,
-    /// What each segment is called from one time to the next.
+    /// How much was too small to be a thing, in square metres.
+    pub crumbs: f32,
+    /// How many triangles stand on what: unseen, conflicted, thin and seen.
+    pub counts: [usize; 4],
+}
+
+/// What each segment is called, so that it is the same thing from one time to
+/// the next.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Names {
     pub ids: Vec<String>,
     /// Segments that could be more than one piece of before.
     pub unsure: BTreeMap<String, Vec<String>>,
     /// Pieces of before that weren't seen this time.
     pub missing: Vec<String>,
-    /// How much was too small to be a thing, in square metres.
-    pub crumbs: f32,
-    /// How many triangles stand on what: unseen, conflicted, thin and seen.
-    pub counts: [usize; 4],
 }
 
 /// How far a wall goes back when nobody saw its other side.
@@ -128,7 +133,6 @@ pub fn work(
     stand(&mut found, ground.as_ref(), cell);
     tell("Looking through doorways", 0.8);
     let slabs = slabs(&mesh, &found, &used, cell);
-    let (ids, unsure, missing) = name(capture, &found);
     Ok(Worked {
         cell,
         region,
@@ -138,9 +142,6 @@ pub fn work(
         segments: found,
         slabs,
         land: ground,
-        ids,
-        unsure,
-        missing,
         crumbs,
         counts,
     })
@@ -257,9 +258,8 @@ fn behind(faces: &[(usize, crate::pieces::Flat)], own: &crate::pieces::Flat) -> 
         .map(|(n, _)| *n)
 }
 
-type Names = (Vec<String>, BTreeMap<String, Vec<String>>, Vec<String>);
-
-fn name(capture: &Capture, found: &[Segment]) -> Names {
+/// Names what was found by what the capture knew before.
+pub fn names(capture: &Capture, found: &[Segment]) -> Names {
     let now: Vec<_> = found.iter().map(Segment::known).collect();
     let said = recognise(&now, &capture.known);
     let mut taken: std::collections::BTreeSet<String> = capture.known.keys().cloned().collect();
@@ -293,7 +293,11 @@ fn name(capture: &Capture, found: &[Segment]) -> Names {
         .filter(|id| !ids.contains(id))
         .cloned()
         .collect();
-    (ids, unsure, missing)
+    Names {
+        ids,
+        unsure,
+        missing,
+    }
 }
 
 /// What the open land of a capture is called.
@@ -359,20 +363,20 @@ pub fn density(capture: &Capture) -> f32 {
 }
 
 /// Turns what was found into pieces, by what its author decided.
-pub fn finish(capture: &Capture, ready: &Ready, worked: &Worked) -> Vec<Piece> {
+pub fn finish(capture: &Capture, ready: &Ready, worked: &Worked, names: &Names) -> Vec<Piece> {
     let sight = Sight::new(&ready.used(), &worked.solid, worked.cell);
     let dense = density(capture);
     let mut jobs: Vec<Vec<usize>> = Vec::new();
     // Joined ones are worked on with the one they went into.
     let into = |n: usize| {
-        let mut id = worked.ids[n].clone();
+        let mut id = names.ids[n].clone();
         for _ in 0..8 {
             match capture.decisions.get(&id).and_then(|d| d.into.clone()) {
-                Some(next) if worked.ids.contains(&next) => id = next,
+                Some(next) if names.ids.contains(&next) => id = next,
                 _ => break,
             }
         }
-        worked.ids.iter().position(|o| *o == id).unwrap_or(n)
+        names.ids.iter().position(|o| *o == id).unwrap_or(n)
     };
     for n in 0..worked.segments.len() {
         if into(n) == n {
@@ -381,7 +385,9 @@ pub fn finish(capture: &Capture, ready: &Ready, worked: &Worked) -> Vec<Piece> {
             jobs.push(own);
         }
     }
-    let mut out: Vec<Piece> = each(jobs, |own| piece(capture, worked, &sight, dense, &own));
+    let mut out: Vec<Piece> = each(jobs, |own| {
+        piece(capture, worked, names, &sight, dense, &own)
+    });
     if let Some(land) = &worked.land {
         out.insert(0, ground(capture, land, &sight, dense));
     }
@@ -465,10 +471,17 @@ fn other_side(worked: &Worked, n: usize) -> Option<f32> {
         .min_by(f32::total_cmp)
 }
 
-fn piece(capture: &Capture, worked: &Worked, sight: &Sight, dense: f32, own: &[usize]) -> Piece {
+fn piece(
+    capture: &Capture,
+    worked: &Worked,
+    names: &Names,
+    sight: &Sight,
+    dense: f32,
+    own: &[usize],
+) -> Piece {
     let n = own[0];
     let segment = &worked.segments[n];
-    let id = &worked.ids[n];
+    let id = &names.ids[n];
     let none = Decision::default();
     let said = capture.decisions.get(id);
     let decided = said.unwrap_or(&none);
@@ -514,7 +527,7 @@ fn piece(capture: &Capture, worked: &Worked, sight: &Sight, dense: f32, own: &[u
             "The side of an opening in {wall}, which has its own"
         ));
     }
-    if let Some(like) = worked.unsure.get(id) {
+    if let Some(like) = names.unsure.get(id) {
         let like = like.join(", ");
         out.notes.push(format!(
             "It could be {like} of before: say which, or that it is new"
@@ -573,7 +586,7 @@ fn piece(capture: &Capture, worked: &Worked, sight: &Sight, dense: f32, own: &[u
         let [_, _, unknown] = slab.shares();
         if !decided.fill && unknown > 0.02 {
             out.notes.push(format!(
-                "{:.0} percent of it wasn't seen and is open: Fill closes it",
+                "{:.0} percent of it wasn't seen and is open: tick Close what nobody saw, or leave it",
                 unknown * 100.0
             ));
         }
@@ -582,9 +595,11 @@ fn piece(capture: &Capture, worked: &Worked, sight: &Sight, dense: f32, own: &[u
         out.at = face.put((slab.reach.lo + slab.reach.hi) / 2.0);
         out.turn = upright(face.way());
         if decided.solid != Solid::None {
+            let boxes = slab::solids(&slab, decided.fill);
             out.solids = match decided.solid {
+                Solid::Shape if boxes.len() > BOXES => vec![Proxy::Surface],
                 Solid::Surface => vec![Proxy::Surface],
-                _ => slab::solids(&slab, decided.fill)
+                _ => boxes
                     .into_iter()
                     .map(|o| {
                         let size = o.size();
@@ -668,7 +683,7 @@ fn piece(capture: &Capture, worked: &Worked, sight: &Sight, dense: f32, own: &[u
     if out.texture.share < 0.98 && !out.texture.rgb.is_empty() {
         let share = (1.0 - out.texture.share) * 100.0;
         out.notes.push(format!(
-            "No photo shows {share:.0} percent of its colours: they are filled in from beside"
+            "No photo shows {share:.0} percent of its colors: they are filled in from beside"
         ));
     }
     out
@@ -682,6 +697,9 @@ fn upright(way: Vec3) -> Quat {
     // An actor looks along its own -Z.
     Quat::from_rotation_y((-way.x).atan2(-way.z))
 }
+
+/// More boxes than this and a wall's own surface serves better.
+const BOXES: usize = 24;
 
 fn proxies(solid: Solid, piece: &Piece, fit: Option<&Fit>) -> Vec<Proxy> {
     match (solid, piece.form, fit) {
@@ -744,7 +762,7 @@ fn ground(capture: &Capture, land: &Land, sight: &Sight, dense: f32) -> Piece {
         out.notes.push(if decided.fill {
             format!("{share:.0} percent of the ground is your word: nobody saw it")
         } else {
-            format!("Nobody saw {share:.0} percent of the ground: Fill lays it from beside, and a Terrain needs all of it")
+            format!("Nobody saw {share:.0} percent of the ground: tick Close what nobody saw, or it has holes there")
         });
     }
     out
@@ -785,7 +803,8 @@ mod tests {
         );
         capture.leave.basis = crate::spec::Basis::Synthetic;
         let worked = work(&capture, &ready, &quiet).unwrap();
-        let pieces = finish(&capture, &ready, &worked);
+        let names = names(&capture, &worked.segments);
+        let pieces = finish(&capture, &ready, &worked, &names);
         for p in &pieces {
             println!(
                 "{:10} {:?} {} {:.2} {:.2} {:?}",
@@ -794,7 +813,7 @@ mod tests {
         }
         let views: Vec<&View> = ready.views.iter().collect();
         for view in views.iter().filter(|v| v.held) {
-            let said = score(view, &pieces, worked.cell);
+            let said = score(view, &pieces, worked.cell, &worked.region);
             println!("{said:?}");
             assert!(
                 said.there > 0.88 && said.half < 0.045 && said.false_solid < 0.04,
@@ -819,7 +838,7 @@ mod tests {
 
         // What stops a body is held against what was seen, by itself.
         let body = Default::default();
-        let said = check(&worked, &pieces, &views, &body);
+        let said = check(&worked, &names, &pieces, &views, &body);
         println!("{:?}", said.passages);
         assert!(
             said.pieces.iter().all(|p| p.air < 0.2 && p.bare < 0.03),
@@ -848,9 +867,9 @@ mod tests {
             role: Role::Building,
             solid: Solid::Shape,
         });
-        let again = finish(&own, &ready, &worked);
+        let again = finish(&own, &ready, &worked, &names);
         assert_eq!(again.last().unwrap().standing, Standing::Authored);
-        let blocked = check(&worked, &again, &views, &body);
+        let blocked = check(&worked, &names, &again, &views, &body);
         assert_eq!(
             blocked.passages[0].way,
             Way::Blocked {
@@ -880,7 +899,7 @@ mod tests {
                 ..Decision::default()
             },
         );
-        let other = worked
+        let other = names
             .ids
             .iter()
             .find(|i| i.starts_with("thing"))
@@ -893,7 +912,7 @@ mod tests {
                 ..Decision::default()
             },
         );
-        let changed = finish(&own, &ready, &worked);
+        let changed = finish(&own, &ready, &worked, &names);
         for (was, now) in pieces.iter().zip(&changed) {
             assert_eq!(was.id, now.id);
             if now.id == id {
@@ -911,7 +930,7 @@ mod tests {
 
         // Other shots of the same place: the same things keep their names.
         let mut later = capture.clone();
-        later.known = worked
+        later.known = names
             .ids
             .iter()
             .cloned()
@@ -926,16 +945,17 @@ mod tests {
             off: 0.0,
         };
         let second = work(&later, &less, &quiet).unwrap();
-        let big = |w: &Worked| -> std::collections::BTreeSet<String> {
-            let all = w.ids.iter().zip(&w.segments);
+        let then = super::names(&later, &second.segments);
+        let big = |w: &Worked, names: &Names| -> std::collections::BTreeSet<String> {
+            let all = names.ids.iter().zip(&w.segments);
             all.filter(|(_, s)| s.area > 0.4)
                 .map(|(id, _)| id.clone())
                 .collect()
         };
-        let (a, b) = (big(&worked), big(&second));
-        assert!(b.iter().all(|id| worked.ids.contains(id)), "{b:?}");
+        let (a, b) = (big(&worked, &names), big(&second, &then));
+        assert!(b.iter().all(|id| names.ids.contains(id)), "{b:?}");
         assert!(
-            a.iter().filter(|id| second.ids.contains(id)).count() + 1 >= a.len(),
+            a.iter().filter(|id| then.ids.contains(id)).count() + 1 >= a.len(),
             "{a:?} {b:?}"
         );
     }
@@ -960,6 +980,7 @@ mod tests {
             },
         );
         let worked = work(&capture, &ready, &quiet).unwrap();
+        let names = names(&capture, &worked.segments);
         let land = worked.land.as_ref().unwrap();
         let mut offs: Vec<f32> = Vec::new();
         for n in 0..land.heights.len() {
@@ -983,7 +1004,7 @@ mod tests {
             land.share() < 0.9,
             "the middle of the ledge hides the ground"
         );
-        let pieces = finish(&capture, &ready, &worked);
+        let pieces = finish(&capture, &ready, &worked, &names);
         for p in &pieces {
             println!(
                 "{:10} {:?} seen {:.2} word {:.2} at {:?} {:?}",
@@ -997,7 +1018,7 @@ mod tests {
         assert_eq!(rocks.len(), 3);
         assert!(rocks[0].word > 0.0 && rocks[1].word == 0.0);
         for view in ready.views.iter().filter(|v| v.held) {
-            let said = score(view, &pieces, worked.cell);
+            let said = score(view, &pieces, worked.cell, &worked.region);
             println!("{said:?}");
             assert!(
                 said.there > 0.8 && said.half < 0.1 && said.false_solid < 0.01,

@@ -17,7 +17,7 @@ pub enum Mode {
     Look,
     /// Every surface that came out, by what it rests on.
     Support,
-    /// The pieces, a colour each, and hatched where they are somebody's word.
+    /// The pieces, a color each, and hatched where they are somebody's word.
     Pieces,
     /// What stops a body.
     Solids,
@@ -34,7 +34,7 @@ pub fn tint(standing: Standing) -> [u8; 3] {
     }
 }
 
-/// A colour for the `n`th piece, none close to the one before.
+/// A color for the `n`th piece, none close to the one before.
 pub fn hue(n: usize) -> [u8; 3] {
     let h = (n as f32 * 0.618_034).fract() * 6.0;
     let band = |shift: f32| {

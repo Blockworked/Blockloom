@@ -1,5 +1,5 @@
 //! Paints pieces with what the photos saw of them. What no photo saw is
-//! filled in from beside it and counted, not made up. The colours are how it
+//! filled in from beside it and counted, not made up. The colors are how it
 //! looked that day, light and shadow and all.
 
 use crate::camera::Lens;
@@ -131,7 +131,7 @@ impl<'a> Sight<'a> {
         self.gains = gains.iter().map(|g| g.map(f32::exp)).collect();
     }
 
-    /// The colour most photos give a spot, the clearest first.
+    /// The color most photos give a spot, the clearest first.
     pub fn color(&self, p: Vec3, way: Vec3) -> Option<[f32; 3]> {
         let mut seen: Vec<([f32; 3], f32)> = (0..self.views.len())
             .filter_map(|n| {

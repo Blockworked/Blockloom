@@ -21,6 +21,8 @@ blockloom-core = { path = "../blockloom-core" }
 blockloom-hub-state = { path = "../blockloom-hub-state" }
 # Matching a graph to references happens in the editor alone.
 blockloom-worldgen = { path = "../blockloom-worldgen", features = ["fit"] }
+# Photos and scans become pieces of a scene in the editor alone.
+blockloom-capture = { path = "../blockloom-capture", features = ["fixture"] }
 blockloom-collab = { path = "../blockloom-collab" }
 blockloom-protocol = { path = "../blockloom-protocol" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }

@@ -277,6 +277,8 @@ mod tests {
                 watch_blocks: false,
                 living_watch: Default::default(),
                 machines: Default::default(),
+                captures: Default::default(),
+                captures_moved: 0,
                 block_run: Default::default(),
                 block_run_sent: None,
                 interface_edit: None,

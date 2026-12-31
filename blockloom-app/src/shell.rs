@@ -1829,7 +1829,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-lighting-2d",
         cmd: "set_lighting_2d",
         aliases: &["set_lighting_2d"],
-        summary: "Set the 2D lighting: on/off, ambient colour and level, the lights-off height, and the time-of-day ramp.",
+        summary: "Set the 2D lighting: on/off, ambient color and level, the lights-off height, and the time-of-day ramp.",
         args: &[ArgSpec {
             name: "lighting",
             ty: "object",
@@ -2281,6 +2281,223 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &["unlink_material"],
         summary: "Keep an actor's material as it is but stop it following its file.",
         args: &[A],
+    },
+    CommandSpec {
+        name: "list-captures",
+        cmd: "list_captures",
+        aliases: &["list_captures"],
+        summary: "The captures of real places this project keeps, and which of them are in the scene.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "create-capture",
+        cmd: "create_capture",
+        aliases: &["create_capture"],
+        summary: "Make an empty capture for photos, depth maps and scans of one place. It is kept under references/, which no game carries.",
+        args: &[ArgSpec {
+            name: "name",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "read-capture",
+        cmd: "read_capture",
+        aliases: &["read_capture"],
+        summary: "A capture's whole document, what its marks and rulers say of its size, and what is missing.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "add-capture-files",
+        cmd: "add_capture_files",
+        aliases: &["add_capture_files"],
+        summary: "Copy photos, depth maps, scans, splats or a camera list (COLMAP cameras.txt and images.txt, or transforms.json) into a capture. A photo and a depth map of one name become one shot.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "files",
+                ty: "[source paths]",
+                required: true,
+            },
+            ArgSpec {
+                name: "about",
+                ty: "object {focal?, centre?, step?, off?, far?, range?, stood?, pose?, pass?, held?, kind?: photo|depth|scan|splats|cameras}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-capture",
+        cmd: "edit_capture",
+        aliases: &["edit_capture"],
+        summary: "Change parts of a capture's document: leave {basis, note, share}, marks, rulers, level, size_from, region, cell, land, stereo, shots, decisions by piece id, added. Objects are joined, null takes away. Refused when it isn't at that revision any more.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "change",
+                ty: "object with the parts that change",
+                required: true,
+            },
+            ArgSpec {
+                name: "revision",
+                ty: "number the document was read at",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "undo-capture",
+        cmd: "undo_capture",
+        aliases: &["undo_capture"],
+        summary: "Take the last change of a capture's document back.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "work-out-capture",
+        cmd: "work_out_capture",
+        aliases: &["work_out_capture"],
+        summary: "Work a capture out into pieces: what each is, what it rests on, what nobody saw. Changes nothing in the scene.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "same-capture-piece",
+        cmd: "same_capture_piece",
+        aliases: &["same_capture_piece"],
+        summary: "Say which piece of before a new one is, when it could be more than one. Leave was out when it is new.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "piece",
+                ty: "piece id",
+                required: true,
+            },
+            ArgSpec {
+                name: "was",
+                ty: "piece id of before",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "view-capture",
+        cmd: "view_capture",
+        aliases: &["view_capture"],
+        summary: "A picture of a capture as PNG: how it looks, what it rests on, its pieces, what stops a body, splats, or a shot's photo.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "look",
+                ty: "object {mode?: look|support|pieces|solids|splats|photo, shot?, yaw?, pitch?, far?, at?, size?, piece?, pick?: [x, y]}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "check-capture",
+        cmd: "check_capture",
+        aliases: &["check_capture"],
+        summary: "Hold the pieces against shots that were kept out, and what stops a body against what the shots looked through. Changes nothing.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "body",
+                ty: "object {radius, height, step}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "adopt-capture",
+        cmd: "adopt_capture",
+        aliases: &["adopt_capture"],
+        summary: "Put a capture's pieces in the scene as ordinary actors, or bring them up to date. Parts of a piece that somebody changed stay as they are, unless again names it.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "revision",
+                ty: "number the pieces were looked at",
+                required: true,
+            },
+            ArgSpec {
+                name: "again",
+                ty: "[piece ids]",
+                required: false,
+            },
+            ArgSpec {
+                name: "plan",
+                ty: "boolean: only say what would change",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "try-capture",
+        cmd: "try_capture",
+        aliases: &["try_capture"],
+        summary: "Walk a body through every opening of an adopted capture in a world of its own, with real physics. Changes nothing.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "capture-land-reference",
+        cmd: "capture_land_reference",
+        aliases: &["capture_land_reference"],
+        summary: "Save the ground a capture saw as an example that a world graph can be matched to. Ground nobody saw is left unknown.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "delete-capture",
+        cmd: "delete_capture",
+        aliases: &["delete_capture"],
+        summary: "Delete a capture's document and raw files from the disk. What was adopted from it stays.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
     },
     CommandSpec {
         name: "create-machine",
