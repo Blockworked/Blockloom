@@ -201,16 +201,21 @@ def contours(predicted):
     return inside, outside
 
 
-def mismatch(predicted, displayed, box_offset=None, tilt=0):
+def edge_samples(x, y):
+    # The Linux lab uses 4x MSAA. A sliver can hit one of these four
+    # sample locations without hitting any neighboring pixel center.
+    u = np.array([3, 7, 1, 5]) / 8
+    v = np.array([1, 3, 5, 7]) / 8
+    return direction(x[:, None] + u, y[:, None] + v)
+
+
+def mismatch(predicted, displayed, coverage=None):
     inside, outside = contours(predicted)
-    extra = np.count_nonzero(~outside & displayed)
-    if box_offset is not None and extra:
-        # A thin corner can cover part of a pixel without reaching any
-        # neighboring center. Require actual subpixel coverage in that pixel.
-        u, v = np.mgrid[0.5:16, 0.5:16] / 16
-        for y, x in zip(*np.where(~outside & displayed)):
-            if tesseract(direction(385 + x + u, 230 + y + v), tilt)(box_offset).any():
-                extra -= 1
+    excess = ~outside & displayed
+    extra = np.count_nonzero(excess)
+    if coverage is not None and extra:
+        y, x = np.where(excess)
+        extra -= np.count_nonzero(coverage(x, y + 230).any(axis=1))
     return np.count_nonzero(inside & ~displayed), extra
 
 
@@ -288,11 +293,18 @@ def check(path, rotating, oblique, woven):
         if frame[marker(w, tilt)].min() < 180:
             fail.append("occlusion")
         purple, red = boxes(w, tilt)
+
+        def cap(x, y):
+            return tesseract(edge_samples(385 + x, y), tilt)(w)
+
+        def stack(x, y):
+            return tuple(pair(edge_samples(582 + x, y))(w, tilt))
+
         delta = (
             *mismatch(globe(w), orb),
-            *mismatch(cube(w), solid, w, tilt),
-            *mismatch(purple, violet),
-            *mismatch(red, coral),
+            *mismatch(cube(w), solid, cap),
+            *mismatch(purple, violet, lambda x, y: stack(x, y)[0]),
+            *mismatch(red, coral, lambda x, y: stack(x, y)[1]),
         )
         peak = np.maximum(peak, delta)
         labels = [
