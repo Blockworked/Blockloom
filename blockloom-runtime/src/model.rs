@@ -323,7 +323,7 @@ fn on_ready(
         .and_then(|a| a.components.material())
         .filter(|m| !m.finishes.is_empty() && document.as_ref().is_some_and(|d| d.allow_finishes));
     let mut unique = HashMap::new();
-    if surface.is_some() {
+    if let Some(material) = surface {
         for e in children.iter_descendants(ready.entity) {
             if let Ok((Some(name), h)) = slots.get(e) {
                 let first = unique.entry(name.0.as_str()).or_insert(Some(h.0.id()));
@@ -331,6 +331,22 @@ fn on_ready(
                     *first = None;
                 }
             }
+        }
+        for finish in &material.finishes {
+            if finish.slot.is_empty() || finish.strength <= 0. {
+                continue;
+            }
+            let reason = match unique.get(finish.slot.as_str()) {
+                Some(Some(_)) => continue,
+                Some(None) => "ambiguous",
+                None => "missing",
+            };
+            let message = format!(
+                "Finish slot {:?} is {reason} in {}: choose a unique material name in Material.",
+                finish.slot, scene.source
+            );
+            warn!("{message}");
+            report(&scene.id, message);
         }
     }
     for entity in children.iter_descendants(ready.entity) {
@@ -711,8 +727,35 @@ pub fn drive_animations(
 }
 
 /// Say so once when a model file won't load; the box keeps standing in.
-pub fn watch_models(mut scenes: Query<&mut ModelScene>, assets: Res<AssetServer>) {
+pub fn watch_models(
+    mut scenes: Query<&mut ModelScene>,
+    assets: Res<AssetServer>,
+    engine: NonSend<Engine>,
+    mut cache: ResMut<ModelCache>,
+    time: Res<Time<Real>>,
+    mut next: Local<Duration>,
+) {
+    let poll =
+        !engine.running && !engine.starting && crate::bridge::attached() && time.elapsed() >= *next;
+    if poll {
+        *next = time.elapsed() + Duration::from_millis(500);
+    }
     for mut scene in &mut scenes {
+        // In Studio a source may be replaced without a document edit.
+        if poll
+            && engine
+                .actor(&scene.id)
+                .and_then(|a| a.components.material())
+                .is_some_and(|m| !m.finishes.is_empty())
+            && let Some(path) = scene.gltf.path()
+            && let Some((seen, ..)) = cache.0.get_mut(path)
+            && let Ok(modified) = std::fs::metadata(path.path()).and_then(|m| m.modified())
+            && *seen != modified
+        {
+            *seen = modified;
+            assets.reload(path.clone());
+            scene.reported = false;
+        }
         if scene.reported {
             continue;
         }

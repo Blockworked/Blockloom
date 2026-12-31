@@ -778,3 +778,17 @@ appearance for SSR, ray tracing, automatic exposure, scripts, systems or
 the SceneLuminance reporter. This check runs when creating the scene
 document. Dynamic render mode changes and native plugin meter reads are
 outside this contract. No change to the camera meter or simulation.
+
+Actor patches check the scene eligibility again. A transition invalidates
+the scene document, so the first finish appears in an existing viewport
+and adding a meter reader also disables finishes on other actors.
+An authored volume enabling SSR or auto exposure, or a ray tracing enable
+block, reserves base PBR across the scene.
+
+In idle Studio, finished model sources are checked for a changed file
+modification time every half second. A reload goes through the asset
+server and the same world instance observer as first load. An absent
+name or multiple distinct loaded materials with that name sends an actor
+error to the Run log. Primitive order is never a fallback identity.
+Reusing the same unique name for a different material still needs manual
+review. Source files are external to actor undo.

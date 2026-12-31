@@ -42,7 +42,7 @@ impl MaterialExtension for Coating {
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(f) = &mut d.fragment {
             f.shader_defs.push("LOOM_FINISH".into());
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "finish-trial"))]
             if std::env::var_os("BLOCKLOOM_COMPARE_COSINE").is_some() {
                 f.shader_defs.push("LOOM_COSINE".into());
             }
@@ -78,7 +78,17 @@ pub fn enabled(project: &blockloom_core::project::Project) -> bool {
         || project.world.post.auto_exposure.enabled
         || !project.systems.is_empty()
         || project.actors.iter().any(|a| {
-            let mut found = a.components.scripts().next().is_some();
+            let mut found = a.components.scripts().next().is_some()
+                || a.components.volume().is_some_and(|v| {
+                    v.overrides.ssr.get() == Some(true)
+                        || v.overrides.auto_exposure.get() == Some(true)
+                });
+            a.graph.walk_instructions(&mut |instruction| {
+                found |= matches!(
+                    instruction.kind,
+                    blockloom_core::blocks::InstructionKind::SetRayTracing { enabled: true }
+                );
+            });
             a.graph
                 .clone()
                 .visit_values_mut(&mut |v, _| found |= reads(v));
