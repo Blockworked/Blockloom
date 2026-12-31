@@ -3,7 +3,7 @@
 //! somebody gets through.
 
 use crate::engine::{ActorId, Engine};
-use crate::machines::trial::{Walker, drive, walker};
+use crate::machines::trial::{Walker, drive, shapes, walker};
 use crate::simulation::SimStep;
 use bevy::prelude::*;
 use blockloom_core::project::Project;
@@ -88,6 +88,7 @@ fn one(mut project: Project, dir: Option<PathBuf>, way: &Way) -> Result<Walked, 
         .first()
         .ok_or("A way needs a stop to start from")?;
     let id = walker(&mut project, start)?;
+    shapes(&project, dir.as_deref())?;
     let up = project
         .actor(&id)
         .map_or(0.0, |a| a.placement().position[1] - start[1]);
@@ -96,7 +97,7 @@ fn one(mut project: Project, dir: Option<PathBuf>, way: &Way) -> Result<Walked, 
     let mut engine = Engine::new(rx, Mode::ThreeD);
     engine.vm.load(&project);
     engine.project = project;
-    engine.project_dir = dir;
+    (engine.project_dir, engine.cooks) = (dir, true);
     let mut app = crate::simulation::headless(engine, Mode::ThreeD, true);
     app.insert_resource(Walker::of(&id));
     app.add_systems(FixedUpdate, drive.in_set(SimStep::Scripts));
