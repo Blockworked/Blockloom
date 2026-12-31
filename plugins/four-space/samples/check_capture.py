@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 
-def frames(path):
+def frames(path, width=960, height=720):
     command = [
         "ffmpeg",
         "-loglevel",
@@ -26,8 +26,8 @@ def frames(path):
         "-",
     ]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as p:
-        while data := p.stdout.read(960 * 720 * 3):
-            yield np.frombuffer(data, dtype=np.uint8).reshape((720, 960, 3))
+        while data := p.stdout.read(width * height * 3):
+            yield np.frombuffer(data, dtype=np.uint8).reshape((height, width, 3))
         if p.wait() != 0:
             raise RuntimeError("Video decode failed: record the complete sweep as FFV1")
 
@@ -48,17 +48,18 @@ def rays(x1, x2):
     return direction(x + 0.5, y + 0.5)
 
 
-def sphere():
-    d = rays(198, 385)
+def sphere(d=None):
+    if d is None:
+        d = rays(198, 385)
     c = EYE - [-280, 0, 0]
     distance = c @ c - ((d @ c) ** 2 / np.sum(d * d, axis=2))
     return lambda w: distance < 103**2 - w * w
 
 
-def pair():
+def pair(d=None):
     # A YW tilt clips the two boxes to different intervals on the Y axis.
     # The blue post and white light cover the front of either section.
-    dx, dy, dz = rays(582, 785).transpose(2, 0, 1)
+    dx, dy, dz = (rays(582, 785) if d is None else d).transpose(2, 0, 1)
 
     def slab(xmin, xmax, zmin, zmax):
         near = np.maximum(xmin / dx, (zmax - EYE[2]) / dz)
@@ -174,7 +175,11 @@ def seams(value, u, v, valid, face):
 
 
 def masks(im, woven=False):
-    r, g, b = im[230:455, 198:785].astype(np.int16).transpose((2, 0, 1))
+    return colors(im[230:455, 198:785], 187, 384, woven)
+
+
+def colors(crop, first, second, woven):
+    r, g, b = crop.astype(np.int16).transpose((2, 0, 1))
     orb = (g > r + 24) & (g > b - 7) & (g > 62) & (b > r + 16)
     if woven:
         # The printed seams are dark teal. The plinth and background are blue.
@@ -182,10 +187,10 @@ def masks(im, woven=False):
     gold = (r > b + 20) & (g > b + 7) & (r > 55)
     violet = (b > r + 24) & (r > g + 7) & (b > 80)
     coral = (r > b + 42) & (g < b + 33) & (r > 115)
-    return orb[:, :187], gold[:, 187:384], violet[:, 384:], coral[:, 384:]
+    return orb[:, :first], gold[:, first:second], violet[:, second:], coral[:, second:]
 
 
-def mismatch(predicted, displayed, box_offset=None, tilt=0):
+def contours(predicted):
     # Allow one pixel at a silhouette for coverage and sphere tessellation.
     inside, outside = predicted.copy(), predicted.copy()
     for i in [-1, 0, 1]:
@@ -193,6 +198,11 @@ def mismatch(predicted, displayed, box_offset=None, tilt=0):
             neighbor = np.roll(predicted, (i, j), (0, 1))
             inside &= neighbor
             outside |= neighbor
+    return inside, outside
+
+
+def mismatch(predicted, displayed, box_offset=None, tilt=0):
+    inside, outside = contours(predicted)
     extra = np.count_nonzero(~outside & displayed)
     if box_offset is not None and extra:
         # A thin corner can cover part of a pixel without reaching any
