@@ -1,0 +1,44 @@
+{
+  "id": "9c389db6d9665d66bd126aa7f8c037cb",
+  "name": "Before the storm",
+  "active_scene": "541c02ed08825d50b1ff8277c4054583",
+  "default_scene": "541c02ed08825d50b1ff8277c4054583",
+  "scenes": [
+    {
+      "id": "541c02ed08825d50b1ff8277c4054583",
+      "name": "Vale",
+      "path": "assets/scenes/Vale.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "655e6d1198fb5e3cbfdfcb13f1de9465",
+      "name": "Square",
+      "path": "assets/scenes/Square.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "d485d2266e345fa4abfafdf156a136d1",
+      "name": "Slip",
+      "path": "assets/scenes/Slip.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "c55bd5faaab058d48f6953197d90122d",
+      "name": "Recall",
+      "path": "assets/scenes/Recall.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "ff24ee0ab42f5600955d4822c66de4f9",
+      "name": "Trail",
+      "path": "assets/scenes/Trail.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "1215dbee2c2f56cd8b0b226ec534a9e2",
+      "name": "Field",
+      "path": "assets/scenes/Field.blockscene",
+      "mode": "ThreeD"
+    }
+  ]
+}

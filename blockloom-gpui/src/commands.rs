@@ -86,6 +86,7 @@ pub(super) const ACTIONS: &[Action] = &[
         "Project",
         "workflow",
     ),
+    action("editor.skillLab", "Skill Lab", "Tools", "flask-conical"),
     action("editor.roomLayout", "Room layout", "Tools", "layout-grid"),
     action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
@@ -164,12 +165,14 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
         | "editor.renameActor" | "editor.scripts" | "editor.lighting" | "editor.newImage"
         | "editor.newModel" | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation"
-        | "editor.roomLayout"
+        | "editor.skillLab" | "editor.roomLayout"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
         }
-        "editor.renameActor" if rename_target(state).is_none() => "Select an actor",
+        "editor.skillLab" | "editor.renameActor" if rename_target(state).is_none() => {
+            "Select an actor"
+        }
         "editor.terrain" | "editor.material" | "editor.scripts" | "editor.blocks"
             if !state["selected_actor"].is_string() =>
         {
@@ -266,6 +269,7 @@ impl Editor {
             "editor.blocks" => self.toggle_blocks(window, cx),
             "editor.resetLayout" => self.reset_layout(window, cx),
             "editor.swapSidebars" => self.swap_sidebars(cx),
+            "editor.skillLab" => self.open_skill(window, cx),
             "editor.roomLayout" => self.open_layout(window, cx),
             "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),

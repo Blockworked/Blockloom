@@ -67,6 +67,7 @@ pub(crate) mod problems;
 pub(crate) mod registry;
 pub(crate) mod screens;
 pub(crate) mod sfx;
+mod skill;
 pub(crate) mod version_control;
 pub(crate) mod worldgen;
 
