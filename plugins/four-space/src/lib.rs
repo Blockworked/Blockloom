@@ -20,6 +20,7 @@ pub struct Domain {
     last: String,
     comparison: bool,
     slots: [usize; 2],
+    balls: [view::Balls; 2],
 }
 
 fn ready(args: &Value) -> Result<Space> {
@@ -51,13 +52,14 @@ impl Domain {
     fn start_scene(&mut self, a: &Value) -> Result<Value> {
         *self = Self {
             slots: self.slots,
+            balls: std::mem::take(&mut self.balls),
             ..Default::default()
         };
         let rows = a["records"]
             .as_array()
             .ok_or("Missing records: reopen this project")?;
         if rows.is_empty() {
-            return self.meshes(true);
+            return self.meshes(true, true);
         }
         let [record] = rows.as_slice() else {
             return Err("Multiple domains: keep one Four space component in this scene".into());
@@ -70,7 +72,7 @@ impl Domain {
         }
         self.owner = text(record, "actor")?.into();
         self.scene = self.source.clone();
-        self.meshes(true)
+        self.meshes(true, true)
     }
 
     fn movement(&self, op: &str, a: &Value) -> Result<Vec<(String, Motion)>> {
@@ -199,7 +201,7 @@ impl Domain {
                 if hit.is_some_and(|h| h.kind.blocks()) {
                     return Ok(Value::Null);
                 }
-                return self.meshes(false);
+                return self.meshes(false, false);
             }
             "select" => {
                 let id = text(a, "object")?;
@@ -229,7 +231,7 @@ impl Domain {
                 self.scene = next;
             }
         }
-        self.meshes(true)
+        self.meshes(true, false)
     }
 
     pub fn call(&mut self, op: &str, a: &Value) -> Result<Value> {
@@ -238,9 +240,10 @@ impl Domain {
             "world.stop" => {
                 *self = Self {
                     slots: self.slots,
+                    balls: std::mem::take(&mut self.balls),
                     ..Default::default()
                 };
-                self.meshes(true)
+                self.meshes(true, true)
             }
             "editor.validate" => {
                 check_clear(&ready(a)?)?;

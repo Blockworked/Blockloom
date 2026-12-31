@@ -47,7 +47,7 @@ impl Solid {
 
 // Check the same f32 faces submitted for drawing. Near silhouettes the
 // analytic sphere may be slightly larger than its display tessellation.
-fn drawn_depth(cut: &Cut, origin: DVec3, dir: DVec3) -> Option<f64> {
+fn drawn_depth(cut: &Cut, origin: DVec3, dir: DVec3, instanced: bool) -> Option<f64> {
     let mut best = f64::INFINITY;
     let mut test = |p: DVec3, q: DVec3, r: DVec3| {
         let [a, b, c] = [p, q, r].map(|v| (v * 0.01).as_vec3().as_dvec3() * 100.);
@@ -80,7 +80,15 @@ fn drawn_depth(cut: &Cut, origin: DVec3, dir: DVec3) -> Option<f64> {
         }
         Cut::Sphere(c, r) => {
             let s = sphere();
-            let p = |i: u32| *c + s.points[i as usize] * *r;
+            let p = |i: u32| {
+                let n = s.points[i as usize];
+                if instanced {
+                    let center = (*c * 0.01).as_vec3();
+                    (center + n.as_vec3() * (*r * 0.01) as f32).as_dvec3() * 100.
+                } else {
+                    *c + n * *r
+                }
+            };
             for &[a, b, d] in s.indices.as_chunks::<3>().0 {
                 test(p(a), p(b), p(d));
             }
@@ -127,7 +135,12 @@ impl Space {
         };
         let ambiguous =
             || "Ambiguous section: move the camera or select by ID in Four space".to_owned();
-        let Some(drawn) = drawn_depth(cut, origin.truncate(), dir.truncate()) else {
+        let Some(drawn) = drawn_depth(
+            cut,
+            origin.truncate(),
+            dir.truncate(),
+            !self.textures.contains_key(&node.id),
+        ) else {
             return Err(ambiguous());
         };
         let guard = (t.abs() * 1e-6).max(1e-4);

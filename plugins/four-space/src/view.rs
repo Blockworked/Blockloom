@@ -1,5 +1,7 @@
 //! Sections in the observation frame, in cm. Only the draw submission narrows to f32.
+mod balls;
 mod batches;
+pub(crate) use balls::Balls;
 mod mesh;
 mod pick;
 pub use mesh::Mesh;

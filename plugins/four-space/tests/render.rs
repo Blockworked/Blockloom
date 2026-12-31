@@ -367,3 +367,77 @@ fn material_replacement_hidden_projection_slot_retirement_and_restart() {
     apply(&mut cache, d.call("world.stop", &json!({})).unwrap());
     assert!(cache.is_empty());
 }
+
+#[test]
+fn sphere_instances_use_the_analytic_radius_and_never_leave_a_visible_prototype() {
+    use blockloom_plugin_api::rendering::InstanceData;
+    let mut d = Domain::default();
+    let shape = Shape::Ball { radius: 50. };
+    let s = Space {
+        nodes: vec![
+            object("A", shape, V::X * 100.),
+            object("B", shape, V::W * 80.),
+        ],
+        ..Default::default()
+    };
+    let first = d.call("world.start", &start(&s)).unwrap();
+    let effects = first["effects"].as_array().unwrap();
+    assert_eq!(effects.len(), 3);
+    let prototype: MeshSubmission = serde_json::from_value(effects[0].clone()).unwrap();
+    prototype.check().unwrap();
+    assert!(!prototype.collider);
+    assert_eq!(
+        effects[1],
+        json!({"effect":"mesh_visibility","name":prototype.name,"visible":false})
+    );
+    for i in (0i32..135).chain((0..135).rev()) {
+        let output = d
+            .call("run.view", &json!({"slice":i,"hints":false}))
+            .unwrap();
+        let effects = output["effects"].as_array().unwrap();
+        if i >= 130 {
+            assert!(
+                effects.is_empty()
+                    || (effects.len() == 1 && effects[0]["effect"] == "remove_instances")
+            );
+            continue;
+        }
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0]["effect"], "instances");
+        let set: InstanceData = serde_json::from_value(effects[0].clone()).unwrap();
+        set.check().unwrap();
+        assert_eq!(set.mesh, prototype.name);
+        let expected: Vec<_> = [(1., i), (0., i - 80)]
+            .into_iter()
+            .filter(|(_, w)| w.abs() < 50)
+            .collect();
+        assert_eq!(set.count(), expected.len());
+        for (index, (x, w)) in expected.into_iter().enumerate() {
+            assert_eq!(set.positions[index * 3], x);
+            assert!(
+                (set.scales[index] as f64 - (2500. - (w * w) as f64).sqrt() * 0.01).abs() < 1e-6
+            );
+        }
+    }
+    let output = d
+        .call(
+            "run.material",
+            &json!({"object":"A","image":"tile.png","plane":"ZW","period":10,"roughness":65}),
+        )
+        .unwrap();
+    assert!(
+        output["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["effect"] == "mesh" && e["texture"] == "tile.png")
+    );
+    let output = d.call("world.stop", &json!({})).unwrap();
+    assert!(
+        output["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["effect"] == "remove_mesh" && e["name"] == prototype.name)
+    );
+}

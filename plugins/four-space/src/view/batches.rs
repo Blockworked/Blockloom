@@ -2,7 +2,7 @@
 use super::Mesh;
 use crate::{
     Domain,
-    space::{Result, Role},
+    space::{Result, Role, Shape},
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -19,7 +19,7 @@ fn color(hex: &str) -> [f32; 3] {
 }
 
 impl Domain {
-    pub(crate) fn meshes(&mut self, fixed: bool) -> Result<Value> {
+    pub(crate) fn meshes(&mut self, fixed: bool, rebuild: bool) -> Result<Value> {
         let mut batches: [BTreeMap<_, Mesh>; 2] = Default::default();
         let scene = &self.scene;
         for leaf in scene.leaves()? {
@@ -31,17 +31,25 @@ impl Domain {
             let node = leaf.node;
             let solid = scene.in_view(leaf.solid);
             let cut = solid.cut(scene.slice);
+            let tint = if node.id == scene.selected {
+                [1., 0.72, 0.12]
+            } else {
+                color(&node.color)
+            };
+            let instanced =
+                matches!(solid.shape, Shape::Ball { .. }) && !scene.textures.contains_key(&node.id);
+            if instanced {
+                self.balls[usize::from(mobile)].add(tint, node.surface.roughness, &cut);
+            }
             if cut.visible() {
+                if instanced {
+                    continue;
+                }
                 let key = (
                     false,
                     scene.textures.get(&node.id).map(String::as_str),
                     node.surface.roughness.to_bits(),
                 );
-                let tint = if node.id == scene.selected {
-                    [1., 0.72, 0.12]
-                } else {
-                    color(&node.color)
-                };
                 group
                     .entry(key)
                     .or_default()
@@ -59,6 +67,7 @@ impl Domain {
                 continue;
             }
             let prefix = ["Room", "Mobile"][i];
+            self.balls[i].finish(prefix, rebuild, &mut effects);
             let count = group.len();
             for (j, ((hint, image, roughness), mesh)) in group.into_iter().enumerate() {
                 effects.push(mesh.effect(
