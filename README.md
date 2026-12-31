@@ -21,6 +21,8 @@ them.
   the 2D Ink drift sample and change how the ink flows. Try a particle
   trail or seeded islands. The visuals can run on the CPU or use
   [checked GPU compute](docs/simulation-qualification.md).
+- **[Offline checkpoint forks](docs/checkpoint-forks.md).** Branch a stopped
+  room, inspect an earlier event and carry one ticket between live branches.
 - **Your own blocks.** Custom commands and reporters with named inputs, as in
   Scratch's "My Blocks".
 
