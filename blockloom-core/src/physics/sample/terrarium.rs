@@ -222,10 +222,7 @@ fn board() -> Vec<crate::blocks::Strand> {
                     Op::Lt,
                     vec![read("living_field", &["light", "hollow"]), num(20.0)],
                 ),
-                then_body: light(
-                    70.0,
-                    "The hollow is lit. Spikes and leaves grow there.",
-                ),
+                then_body: light(70.0, "The hollow is lit. Spikes and leaves grow there."),
                 else_body: light(8.0, "The hollow is dark again. What grew stays."),
             }],
         ),

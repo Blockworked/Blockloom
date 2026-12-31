@@ -314,7 +314,7 @@ impl Site<'_, '_, '_> {
     fn put(&mut self, new: Vec<Actor>, others: &[Actor]) -> Result<(), String> {
         let news = new.iter().filter_map(|actor| {
             let look = actor.visual()?.clone();
-            let place = actor.placement().clone();
+            let place = actor.placement();
             let made = shown_to_others(&actor.id, &actor.name, look, place).into();
             Some(Effect::Arrive { made })
         });

@@ -4,6 +4,9 @@ use super::*;
 use blockloom_core::creature::kits::Kit as Body;
 use blockloom_core::creature::propose::Measure;
 
+/// What a button does.
+type Pressed = Box<dyn Fn(&mut CreaturesPanel, &mut Context<CreaturesPanel>)>;
+
 fn hex(color: &str) -> Hsla {
     let n = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0x888888);
     rgb(n).into()
@@ -841,10 +844,7 @@ impl CreaturesPanel {
         }
         let trying = Wait::Tried(Some(id.clone()));
         let fits = offer["fits"] == true;
-        let act = |label: &'static str,
-                   glyph: &str,
-                   key: &'static str,
-                   run: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
+        let act = |label: &'static str, glyph: &str, key: &'static str, run: Pressed| {
             self.button((key, n), label, glyph, cx, run)
         };
         let of = |id: &String| id.clone();
