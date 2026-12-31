@@ -1,8 +1,13 @@
 # Creature kit
 
-Author with the Rust example, then edit the ordinary project in Blockloom.
-This kit adds no editor panel, running service or learned model. Build the
-tool once. Point PLAYER at an existing native Blockloom runtime.
+Start in [Studio](STUDIO.md) to make an editable family. The
+[automation guide](RUNS.md) covers the layered keywing and crawler.
+See the [latest measurements](RESULTS.md) and [the 515 trial](interop/README.md).
+
+## Original controls and batch commands
+
+These controls stay available as simpler fallbacks. Use the matching
+player from this branch.
 
 ```sh
 just prepare-patched-deps
@@ -12,7 +17,7 @@ PLAYER=target/debug/blockloom-runtime
 work=$(mktemp -d)
 ```
 
-## Scarlet keywing
+## Primitive scarlet keywing
 
 Start with an authored profile. No seed means no random choices. The bird
 closes its jaws around a handle and pulls a key through a gate. Hold Space

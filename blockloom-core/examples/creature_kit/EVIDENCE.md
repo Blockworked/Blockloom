@@ -1,4 +1,6 @@
-# Creature kit qualification
+# Original creature kit qualification
+
+This is the historical baseline at `f890705e`. See the [current runs](RESULTS.md) and [comparison with the study](../../../docs/creature-studio-audit.md) for the Studio work.
 
 Scope at Blockloom base 9717fa24, Linux x64, installed native player
 `/usr/lib/blockloom/blockloom-runtime`, debug authoring tool, Core Ultra 9

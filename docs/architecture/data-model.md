@@ -506,10 +506,23 @@ project. Only a live preview reports whether its preference search finished.
 to an actor ID in a single saved scene. Its motion and behavior names
 describe the baked strands. They never select runtime code. The offline
 checker rejects duplicate bindings, missing sockets, cycles, dimension
-mismatches and missing FromLook solids. Blocks use ordinary cuboids.
-Cubic parts additionally carry a filled local lattice, with sizes in
-eighth-metres and the material stored on the part. The other profiles
-use native round shapes or a separate 2D chart.
+mismatches and missing collision. The primitive cubic controls store
+solid runs of eighth-metre cells. These runs do not specify subcells.
+The other controls use native round shapes or a separate 2D chart.
+
+An optional surface book in `surfaces.json` describes role-local
+layers, material regions, stencils, pins and contact envelopes.
+Layered cubic parts use a 3.125 cm lattice in each rigid part's
+own frame. The baker writes its exposed faces into an ordinary mesh.
+Only the optional occupancy trial groups those cells into 8 by 8 by 8
+masks for the VOXEL provider. Smooth parts use textured single-scene
+models. Planar parts use separate sprites and outlines.
+
+`looks.json` pins an immutable index under `assets/creatures/editions`
+by family, profile and digest. Its files are content-addressed.
+[A part reference](../creature-references.md) resolves against a specific
+edition. Physics, poses and actor IDs remain with the consuming project.
+A part reference alone does not identify a live occurrence.
 
 The [kit](../../blockloom-core/examples/creature_kit/README.md) keeps its
 recipe, binding manifest and review ancestry beside the editable project.

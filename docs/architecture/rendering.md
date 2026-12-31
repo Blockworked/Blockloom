@@ -751,10 +751,19 @@ In 2D it draws at the origin behind actors at Z -1. In 3D it is an unlit
 
 ## Offline creature authoring
 
-The [creature kit](../../blockloom-core/examples/creature_kit/README.md)
-starts a constant-speed pass with `Gait::cruising` and poses its links with
-`limb::two_bone`. It saves ordinary translated actors with FromLook colliders
-and fixed-step block lists. This path has no runtime generator, new document
-version or plugin requirement. The conservative clearance envelope assumes
-axis-aligned pieces and straight interpolation between consecutive keys.
-Recheck the route if you change the stage, scale, geometry or block strands.
+[Creature kit](../../blockloom-core/examples/creature_kit/STUDIO.md)
+writes ordinary assets and editable blocks. The example walkers use
+`Gait::cruising` and `limb::two_bone` for their keys. Primitive tracks
+use FromLook colliders. A surface book can replace looks with rigid GLB
+parts, exposed lattice faces or drawn sprites. The GLB collider uses the
+same file with the stock mesh basis. The planar collider uses an authored
+outline. Stock model visibility still applies. A distant model can be
+culled while its gameplay components continue running.
+
+The editor checks obstacle sweeps, both sides of the grip and samples of
+each moving seam. Several pins on one joint can protect a patch around
+the pivot. These checks are specific to the submitted tracks and stage.
+Recheck after editing dimensions, contacts, movement or obstacles.
+Rendering and playback do not regenerate accepted surfaces or require a
+voxel provider. [Measurements and limits](../../blockloom-core/examples/creature_kit/RESULTS.md)
+include the separate provider test and the actual process identities.
