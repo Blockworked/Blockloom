@@ -635,7 +635,8 @@ mod tests {
         let id = plan(p.active_scene(), worker, b, d.budget).unwrap().target;
         let name = p.actor(&id).unwrap().name.clone();
         let set_target = |p: &mut Project, value: &str| {
-            let strand = &mut p.actor_mut(worker).unwrap().graph.strands[1];
+            let strand =
+                std::sync::Arc::make_mut(&mut p.actor_mut(worker).unwrap().graph.strands[1]);
             let K::Verb { args, .. } = &mut strand.instructions[1].kind else {
                 panic!()
             };
