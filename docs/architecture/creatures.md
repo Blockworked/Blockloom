@@ -92,7 +92,13 @@ Minds run in `stage`. Where to is a `NavigateTo` like any other actor's, on the
 stock navigation. A limb that is lost has its joint broken and lies there until it
 is taken up.
 
-LAN guests get the actors like any spawned ones and send nothing about creatures.
+The world that draws the game is not the one that runs it, on one machine as on a
+LAN. `Effect::Arrive` brings it a part's look, its place and something to bump into
+(`shown_to_others`). Joints, motors and minds stay with the host. A guest that joins
+late gets the same out of the snapshot's roster. Guests send nothing about creatures.
+
+At most 600 parts are on screen at once (`MOST_PIECES`), since a LAN snapshot holds
+1,024 actors. Whoever doesn't fit goes on without a body.
 
 ## Finding variants, and why it is simple
 

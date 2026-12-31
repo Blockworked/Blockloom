@@ -128,4 +128,5 @@ ask through the host's blocks. Arenas have no living world.
 A family's recipe has up to 32 kinds of part and 48 genes, and a body up to 96
 parts. Every part that hangs is a body of its own with a joint, so a dozen
 creatures of 20 parts near one player is a lot of physics. Set **Most at once**
-to what your game can carry.
+to what your game can carry. At most 600 parts are on screen at once, and whoever
+doesn't fit lives on without a body.
