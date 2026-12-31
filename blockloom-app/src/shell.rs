@@ -141,11 +141,18 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         cmd: "creature_status",
         aliases: &["creature_status"],
         summary: "Open a family recipe or start a blank graph from Projects. Returns a review ID.",
-        args: &[ArgSpec {
-            name: "expectedProject",
-            ty: "string",
-            required: false,
-        }],
+        args: &[
+            ArgSpec {
+                name: "expectedProject",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "surfaces",
+                ty: "bool",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "creature-preview",

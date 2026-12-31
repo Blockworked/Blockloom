@@ -94,6 +94,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     assert_ne!(copy.id, original.id);
     assert!(project::read_project_dir(dir).unwrap().scenes == original.scenes);
     assert_eq!(fs::read(&recipe).unwrap(), bytes);
+    check_surface(&b, Path::new(published["path"].as_str().unwrap()));
     run(&b, "close_project", json!({}));
     run(
         &b,
@@ -105,4 +106,81 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     let plain = project::default_projects_dir().join("No recipe");
     assert!(project::read_project_dir(&plain).is_ok());
     assert!(!plain.join("recipe.json").exists());
+}
+fn check_surface(b: &Backend, dir: &Path) {
+    let old = project::read_project_dir(dir).unwrap();
+    let note = dir.join("assets/notes.txt");
+    fs::write(&note, b"authored").unwrap();
+    let status = || run(b, "creature_status", json!({"surfaces":true}));
+    let r = status();
+    let mut art = r["family"].clone();
+    assert_eq!(
+        art["family"],
+        json!(
+            serde_json::from_slice::<Family>(&fs::read(dir.join("recipe.json")).unwrap())
+                .unwrap()
+                .key
+        )
+    );
+    let hint = r["hints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["role"] == "part/2")
+        .unwrap();
+    art["parts"]["part/2"] = hint["face"].clone();
+    let preview = |r: &Value, a: &Value| {
+        b.dispatch("creature_preview", json!({"review":r["review"],"family":a}))
+    };
+    let apply = |r: &Value, p: &Value, a: &Value| {
+        b.dispatch(
+            "creature_apply",
+            json!({"review":r["review"],"token":p["token"],"family":a}),
+        )
+    };
+    let mut bad = art.clone();
+    bad["parts"]["part/2"]["span"] = json!(110);
+    assert!(preview(&r, &bad).unwrap_err().contains("bearing"));
+    let p = preview(&r, &art).unwrap();
+    assert!(p["cost"]["texture_bytes"].as_u64().unwrap() > 0);
+    fs::write(&note, b"edit").unwrap();
+    assert!(apply(&r, &p, &art).is_err());
+    fs::write(&note, b"authored").unwrap();
+    let r = status();
+    let p = preview(&r, &art).unwrap();
+    let published = apply(&r, &p, &art).unwrap();
+    let copy = Path::new(published["path"].as_str().unwrap());
+    let new = project::read_project_dir(copy).unwrap();
+    assert_ne!(new.id, old.id);
+    assert_eq!(new.actors.len(), old.actors.len());
+    assert_eq!(
+        fs::read(copy.join("assets/notes.txt")).unwrap(),
+        b"authored"
+    );
+    let actor = old.actors.iter().find(|a| a.name == "Plate 2").unwrap();
+    assert!(matches!(
+        actor.visual(),
+        Some(blockloom_core::scene::Visual::Rect { .. })
+    ));
+    assert!(matches!(
+        new.actor(&actor.id).unwrap().visual(),
+        Some(blockloom_core::scene::Visual::Image { .. })
+    ));
+    run(b, "close_project", json!({}));
+    run(b, "open_project", json!({"path":copy}));
+    let r = status();
+    assert_eq!(r["family"], art);
+    let p = preview(&r, &art).unwrap();
+    let asset = copy
+        .join("assets/creatures")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&asset, b"manual change").unwrap();
+    assert!(apply(&r, &p, &art).is_err());
+    assert!(b.dispatch("creature_status", json!({})).is_err());
+    assert_eq!(fs::read(&asset).unwrap(), b"manual change");
 }

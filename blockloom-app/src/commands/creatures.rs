@@ -9,12 +9,13 @@ use blockloom_core::{
         Rig,
         family::{self, Family},
         history::{self, Base},
+        surface::{self, Book, Surface},
     },
     library,
     pack::GamePack,
     project, sync,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -25,12 +26,22 @@ use tempfile::TempDir;
 pub(crate) struct Review {
     id: String,
     source: Option<(PathBuf, Base)>,
-    original: Family,
+    original: Edit,
+    looks: Option<Book>,
+    hints: Vec<Value>,
     ready: Option<Preview>,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Edit {
+    Graph(Family),
+    Surfaces(Book),
+}
+
 struct Preview {
-    family: Family,
+    family: Edit,
+    cost: Value,
     draft: TempDir,
     token: String,
     destination: PathBuf,
@@ -41,7 +52,9 @@ struct Preview {
 struct Request {
     expected_project: Option<String>,
     review: Option<String>,
-    family: Option<Family>,
+    family: Option<Edit>,
+    #[serde(default)]
+    surfaces: bool,
     token: Option<String>,
 }
 
@@ -59,14 +72,86 @@ fn current(s: &AppState) -> Result<Option<&Path>, String> {
     Ok(s.project_dir())
 }
 
+fn read_rig(dir: &Path) -> Result<Rig, String> {
+    serde_json::from_slice(&fs::read(dir.join("rig.json")).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("Invalid rig ({e}): restore a single binding manifest"))
+}
+
+fn read_family(dir: &Path) -> Result<Family, String> {
+    serde_json::from_slice(&fs::read(dir.join("recipe.json")).map_err(|e|e.to_string())?)
+        .map_err(|e|format!("Incompatible family ({e}): keep playing this project or start a new family in Projects"))
+}
+
+fn check_files(dir: &Path, game: &project::Project, rig: &Rig) -> Result<Option<Book>, String> {
+    let graph = rig.motion == "socket-slides.v1";
+    if dir.join("surfaces.json").is_file() {
+        let book = surface::load(dir)?;
+        surface::verify(dir, game, rig, &book)?;
+        if graph {
+            book.review_family(&read_family(dir)?, game, rig)?;
+        }
+        return Ok(Some(book));
+    }
+    if graph {
+        family::review_project(&read_family(dir)?, game, rig)?;
+    } else {
+        rig.verify(game, &[])?;
+    }
+    Ok(None)
+}
+
+fn suggestions(game: &project::Project, rig: &Rig, book: &Book) -> Vec<Value> {
+    use blockloom_core::{creature_kit::Function, scene::Visual};
+    let mut hints = vec![];
+    let occupied = book.keys();
+    for (key, binding) in &rig.roles {
+        if occupied.contains(key) || matches!(binding.function, Function::Mark | Function::Cargo) {
+            continue;
+        }
+        let Some(a) = game.actor(&binding.actor) else {
+            continue;
+        };
+        let color = |s: &str| {
+            u32::from_str_radix(s.trim_start_matches('#'), 16)
+                .map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
+                .unwrap_or([108, 128, 144])
+        };
+        let graph = rig.motion == "socket-slides.v1";
+        let face = match a.visual() {
+            Some(Visual::Rect { size, color: ink })
+                if graph && binding.function != Function::Eye =>
+            {
+                Surface::panel(*size, color(ink))
+            }
+            Some(Visual::Rect { size, color: ink }) if !graph => {
+                Surface::plain([size[0], size[1], 1.], color(ink))
+            }
+            Some(Visual::Cuboid { size, color: ink }) => {
+                Surface::plain(size.map(|x| 100. * x), color(ink))
+            }
+            Some(Visual::Circle { radius, color: ink }) => {
+                Surface::plain([2. * radius; 3], color(ink))
+            }
+            Some(Visual::Sphere { radius, color: ink }) => {
+                Surface::plain([200. * radius; 3], color(ink))
+            }
+            _ => continue,
+        };
+        hints.push(json!({"role":key,"name":a.name,"face":face}));
+    }
+    hints
+}
+
 impl Review {
-    fn load(s: &AppState, expected: Option<String>) -> Result<Self, String> {
+    fn load(s: &AppState, expected: Option<String>, surfaces: bool) -> Result<Self, String> {
         let dir = current(s)?;
         if expected
             .is_some_and(|wanted| dir.map(Path::to_string_lossy).unwrap_or_default() != wanted)
         {
             return Err(stale());
         }
+        let mut hints = vec![];
+        let mut looks = None;
         let (source, original) = if let Some(dir) = dir {
             let recipe = dir.join("recipe.json");
             if !recipe.is_file() {
@@ -76,21 +161,30 @@ impl Review {
                 );
             }
             let base = Base::read(&recipe).map_err(|e| e.to_string())?;
-            let original:Family=serde_json::from_slice(&fs::read(&recipe).map_err(|e|e.to_string())?)
-                .map_err(|e|format!("Incompatible family ({e}): keep playing this project or start a new family in Projects"))?;
-            let rig: Rig =
-                serde_json::from_slice(&fs::read(dir.join("rig.json")).map_err(|e| e.to_string())?)
-                    .map_err(|e| format!("Invalid rig ({e}): restore the binding manifest"))?;
-            family::review_project(&original, &project::read_project_dir(dir)?, &rig)?;
+            let game = project::read_project_dir(dir)?;
+            let rig = read_rig(dir)?;
+            looks = check_files(dir, &game, &rig)?;
+            let doc = if surfaces || rig.motion != "socket-slides.v1" {
+                let book = looks.clone().unwrap_or_else(|| Book::blank(&rig));
+                hints = suggestions(&game, &rig, &book);
+                Edit::Surfaces(book)
+            } else {
+                Edit::Graph(read_family(dir)?)
+            };
             base.check().map_err(|e| e.to_string())?;
-            (Some((dir.to_owned(), base)), original)
+            (Some((dir.to_owned(), base)), doc)
         } else {
-            (None, Family::blank())
+            if surfaces {
+                return Err("No project: open a saved creature to edit its surfaces".into());
+            }
+            (None, Edit::Graph(Family::blank()))
         };
         Ok(Self {
             id: sync::new_session(),
             source,
             original,
+            looks,
+            hints,
             ready: None,
         })
     }
@@ -105,18 +199,62 @@ impl Review {
         Ok(())
     }
 
-    fn preview(&self, family: Family) -> Result<Preview, String> {
-        if family.key != self.original.key || family.next < self.original.next {
-            return Err("Family identity changed: start a new one in Projects or keep the original part IDs".into());
-        }
-        let (game, rig) = family::build(&family)?;
+    fn preview(&self, family: Edit) -> Result<Preview, String> {
         let draft = tempfile::tempdir().map_err(|e| e.to_string())?;
         let path = draft.path();
-        fs::write(
-            path.join("recipe.json"),
-            serde_json::to_vec_pretty(&family).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
+        let (game, rig, recipe, looks) = match (&self.original, &family) {
+            (Edit::Graph(base), Edit::Graph(f)) => {
+                if f.key != base.key
+                    || f.next < base.next
+                    || f.parts.iter().any(|p| {
+                        p.id < base.next && base.part(p.id).is_none_or(|old| old.role != p.role)
+                    })
+                {
+                    return Err(
+                        "Family identity changed: keep the original part IDs and roles".into(),
+                    );
+                }
+                let (game, rig) = family::build(f)?;
+                (
+                    game,
+                    rig,
+                    serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?,
+                    self.looks.as_ref(),
+                )
+            }
+            (Edit::Surfaces(base), Edit::Surfaces(book)) => {
+                let (dir, _) = self.source.as_ref().ok_or_else(stale)?;
+                if book.seams != base.seams
+                    || book.obstacles != base.obstacles
+                    || book.parts.is_empty()
+                    || !base.keys().is_subset(&book.keys())
+                {
+                    return Err("Missing surfaces or clearance constraints: keep the current roles and joint pins".into());
+                }
+                let mut game = project::read_project_dir(dir)?;
+                game.id = sync::new_session();
+                (
+                    game,
+                    read_rig(dir)?,
+                    fs::read(dir.join("recipe.json")).map_err(|e| e.to_string())?,
+                    Some(book),
+                )
+            }
+            _ => return Err(stale()),
+        };
+        if let Some((source, _)) = &self.source {
+            history::copy_assets(source, path).map_err(|e| e.to_string())?;
+        }
+        fs::write(path.join("recipe.json"), recipe).map_err(|e| e.to_string())?;
+        let (game, cost) = if let Some(book) = looks {
+            let output = book.bake(&game, &rig)?;
+            output.write(book, path)?;
+            check_files(path, &output.project, &rig)?;
+            (output.project, json!(output.metrics))
+        } else {
+            (game, Value::Null)
+        };
+        let destination = project::unused_project_dir(&project::default_projects_dir(), &game.name);
         GamePack::new(game).write(&path.join("game.pack"))?;
         let base = self.source.as_ref().map(|(_, b)| b.clone());
         let token = history::freeze(
@@ -125,13 +263,12 @@ impl Review {
             &serde_json::to_string_pretty(&rig).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
-        let destination =
-            project::unused_project_dir(&project::default_projects_dir(), &family.name);
         Ok(Preview {
             family,
             draft,
             token,
             destination,
+            cost,
         })
     }
 }
@@ -148,7 +285,7 @@ impl Preview {
         let rig: Rig =
             serde_json::from_slice(&fs::read(frozen.join("rig.json")).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        family::review_project(&self.family, &actual, &rig)?;
+        check_files(&frozen, &actual, &rig)?;
         sync::write_lock(&frozen, &owner_lock(&s.session_id))?;
         r.check(s)?;
         review::publish_new(&frozen, &dir).map_err(|e| {
@@ -182,8 +319,8 @@ pub(crate) fn dispatch(
         .map_err(|e| format!("Invalid family request ({e}): check the recipe fields"))?;
     let mut s = lock(state)?;
     if cmd == "creature_status" {
-        let r = Review::load(&s, request.expected_project)?;
-        let response = json!({"family":r.original,"review":r.id,"copy":r.source.is_some()});
+        let r = Review::load(&s, request.expected_project, request.surfaces)?;
+        let response = json!({"family":r.original,"review":r.id,"copy":r.source.is_some(),"surfaces":matches!(&r.original,Edit::Surfaces(_)),"hints":r.hints});
         s.creature_review = Some(Box::new(r));
         return Ok(response);
     }
@@ -202,7 +339,8 @@ pub(crate) fn dispatch(
         let r = s.creature_review.as_mut().unwrap();
         r.ready = None;
         let preview = r.preview(family)?;
-        let response = json!({"token":preview.token,"path":preview.destination});
+        let response =
+            json!({"token":preview.token,"path":preview.destination,"cost":preview.cost});
         r.ready = Some(preview);
         return Ok(response);
     }
