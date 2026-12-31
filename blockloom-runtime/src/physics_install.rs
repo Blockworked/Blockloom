@@ -241,6 +241,99 @@ pub fn install_actor(
     blockloom_core::physics::joints::extend_plan(&plan.constraints);
 }
 
+/// Installs actors that came into a run together, walkers with their
+/// controllers and motors among them. `new` stand where they are to stand and
+/// `others` where they do now: what a joint holds is worked out from that.
+/// Nothing is installed when anything about them is wrong.
+pub fn install_together(
+    commands: &mut Commands,
+    project: &Project,
+    new: &[Actor],
+    others: &[Actor],
+    entities: &HashMap<String, Entity, impl std::hash::BuildHasher>,
+) -> Result<(), String> {
+    let mut actors = new.to_vec();
+    // What they hang on themselves is no business of the new ones.
+    actors.extend(others.iter().cloned().map(|mut other| {
+        let ids: Vec<_> = (other.components.constraints())
+            .map(|c| c.id.clone())
+            .collect();
+        for id in ids {
+            other.components.remove_constraint(&id);
+        }
+        other
+    }));
+    let mut plan = PhysicsPlan::build(&actors, project.world.mode, &project.physics);
+    if let Some(issue) = plan.errors().next() {
+        return Err(issue.message.clone());
+    }
+    let ids: std::collections::HashSet<&str> = new.iter().map(|a| a.id.as_str()).collect();
+    plan.bodies.retain(|b| ids.contains(b.actor.as_str()));
+    plan.colliders.retain(|c| ids.contains(c.actor.as_str()));
+    plan.constraints.retain(|c| ids.contains(c.actor.as_str()));
+    plan.controllers.retain(|c| ids.contains(c.actor.as_str()));
+    plan.motors.retain(|m| ids.contains(m.actor.as_str()));
+    let mut filters: Vec<_> = (plan.colliders.iter())
+        .map(|c| (c.actor.clone(), c.filter))
+        .collect();
+    filters.extend((plan.controllers.iter()).map(|c| (c.actor.clone(), c.filter)));
+    let controllers = match project.world.mode {
+        Mode::ThreeD => {
+            d3::install(commands, &plan, entities, &actors);
+            crate::constraints::d3::install_more(commands, &plan.constraints, entities);
+            crate::controller::d3::install(commands, &plan, entities)
+        }
+        Mode::TwoD => {
+            d2::install(commands, &plan, entities);
+            crate::constraints::d2::install_more(commands, &plan.constraints, entities);
+            crate::controller::d2::install(commands, &plan, entities)
+        }
+    };
+    commands.queue(move |world: &mut World| {
+        if let Some(mut layers) = world.get_resource_mut::<PhysicsLayers>() {
+            for (id, filter) in filters {
+                layers.askers.entry(id).or_insert(filter);
+            }
+        }
+        let mut all = world.get_resource_or_init::<crate::controller::ControllerEntities>();
+        all.actors.extend(controllers.actors);
+        all.capsules.extend(controllers.capsules);
+    });
+    blockloom_core::physics::joints::extend_plan(&plan.constraints);
+    for controller in &plan.controllers {
+        blockloom_core::physics::controller::register(&controller.actor, controller.spec.clone());
+    }
+    for motor in &plan.motors {
+        blockloom_core::physics::motor::register(&motor.actor, motor.spec.clone());
+    }
+    Ok(())
+}
+
+/// Forgets the physics of actors [`install_together`] made, before they go.
+pub fn uninstall(commands: &mut Commands, actors: Vec<String>) {
+    for actor in &actors {
+        blockloom_core::physics::motor::unregister(actor);
+        blockloom_core::physics::controller::unregister(actor);
+        blockloom_core::physics::joints::forget(actor);
+    }
+    commands.queue(move |world: &mut World| {
+        if let Some(mut layers) = world.get_resource_mut::<PhysicsLayers>() {
+            for id in &actors {
+                layers.askers.remove(id);
+            }
+        }
+        if let Some(mut all) = world.get_resource_mut::<crate::controller::ControllerEntities>() {
+            for id in &actors {
+                all.actors.remove(id);
+                all.capsules.remove(id);
+            }
+        }
+        if let Some(mut joints) = world.get_resource_mut::<crate::constraints::Constraints>() {
+            joints.forget(&actors);
+        }
+    });
+}
+
 /// The backend shape of a cooked mesh.
 fn mesh_collider(
     mesh: &blockloom_core::physics::geometry::MeshShape,

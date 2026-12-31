@@ -354,7 +354,7 @@ pub fn rebuild_world(
         match engine.project_dir.as_deref() {
             Some(dir) => Box::new(blockloom_core::physics::cook::FolderCollision::new(
                 dir,
-                if bridge::attached() {
+                if bridge::attached() || engine.cooks {
                     blockloom_core::physics::cook::Source::Cook
                 } else {
                     blockloom_core::physics::cook::Source::Shipped

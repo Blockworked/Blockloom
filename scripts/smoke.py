@@ -519,6 +519,108 @@ def flow_machines(shell, work, env, args):
     shell.run("close-project")
 
 
+def flow_captures(shell, work, env, args):
+    """A captured workshop: checked, walked through, captured again over an edit, then built with nothing raw in the game."""
+    shell.run(f'create-project name="Captured" location="{work}" mode=ThreeD sample=captured-workshop')
+    state = shell.run("sync-status")["state"]
+    folder = pathlib.Path(state["project_path"])
+    path = shell.run("list-captures")["result"]["captures"][0]["capture"]
+    said = shell.run(f"check-capture capture={path}")["result"]
+    check(len(said["held"]) >= 5, "too few shots were kept out to check with")
+    for held in said["held"]:
+        check(held["right"] > 0.8 and held["false_solid"] < 0.05, f"it doesn't hold up from {held['id']}: {held}")
+    walks = shell.run(f"try-capture capture={path}")["result"]["walks"]
+    check(walks and all(w["through"] for w in walks), f"nobody walks through it: {walks}")
+
+    def drum():
+        return next(a for a in actors(shell.run("sync-status")["state"]) if a["name"] == "Drum")
+
+    def place(actor):
+        return next(c for c in actor["components"] if c["component"] == "Place")
+
+    placement = json.dumps({"position": [1.0, 0.45, 1.5]})
+    shell.run(f"set-actor-placement actorId={drum()['id']} placement={placement}")
+    moved = place(drum())
+    change = json.dumps({"cell": 0.04})
+    revision = shell.run(f"edit-capture capture={path} change={change}")["result"]["revision"]
+    shell.run(f"adopt-capture capture={path} revision={revision}")
+    check(place(drum()) == moved, "capturing it again moved an actor somebody had moved")
+    shell.run("save-project")
+    shell.run("close-project")
+    shell.run(f'open-project path="{folder}"')
+    check(place(drum()) == moved, "the moved actor is somewhere else once it is opened again")
+
+    def share(on):
+        change = json.dumps({"leave": {"share": on}})
+        return shell.run(f"edit-capture capture={path} change={change}")["result"]["revision"]
+
+    share(False)
+    refused = shell.run(f'build-game path="{work / "refused"}" fast=false', ok=False)
+    check("Workshop" in json.dumps(refused), f"a build took a place that may not be shared: {refused}")
+    share(True)
+    out = work / "captured-build"
+    shell.run(f'build-game path="{out}" fast=false')
+    raw = [p for p in (folder / path).parent.rglob("*") if p.is_file() and p.suffix in (".jpg", ".png")]
+    check(len(raw) > 60, "the raw photos aren't where they are kept")
+    # From past the headers, which any picture of that size shares.
+    marks = [(p.name, p.read_bytes()[1200:1264]) for p in raw]
+    marks += [(w, w.encode()) for w in ("blockcapture", "references/captures", "south-west-corner", "No real place")]
+    count = 0
+    for file in (p for p in out.rglob("*") if p.is_file()):
+        parts = [(file.name, file.read_bytes())]
+        if zipfile.is_zipfile(file):
+            with zipfile.ZipFile(file) as inside:
+                parts += [(f"{file.name}:{n}", inside.read(n)) for n in inside.namelist()]
+        for name, held in parts:
+            count += 1
+            found = [m for m, mark in marks if mark in held]
+            check(not found, f"{name} in the built game holds {found[:3]}")
+    check(count > 10, f"only {count} files were looked through")
+    built = next(p for p in out.iterdir() if p.is_dir())
+    run_player(built, 6, env)
+def flow_creatures(shell, work, env, args):
+    """The terrarium: a variant tried on real physics, bodies that stand and grow in Play, the same ones after a restart, and a built game."""
+    shell.run(f'create-project name="Terrarium" location="{work}" mode=ThreeD sample=terrarium')
+    family = shell.run("check-creature-family id=mossback")["result"]
+    check(family["ok"], f"mossbacks aren't sound: {family['problems']}")
+    found = shell.run('propose-creatures id=stilt wish={"count":1,"seed":5}')["result"]["offers"]
+    check(len(found) == 1, "no variant was offered")
+    tried = shell.run(f"try-creature variant={found[0]['id']}")["result"]
+    check(tried["ok"], f"a stilt doesn't hold up: {tried['why']}")
+
+    def watch(ready, message):
+        shell.run("run-project")
+        shell.run("watch-living-world on=true person=mossback_1")
+        deadline = time.monotonic() + args.timeout
+        while time.monotonic() < deadline:
+            state = shell.run("sync-status")["state"]
+            check(not errors(state), f"run logged errors: {errors(state)[:3]}")
+            status = state.get("status") or {}
+            report = status.get("living")
+            if report and status.get("running") and report.get("families") and ready(report):
+                shell.run("stop-project")
+                return report
+            time.sleep(0.25)
+        check(False, message)
+
+    def grown(report):
+        sound = [m for f in report["families"] for m in f["members"] if m["sound"] and m["mood"]]
+        return len(sound) >= 5 and all(f["alive"] for f in report["families"])
+
+    first = watch(grown, "nobody got a sound body")
+    lines = {f["id"]: f["versions"] for f in first["families"]}
+    # The world went on from where it was, with the same ones in it.
+    tick = first["overview"]["tick"]
+    again = watch(lambda r: r["overview"]["tick"] > tick and grown(r), "the terrarium didn't come back")
+    check({f["id"]: len(f["versions"]) for f in again["families"]} == {k: len(v) for k, v in lines.items()}, "another terrarium came back")
+    check(again["person"]["creature"]["line"]["id"] == "mossback_1", "the first mossback is somebody else")
+    out = work / "terrarium-build"
+    shell.run(f'build-game path="{out}"')
+    folder, = [p for p in out.iterdir() if p.is_dir()]
+    run_player(folder, args.player_seconds, env)
+    shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -637,7 +739,9 @@ FLOWS = {
     "blocks": flow_blocks,
     "lan": flow_lan,
     "living": flow_living,
+    "captures": flow_captures,
     "machines": flow_machines,
+    "creatures": flow_creatures,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),

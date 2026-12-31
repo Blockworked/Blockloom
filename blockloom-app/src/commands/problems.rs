@@ -171,10 +171,22 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             .into_iter()
             .map(|line| Problem::new("worldgen", "warning", line)),
     );
+    if let Some(dir) = s.project_dir() {
+        out.extend(
+            super::captures::troubles(project, dir)
+                .into_iter()
+                .map(|(severity, line)| Problem::new("captures", severity, line)),
+        );
+    }
     out.extend(
         super::machines::troubles(project)
             .into_iter()
             .map(|(severity, line)| Problem::new("machines", severity, line)),
+    );
+    out.extend(
+        super::creatures::troubles(project, s.project_dir())
+            .into_iter()
+            .map(|(severity, line)| Problem::new("creatures", severity, line)),
     );
     for action in &project.settings.input.actions {
         let path = &action.touch_image;

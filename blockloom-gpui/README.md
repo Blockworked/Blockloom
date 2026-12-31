@@ -847,8 +847,8 @@ problem to read the details, copy them or reveal the associated script
 when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate
 and timing groups during playback. Filter by name and pause sampling
 to inspect the latest, average and peak values over up to 30 samples.
-Assets, Run log, Problems, Profiler, Git, Cutscenes and Living world share the
-bottom panel.
+Assets, Run log, Problems, Profiler, Git, Cutscenes, Living world and Creatures
+share the bottom panel.
 
 Cutscenes lays out camera shots, moves, signals, slow motion and volume
 weights on a timeline and plays them in the scene view. See
@@ -857,6 +857,10 @@ weights on a timeline and plays them in the scene view. See
 Living world sets up a world that goes on by itself and shows what it is up
 to while the game plays. See
 [The Living world panel](../docs/living-world.md#the-living-world-panel).
+
+Creatures makes families of made-up organisms for that world, offers variants
+to take, change or turn down, and shows who is alive while the game plays. See
+[Creatures](../docs/creatures.md).
 
 On Wayland the compositor scales the picture. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling

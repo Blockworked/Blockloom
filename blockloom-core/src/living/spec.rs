@@ -26,6 +26,9 @@ pub struct LivingSpec {
     /// Finite inventory driven by the world's regions and accepted clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub materials: Option<crate::matter::FieldSpec>,
+    /// Families of made-up creatures that are born, grow and have young here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creatures: Option<Box<crate::creature::CreatureSpec>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<ResourceSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -542,6 +545,74 @@ pub enum StepSpec {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         of: String,
     },
+    /// The first member of a creature family, straight from its recipe.
+    Hatch {
+        family: String,
+        /// Who pays for its first part. Empty is nobody: it is made.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        from: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        name: String,
+    },
+    /// A creature here has a child, and pays for its first part.
+    Breed {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
+        who: String,
+        /// The other parent. Empty is any of its family here, where its
+        /// recipe asks for two.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        with: String,
+    },
+    /// A creature grows the next parts of its body out of what it holds.
+    Grow {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
+        who: String,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        parts: String,
+    },
+    /// Makes hurt parts whole by up to so much health, and grows back one
+    /// that was lost when there is any left over.
+    Mend {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
+        who: String,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        health: String,
+    },
+    /// Hurts a part of a creature. One that gives way falls off with all
+    /// that hangs on it.
+    Hurt {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
+        who: String,
+        /// Empty for any, a role like `foot`, a part's id or its path.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        part: String,
+        amount: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        why: String,
+    },
+    /// Takes up what fell off creatures here, oldest first.
+    Salvage {
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        heaps: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        to: String,
+    },
+    /// A creature goes over to its family's recipe as it is now.
+    Remodel {
+        #[serde(default = "them", skip_serializing_if = "is_them")]
+        who: String,
+    },
+    /// Physics holds the body somebody waited for. Only the engine says so.
+    Admit {
+        want: u64,
+    },
+    /// Physics wouldn't have it. Only the engine says so.
+    Balk {
+        want: u64,
+        why: String,
+    },
     /// Tells the running game, as a broadcast.
     Tell {
         message: String,
@@ -566,6 +637,14 @@ fn zero() -> String {
 
 fn is_zero_text(text: &String) -> bool {
     text == "0"
+}
+
+fn one() -> String {
+    "1".to_string()
+}
+
+fn is_one(text: &String) -> bool {
+    text == "1"
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

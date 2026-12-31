@@ -2863,6 +2863,7 @@ name = "blockloom-app"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
+ "blockloom-capture",
  "blockloom-collab",
  "blockloom-core",
  "blockloom-hub-state",
@@ -2894,6 +2895,16 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "uuid",
+]
+
+[[package]]
+name = "blockloom-capture"
+version = "0.0.1"
+dependencies = [
+ "glam 0.32.1",
+ "libm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

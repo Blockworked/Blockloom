@@ -3,6 +3,8 @@
 //! actions back.
 
 #[cfg(test)]
+mod creatures;
+#[cfg(test)]
 mod headsets;
 #[cfg(test)]
 mod input_gap;

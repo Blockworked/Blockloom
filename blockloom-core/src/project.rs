@@ -744,6 +744,11 @@ impl Scene {
         }
     }
 
+    /// Puts the scene in the shape it is saved and loaded in.
+    pub fn normalize(&mut self) {
+        self.normalize_scene();
+    }
+
     fn normalize_scene(&mut self) {
         self.migrate_camera_follow();
         self.prune_parents();

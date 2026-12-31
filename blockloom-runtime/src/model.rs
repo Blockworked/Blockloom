@@ -681,6 +681,56 @@ pub fn drive_animations(
     }
 }
 
+/// On an actor whose Material names a texture: what its model is drawn with
+/// in place of the file's own materials.
+#[derive(Component)]
+pub struct Dress(pub Handle<StandardMaterial>);
+
+/// On a part of a dressed model: the material its file gave it.
+#[derive(Component)]
+pub struct Undressed(Handle<StandardMaterial>);
+
+/// Draws a model with its actor's Material once both are there, and with its
+/// own again when that goes.
+#[allow(clippy::type_complexity)]
+pub fn dress(
+    mut commands: Commands,
+    changed: Query<Entity, Changed<Dress>>,
+    ready: Query<&ModelScene, Added<RestPose>>,
+    mut undressed: RemovedComponents<Dress>,
+    actors: Query<(&ModelChild, Option<&Dress>)>,
+    children: Query<&Children>,
+    parts: Query<(&MeshMaterial3d<StandardMaterial>, Option<&Undressed>)>,
+) {
+    let again: std::collections::HashSet<Entity> = changed
+        .iter()
+        .chain(ready.iter().map(|scene| scene.actor))
+        .chain(undressed.read())
+        .collect();
+    for (child, wanted) in again.iter().filter_map(|actor| actors.get(*actor).ok()) {
+        for part in children.iter_descendants(child.0) {
+            let Ok((now, own)) = parts.get(part) else {
+                continue;
+            };
+            match (wanted, own) {
+                (Some(Dress(wanted)), own) => {
+                    if own.is_none() {
+                        commands.entity(part).insert(Undressed(now.0.clone()));
+                    }
+                    commands.entity(part).insert(MeshMaterial3d(wanted.clone()));
+                }
+                (None, Some(Undressed(own))) => {
+                    commands
+                        .entity(part)
+                        .insert(MeshMaterial3d(own.clone()))
+                        .remove::<Undressed>();
+                }
+                (None, None) => {}
+            }
+        }
+    }
+}
+
 /// Say so once when a model file won't load; the box keeps standing in.
 pub fn watch_models(mut scenes: Query<&mut ModelScene>, assets: Res<AssetServer>) {
     for mut scene in &mut scenes {
@@ -755,6 +805,55 @@ mod tests {
                 ..default()
             }),
         ));
+    }
+
+    #[test]
+    fn a_model_wears_its_actors_material_and_gets_its_own_back() {
+        let mut app = App::new();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .add_systems(Update, dress);
+        let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let [own, wanted] = [0, 1].map(|_| materials.add(StandardMaterial::default()));
+        let world = app.world_mut();
+        let part = world.spawn(MeshMaterial3d(own.clone())).id();
+        let actor = world.spawn_empty().id();
+        let scene = world
+            .spawn(ModelScene {
+                actor,
+                id: "a".into(),
+                source: "a.glb".into(),
+                gltf: Handle::default(),
+                animation: String::new(),
+                reported: false,
+            })
+            .add_child(part)
+            .id();
+        world
+            .entity_mut(actor)
+            .insert((ModelChild(scene), Dress(wanted.clone())));
+        let worn = |app: &App| {
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(part)
+                .unwrap()
+                .0
+                .clone()
+        };
+        app.update();
+        assert_eq!(worn(&app), wanted);
+        // Its file is read again, so its parts come with their own.
+        app.world_mut()
+            .entity_mut(part)
+            .remove::<Undressed>()
+            .insert(MeshMaterial3d(own.clone()));
+        app.world_mut()
+            .entity_mut(scene)
+            .insert(RestPose(HashMap::new()));
+        app.update();
+        assert_eq!(worn(&app), wanted);
+        app.world_mut().entity_mut(actor).remove::<Dress>();
+        app.update();
+        assert_eq!(worn(&app), own);
     }
 
     /// The drawing half follows the animator: the clip it plays goes on the

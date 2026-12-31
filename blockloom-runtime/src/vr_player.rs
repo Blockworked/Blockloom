@@ -91,9 +91,14 @@ struct Walker {
 #[derive(Resource, Default)]
 pub(crate) struct Walkers(BTreeMap<u8, Walker>);
 
-/// The only pairs that lose contact while a hand is closed.
+/// The only pairs that lose contact: what a closed hand holds, and the parts
+/// of one creature's body.
 #[derive(Resource, Default)]
-pub(crate) struct HeldPairs(Vec<(String, String)>);
+pub(crate) struct HeldPairs(
+    Vec<(String, String)>,
+    /// Every actor of one body, by each of them.
+    pub HashMap<String, std::sync::Arc<Vec<String>>>,
+);
 
 impl HeldPairs {
     pub fn items<'a>(&'a self, player: &'a str) -> impl Iterator<Item = &'a String> {
@@ -101,10 +106,20 @@ impl HeldPairs {
             .iter()
             .filter(move |(p, _)| p == player)
             .map(|(_, i)| i)
+            .chain(self.own(player))
+    }
+
+    /// The rest of the body an actor is part of.
+    pub fn own<'a>(&'a self, actor: &str) -> impl Iterator<Item = &'a String> + use<'a> {
+        self.1.get(actor).into_iter().flat_map(|body| body.iter())
     }
 
     pub fn holds(&self, player: &str, item: &str) -> bool {
-        self.items(player).any(|i| i == item)
+        self.0.iter().any(|(p, i)| p == player && i == item)
+            || match (self.1.get(player), self.1.get(item)) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 }
 

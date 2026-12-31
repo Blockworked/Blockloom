@@ -893,10 +893,13 @@ pub mod d3 {
                 return GroundSnap::Unavailable;
             }
             let mut filter = sweep_filter(r.actor);
-            if transit.is_some()
-                && let Some(held) = &world.held
-            {
-                filter.exclude_actors.extend(held.items(r.actor).cloned());
+            if let Some(held) = &world.held {
+                if transit.is_some() {
+                    filter.exclude_actors.extend(held.items(r.actor).cloned());
+                } else {
+                    // A body never stands on its own feet.
+                    filter.exclude_actors.extend(held.own(r.actor).cloned());
+                }
             }
             let admits = |entity, raw: &bevy_rapier3d::rapier::geometry::Collider| {
                 controller_solid(raw, context.rigidbody_set)

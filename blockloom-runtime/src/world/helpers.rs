@@ -130,6 +130,7 @@ pub(crate) fn effect_actor(effect: &Effect) -> Option<&String> {
         | Effect::SetParent { .. }
         | Effect::CreateClone { .. }
         | Effect::CreateActor { .. }
+        | Effect::Arrive { .. }
         | Effect::DeleteActor { .. }
         | Effect::SwitchScene { .. }
         // Window-global: the actor is only who to blame, so no transform

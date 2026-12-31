@@ -343,6 +343,18 @@ fn insert_surface(
         .map(crate::world::parse_color)
         .unwrap_or(Color::WHITE);
     let material = actor.components.material();
+    // A model wears its file's own materials until one here names a texture.
+    let dress = material.filter(|m| {
+        let named = !m.albedo_texture.trim().is_empty();
+        matches!(visual, Visual::Model { .. }) && named && m.shader.is_none()
+    });
+    if let Some(material) = dress {
+        let surface =
+            crate::materials::surface_standard(commands, material, Color::WHITE, dir, assets);
+        commands
+            .entity(id)
+            .insert(crate::model::Dress(materials.add(surface)));
+    }
     if let Some((material, effect)) =
         material.and_then(|material| material.shader.as_ref().map(|effect| (material, effect)))
     {
@@ -436,6 +448,7 @@ fn insert_surface(
 
 /// Drop whatever surface the actor renders with: standard or graph.
 fn remove_surface(commands: &mut Commands, id: Entity) {
+    commands.entity(id).remove::<crate::model::Dress>();
     commands
         .entity(id)
         .remove::<MeshMaterial3d<StandardMaterial>>();

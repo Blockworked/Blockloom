@@ -40,6 +40,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Terrain](#terrain)
 - [Corridor](#corridor)
 - [World generator](#worldgen)
+- [Captured place](#captured)
 - [Machine](#machine)
 - [Fracture](#fracture)
 - [Water](#water)
@@ -1360,6 +1361,16 @@ Add component calls it "World generator". A 2D world starts it with its own defa
 | `worldgen.kept[].at` | list of number |  | Its middle, metres east and south of the actor. |
 | `worldgen.kept[].size` | list of number |  |  |
 | `worldgen.kept[].fade` | number from 0 |  | Metres around it over which the new land runs into it. |
+
+## Captured
+
+Add component calls it "Captured place". 3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `captured` | record |  |  |
+| `captured.capture` | text |  | The capture's document. |
+| `captured.revision` | whole number from 0 | `0` | Which revision of it was adopted. |
 
 ## Machine
 

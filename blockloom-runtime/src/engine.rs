@@ -8,6 +8,7 @@
 use crate::watched::{Dirt, Watched};
 use bevy::prelude::*;
 use blockloom_core::components::CameraAttach;
+use blockloom_core::physics::spec::ColliderShape;
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::save::SaveData;
 use blockloom_core::scene::Mode;
@@ -563,6 +564,9 @@ pub struct Engine {
     /// The open project's folder, which is where its assets and its built
     /// script libraries are. `None` until the editor says.
     pub project_dir: Option<PathBuf>,
+    /// Makes collision shapes from model files that have none yet, as a trial
+    /// outside the editor has to. A shipped game only reads what it came with.
+    pub cooks: bool,
     /// Each actor's loaded scripts, by actor id, in component order. Reopened
     /// on every rebuild, so a script edited and rebuilt between runs takes
     /// effect on the next Play.
@@ -600,6 +604,9 @@ pub struct Engine {
     /// `create actor` block conjured. Looked up before the project, so the
     /// rest of the runtime asks one question to find any actor at all.
     pub spawned: Watched<Actor>,
+    /// Those of them the host put together by itself, like the parts of a
+    /// creature, and the solid each is to a world that follows this one.
+    pub arrived: HashMap<String, ColliderShape>,
     /// Authored actors as `set property` left them this run, looked up
     /// before the document. Cleared on every rebuild.
     live: Watched<Actor>,
@@ -779,6 +786,7 @@ impl Engine {
             starting: false,
             prewarm: false,
             project_dir: None,
+            cooks: false,
             scripts: HashMap::new(),
             scripts_started: HashSet::new(),
             script_events: Vec::new(),
@@ -795,6 +803,7 @@ impl Engine {
             document: 0,
             attached: Default::default(),
             spawned: Default::default(),
+            arrived: Default::default(),
             live: Default::default(),
             specs: Default::default(),
             clones: Default::default(),
@@ -902,6 +911,7 @@ impl Engine {
     /// Retiring an ID also retires the actor's cached component snapshot.
     pub(crate) fn forget_live_actor(&mut self, id: &str) {
         self.spawned.remove(id);
+        self.arrived.remove(id);
         self.live.remove(id);
         self.specs.get_mut().remove(id);
     }

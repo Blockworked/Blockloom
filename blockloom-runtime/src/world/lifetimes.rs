@@ -435,6 +435,12 @@ pub fn apply_lifetimes(
                 engine.last_created.insert(actor.clone(), id.clone());
                 spawn_runtime_actor(&mut commands, &mut engine, dimension.0, made);
             }
+            Effect::Arrive { made } => {
+                if engine.entities.contains_key(&made.id) {
+                    continue;
+                }
+                spawn_runtime_actor(&mut commands, &mut engine, dimension.0, (**made).clone());
+            }
             Effect::DeleteActor { actor } => delete_actor(&mut commands, &mut engine, actor),
             Effect::SetParent { actor, parent } => {
                 set_parent(&mut engine, actor, parent, &mut transforms)
@@ -626,6 +632,59 @@ pub(crate) fn spawn_actor_entity(
     mode: Mode,
     actor: &Actor,
 ) {
+    file_actor(commands, engine, mode, actor);
+    // Its colliders, body and constraints, installed the way a rebuild would.
+    let targets: Vec<Actor> = actor
+        .components
+        .constraints()
+        .filter(|c| !c.target.is_empty())
+        .filter_map(|c| engine.actor(&c.target).cloned())
+        .collect();
+    crate::physics_install::install_actor(
+        commands,
+        &engine.project,
+        actor,
+        &targets,
+        &engine.entities,
+    );
+    // A scripted actor's library is opened here rather than when the world
+    // was built, because this one didn't exist then.
+    open_script_for(engine, actor);
+}
+
+/// Puts several actors that belong together into a run at once, joints,
+/// controllers and motors and all. `others` are ones that are there already
+/// and stand where they do now.
+pub(crate) fn spawn_together(
+    commands: &mut Commands,
+    engine: &mut Engine,
+    mode: Mode,
+    new: Vec<Actor>,
+    others: &[Actor],
+) -> Result<(), String> {
+    for actor in &new {
+        file_actor(commands, engine, mode, actor);
+    }
+    let done = crate::physics_install::install_together(
+        commands,
+        &engine.project,
+        &new,
+        others,
+        &engine.entities,
+    );
+    for actor in new {
+        if done.is_ok() {
+            engine.spawned.insert(actor.id.clone(), actor);
+        } else {
+            forget_actor(commands, engine, &actor.id);
+        }
+    }
+    done
+}
+
+/// An actor's entity, filed in every map that answers a question about it,
+/// with no physics yet.
+fn file_actor(commands: &mut Commands, engine: &mut Engine, mode: Mode, actor: &Actor) {
     let entity = match mode {
         Mode::TwoD => dim2::spawn_actor(commands, actor, false),
         Mode::ThreeD => dim3::spawn_actor(commands, actor),
@@ -652,23 +711,6 @@ pub(crate) fn spawn_actor_entity(
         engine.parents.insert(actor.id.clone(), parent.to_string());
     }
     engine.entities.insert(actor.id.clone(), entity);
-    // Its colliders, body and constraints, installed the way a rebuild would.
-    let targets: Vec<Actor> = actor
-        .components
-        .constraints()
-        .filter(|c| !c.target.is_empty())
-        .filter_map(|c| engine.actor(&c.target).cloned())
-        .collect();
-    crate::physics_install::install_actor(
-        commands,
-        &engine.project,
-        actor,
-        &targets,
-        &engine.entities,
-    );
-    // A scripted actor's library is opened here rather than when the world
-    // was built, because this one didn't exist then.
-    open_script_for(engine, actor);
 }
 
 /// Takes the camera off everyone but `actor`.

@@ -49,6 +49,7 @@ pub mod branches;
 pub mod build;
 pub mod build_control;
 pub mod camera2d;
+pub mod captured;
 pub mod change;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod checkout;
@@ -57,6 +58,7 @@ pub mod components;
 pub mod corridor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+pub mod creature;
 pub mod creature_kit;
 pub mod creature_motion;
 pub mod decals;

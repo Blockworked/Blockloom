@@ -989,6 +989,13 @@ pub fn register(actor: &str, spec: CharacterMotorSpec) {
     });
 }
 
+/// Forgets the motor of an actor that is leaving a run.
+pub fn unregister(actor: &str) {
+    REGISTRY.with(|registry| {
+        registry.borrow_mut().motors.remove(actor);
+    });
+}
+
 /// Steers `actor`'s motor along a route for its next tick, at a world
 /// velocity up to its own top speed. Says whether it has a motor.
 pub fn walk(actor: &str, velocity: [f32; 3]) -> bool {

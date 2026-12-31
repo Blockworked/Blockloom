@@ -56,6 +56,34 @@ pub struct Constraints {
     items: Vec<Installed>,
 }
 
+/// What an installed joint should be, to hold against what physics has.
+pub struct Held<'a> {
+    pub entity: Entity,
+    pub target: Option<&'a str>,
+    pub spec: &'a ConstraintSpec,
+    pub plan: &'a ConstraintPlan,
+    pub broken: bool,
+}
+
+impl Constraints {
+    pub fn held(&self, actor: &str, handle: &str) -> Option<Held<'_>> {
+        let item = (self.items.iter()).find(|i| i.actor == actor && i.handle == handle)?;
+        Some(Held {
+            entity: item.entity,
+            target: item.target.as_deref(),
+            spec: &item.spec,
+            plan: &item.plan,
+            broken: item.broken,
+        })
+    }
+
+    /// Lets go of the joints of actors that are leaving. Their entities go
+    /// with the actors that hold them.
+    pub(crate) fn forget(&mut self, actors: &[String]) {
+        self.items.retain(|i| !actors.contains(&i.actor));
+    }
+}
+
 #[cfg(test)]
 impl Constraints {
     pub fn len(&self) -> usize {

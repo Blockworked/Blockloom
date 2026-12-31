@@ -18,6 +18,7 @@
 
 pub mod calendar;
 pub mod checkpoint;
+pub mod creatures;
 pub mod expr;
 pub mod id;
 mod materials;

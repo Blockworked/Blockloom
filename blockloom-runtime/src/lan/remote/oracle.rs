@@ -108,7 +108,7 @@ fn serial(app: &mut App) {
     }
 }
 
-fn world(project: Project) -> App {
+pub(super) fn world(project: Project) -> App {
     blockloom_core::value::register_blockloom_operators();
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mode = project.world.mode;

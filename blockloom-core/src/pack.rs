@@ -27,8 +27,12 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 11;
+pub const PACK_VERSION: u32 = 12;
 const PACK_MATERIALS: u32 = 11;
+
+/// A living world with creatures, alone or with anything above. An older
+/// player would leave their bodies out.
+const PACK_CREATURES: u32 = 12;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -139,6 +143,10 @@ pub fn has_continuous_portals(project: &Project) -> bool {
 /// These scenes depend on the native single-player fixed-step simulation.
 pub fn has_native_physics(project: &Project) -> bool {
     DocumentGuard::project(project) != DocumentGuard::Ordinary
+}
+
+fn has_creatures(project: &Project) -> bool {
+    project.living.enabled && project.living.creatures.is_some()
 }
 
 fn native_pack_version(project: &Project) -> Option<u32> {
@@ -367,7 +375,8 @@ pub fn prepare_for_export(project: &Project, seal_workbench: bool) -> Project {
 }
 
 impl GamePack {
-    pub fn new(project: Project) -> Self {
+    pub fn new(mut project: Project) -> Self {
+        crate::captured::strip(&mut project);
         let mut pack = PACK_BASE;
         if project.systems.iter().any(|s| s.enabled) {
             pack = pack.max(PACK_SYSTEMS);
@@ -392,6 +401,9 @@ impl GamePack {
         }
         if let Some(required) = native_pack_version(&project) {
             pack = pack.max(required);
+        }
+        if has_creatures(&project) {
+            pack = PACK_CREATURES;
         }
         Self {
             pack,
@@ -418,8 +430,12 @@ impl GamePack {
 
     fn check_physics_version(&self) -> Result<(), String> {
         self.project.multiplayer.require_standard_player()?;
+        let creatures = has_creatures(&self.project);
+        if creatures != (self.pack == PACK_CREATURES) {
+            return Err("Creatures do not match this pack: rebuild the game".into());
+        }
         let materials = self.project.living.enabled && self.project.living.materials.is_some();
-        if materials != (self.pack == PACK_MATERIALS) {
+        if !creatures && materials != (self.pack == PACK_MATERIALS) {
             return Err("Material settings do not match this pack: rebuild the game".into());
         }
         if materials {
@@ -431,7 +447,7 @@ impl GamePack {
             PACK_CONTINUOUS_PORTALS | PACK_CLOTH | PACK_SIMULATION_PHYSICS
         )
         .then_some(self.pack);
-        if required != advertised {
+        if !creatures && required != advertised {
             return Err(
                 "Native physics settings do not match the pack version: rebuild the game".into(),
             );
@@ -1091,6 +1107,17 @@ mod tests {
                 .packed_content,
             pack.multiplayer_content
         );
+
+        // Creatures need a player that knows them, whatever else is there.
+        for mut project in [Project::starter("Zoo", Mode::ThreeD), portal_project()] {
+            project.living.enabled = true;
+            project.living.creatures = Some(Box::default());
+            let mut pack = GamePack::new(project);
+            assert_eq!(pack.pack, 12);
+            assert_eq!(round_trip(&pack).unwrap(), pack);
+            pack.pack = PACK_LIVING;
+            assert!(round_trip(&pack).unwrap_err().contains("Creatures"));
+        }
 
         let mut project = portal_project();
         project.living.enabled = true;

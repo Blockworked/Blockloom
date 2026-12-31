@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium",
                 required: false,
             },
             ArgSpec {
@@ -1899,7 +1899,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "set-lighting-2d",
         cmd: "set_lighting_2d",
         aliases: &["set_lighting_2d"],
-        summary: "Set the 2D lighting: on/off, ambient colour and level, the lights-off height, and the time-of-day ramp.",
+        summary: "Set the 2D lighting: on/off, ambient color and level, the lights-off height, and the time-of-day ramp.",
         args: &[ArgSpec {
             name: "lighting",
             ty: "object",
@@ -2353,6 +2353,223 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[A],
     },
     CommandSpec {
+        name: "list-captures",
+        cmd: "list_captures",
+        aliases: &["list_captures"],
+        summary: "The captures of real places this project keeps, and which of them are in the scene.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "create-capture",
+        cmd: "create_capture",
+        aliases: &["create_capture"],
+        summary: "Make an empty capture for photos, depth maps and scans of one place. It is kept under references/, which no game carries.",
+        args: &[ArgSpec {
+            name: "name",
+            ty: "string",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "read-capture",
+        cmd: "read_capture",
+        aliases: &["read_capture"],
+        summary: "A capture's whole document, what its marks and rulers say of its size, and what is missing.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "add-capture-files",
+        cmd: "add_capture_files",
+        aliases: &["add_capture_files"],
+        summary: "Copy photos, depth maps, scans, splats or a camera list (COLMAP cameras.txt and images.txt, or transforms.json) into a capture. A photo and a depth map of one name become one shot.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "files",
+                ty: "[source paths]",
+                required: true,
+            },
+            ArgSpec {
+                name: "about",
+                ty: "object {focal?, centre?, step?, off?, far?, range?, stood?, pose?, pass?, held?, kind?: photo|depth|scan|splats|cameras}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-capture",
+        cmd: "edit_capture",
+        aliases: &["edit_capture"],
+        summary: "Change parts of a capture's document: leave {basis, note, share}, marks, rulers, level, size_from, region, cell, land, stereo, shots, decisions by piece id, added. Objects are joined, null takes away. Refused when it isn't at that revision any more.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "change",
+                ty: "object with the parts that change",
+                required: true,
+            },
+            ArgSpec {
+                name: "revision",
+                ty: "number the document was read at",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "undo-capture",
+        cmd: "undo_capture",
+        aliases: &["undo_capture"],
+        summary: "Take the last change of a capture's document back.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "work-out-capture",
+        cmd: "work_out_capture",
+        aliases: &["work_out_capture"],
+        summary: "Work a capture out into pieces: what each is, what it rests on, what nobody saw. Changes nothing in the scene.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "same-capture-piece",
+        cmd: "same_capture_piece",
+        aliases: &["same_capture_piece"],
+        summary: "Say which piece of before a new one is, when it could be more than one. Leave was out when it is new.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "piece",
+                ty: "piece id",
+                required: true,
+            },
+            ArgSpec {
+                name: "was",
+                ty: "piece id of before",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "view-capture",
+        cmd: "view_capture",
+        aliases: &["view_capture"],
+        summary: "A picture of a capture as PNG: how it looks, what it rests on, its pieces, what stops a body, splats, or a shot's photo.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "look",
+                ty: "object {mode?: look|support|pieces|solids|splats|photo, shot?, yaw?, pitch?, far?, at?, size?, piece?, pick?: [x, y]}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "check-capture",
+        cmd: "check_capture",
+        aliases: &["check_capture"],
+        summary: "Hold the pieces against shots that were kept out, and what stops a body against what the shots looked through. Changes nothing.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "body",
+                ty: "object {radius, height, step}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "adopt-capture",
+        cmd: "adopt_capture",
+        aliases: &["adopt_capture"],
+        summary: "Put a capture's pieces in the scene as ordinary actors, or bring them up to date. Parts of a piece that somebody changed stay as they are, unless again names it.",
+        args: &[
+            ArgSpec {
+                name: "capture",
+                ty: "path of a .blockcapture (list-captures)",
+                required: true,
+            },
+            ArgSpec {
+                name: "revision",
+                ty: "number the pieces were looked at",
+                required: true,
+            },
+            ArgSpec {
+                name: "again",
+                ty: "[piece ids]",
+                required: false,
+            },
+            ArgSpec {
+                name: "plan",
+                ty: "boolean: only say what would change",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "try-capture",
+        cmd: "try_capture",
+        aliases: &["try_capture"],
+        summary: "Walk a body through every opening of an adopted capture in a world of its own, with real physics. Changes nothing.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "capture-land-reference",
+        cmd: "capture_land_reference",
+        aliases: &["capture_land_reference"],
+        summary: "Save the ground a capture saw as an example that a world graph can be matched to. Ground nobody saw is left unknown.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "delete-capture",
+        cmd: "delete_capture",
+        aliases: &["delete_capture"],
+        summary: "Delete a capture's document and raw files from the disk. What was adopted from it stays.",
+        args: &[ArgSpec {
+            name: "capture",
+            ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
         name: "create-machine",
         cmd: "create_machine",
         aliases: &["create_machine"],
@@ -2563,6 +2780,195 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &["try_machine"],
         summary: "Play the shortest way through a machine in a world of its own, with real physics and someone who walks it. Changes nothing.",
         args: &[A],
+    },
+    CommandSpec {
+        name: "create-creature-family",
+        cmd: "create_creature_family",
+        aliases: &["create_creature_family"],
+        summary: "Add a family of made-up creatures to the living world: a recipe, a few to begin with, and whatever they need to live that isn't there yet (a kind, food, a region, rules). Everything it adds is ordinary and can be edited.",
+        args: &[
+            ArgSpec {
+                name: "starter",
+                ty: "crawler|strider|reed (default: crawler)",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "region",
+                ty: "region id (default: the first)",
+                required: false,
+            },
+            ArgSpec {
+                name: "stuff",
+                ty: "[food, hard material, name of the actors it feeds at] (default: [nectar, shell, Feeder])",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-creature-family",
+        cmd: "edit_creature_family",
+        aliases: &["edit_creature_family"],
+        summary: "Replace a whole family: {id, name, kind, body: record|real, most, recipe: {root, parts, genes, breeding, mind}, starts}. Those alive keep the recipe they were born under. Refused when `was` isn't its mark any more.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: true,
+            },
+            ArgSpec {
+                name: "family",
+                ty: "object, as in living.creatures.families",
+                required: true,
+            },
+            ArgSpec {
+                name: "was",
+                ty: "mark from check-creature-family",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-creature-family",
+        cmd: "remove_creature_family",
+        aliases: &["remove_creature_family"],
+        summary: "Take a family out, with the rules that are only for its kind.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "family id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "check-creature-family",
+        cmd: "check_creature_family",
+        aliases: &["check_creature_family"],
+        summary: "What is wrong with a family, the body it grows, its measures and what isn't known about it yet. Changes nothing.",
+        args: &[ArgSpec {
+            name: "id",
+            ty: "family id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "propose-creatures",
+        cmd: "propose_creatures",
+        aliases: &["propose_creatures"],
+        summary: "Offer variants of a family that keep every limit, or say what the others failed on. Locked genes stay. Nothing is added until adopt-creature-variant.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: true,
+            },
+            ArgSpec {
+                name: "wish",
+                ty: "{how?: sample|nudge, count?, seed?, keep?: [gene], bounds?: [{measure: parts|feet|eyes|leaves|height|width|length|grams|speed|cost, least?, most?}], prefer?: measure}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-creature-variant",
+        cmd: "edit_creature_variant",
+        aliases: &["edit_creature_variant"],
+        summary: "Set some genes of an offered variant by hand and look at it anew. Answers it under its new id.",
+        args: &[
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: true,
+            },
+            ArgSpec {
+                name: "genes",
+                ty: "object {gene id: number}",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "reject-creature-variant",
+        cmd: "reject_creature_variant",
+        aliases: &["reject_creature_variant"],
+        summary: "Turn a variant down. It isn't offered again while the family's recipe stays as it is.",
+        args: &[ArgSpec {
+            name: "variant",
+            ty: "variant id",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "adopt-creature-variant",
+        cmd: "adopt_creature_variant",
+        aliases: &["adopt_creature_variant"],
+        summary: "Take a variant: into its own family for newcomers from now on, or, with a name, as a family of its own. Refused when the family changed since it was made.",
+        args: &[
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: true,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "new name",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "place-creature",
+        cmd: "place_creature",
+        aliases: &["place_creature"],
+        summary: "Put a whole body of a family or a variant into the open 3D scene as ordinary actors, bodies and joints. The living world knows nothing of it.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: false,
+            },
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[x, y, z] in the world: where its feet stand",
+                required: false,
+            },
+            ArgSpec {
+                name: "turn",
+                ty: "degrees round",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "try-creature",
+        cmd: "try_creature",
+        aliases: &["try_creature"],
+        summary: "Stand a family's body or a variant on real physics in a world of its own: whether every part holds, how far it walks, and whether a part that is lost grows back. Changes nothing.",
+        args: &[
+            ArgSpec {
+                name: "id",
+                ty: "family id",
+                required: false,
+            },
+            ArgSpec {
+                name: "variant",
+                ty: "variant id",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "create-corridor",

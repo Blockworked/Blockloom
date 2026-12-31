@@ -489,6 +489,7 @@ fn pack_for_export(
     sdr_only: bool,
     seal_workbench: bool,
 ) -> Result<GamePack, String> {
+    crate::captured::may_leave(project, project_dir)?;
     let mut exported = pack::prepare_for_export(project, seal_workbench);
     exported.android.keystore.clear();
     exported.android.key_alias.clear();
@@ -818,6 +819,7 @@ pub fn build(
     } else {
         false
     };
+    crate::captured::leaks(project_dir, &game)?;
 
     if !options.dedicated {
         let icons = distribution::Icons::load(project_dir, &project.icon)?;
@@ -986,6 +988,7 @@ fn build_web(
     copy_plugins(plugins, &game)?;
     copy_plugin_data(plugins, project_dir, &game)?;
     copy_extras(extras, &game)?;
+    crate::captured::leaks(project_dir, &game)?;
 
     let mut paths = Vec::new();
     distribution::collect_files(&game, &mut paths)?;
@@ -1183,6 +1186,7 @@ fn build_android_with_config(
     copy_plugin_data(&options.plugins, project_dir, &game)?;
     copy_extras(&options.extras, &game)?;
     let scripts = android::modules::Modules::plan(project)?.stage(project_dir, &game)?;
+    crate::captured::leaks(project_dir, &game)?;
     let mut native_libs =
         android_native_libs(project, project_dir, target, runtime_so, options.fast)?;
     if play && let Some(x64) = &options.play_x64_runtime {
@@ -2041,7 +2045,11 @@ fn copy_assets(project_dir: &Path, game: &Path) -> Result<usize, String> {
         return Ok(0);
     }
     let scripts = script::scripts_dir(project_dir);
+    // What was made from a capture and isn't in the game stays behind.
+    let document = std::fs::read_to_string(pack::pack_path(game)).unwrap_or_default();
+    let spare = crate::captured::spare(project_dir, &document);
     copy_tree(&from, &game.join(project::ASSETS_DIR), &|path| {
+        !spare.contains(path) &&
         // Script sources stay behind; what a built game runs is the library or
         // the wasm module built from them. A `.wasm` script is that artifact,
         // so it ships.
@@ -2944,7 +2952,13 @@ mod tests {
         let (project, dir, player) = a_project(&root);
         let kept = dir.join(project::REFERENCES_DIR);
         std::fs::create_dir_all(kept.join("photos")).unwrap();
-        for file in ["valley.blockref", "matched.blockmatch", "photos/valley.png"] {
+        std::fs::create_dir_all(kept.join("captures/barn")).unwrap();
+        for file in [
+            "valley.blockref",
+            "matched.blockmatch",
+            "photos/valley.png",
+            "captures/barn/north.jpg",
+        ] {
             std::fs::write(kept.join(file), MARK).unwrap();
         }
         let made = build(
@@ -2971,10 +2985,96 @@ mod tests {
         for name in zip.file_names() {
             let name = name.unwrap();
             assert!(
-                !name.contains("valley") && !name.contains("matched"),
+                !name.contains("valley") && !name.contains("matched") && !name.contains("barn"),
                 "{name}"
             );
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_capture_ships_only_what_was_adopted_and_only_with_leave() {
+        use crate::components::ActorComponent;
+        use crate::project::Actor;
+        let root = temp("captured");
+        let (mut project, dir, player) = a_project(&root);
+        let make = |project: &Project| {
+            build(
+                project,
+                &dir,
+                a_target(),
+                &player,
+                &root,
+                BuildOptions::default(),
+            )
+        };
+        let home = dir.join("references/captures/barn");
+        std::fs::create_dir_all(home.join("photos")).unwrap();
+        // Bytes with no pattern, like a compressed photo.
+        let photo: Vec<u8> = (0..6000u64)
+            .map(|n| (n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 41) as u8)
+            .collect();
+        std::fs::write(home.join("photos/north.jpg"), &photo).unwrap();
+        let document = home.join("barn.blockcapture");
+        let say = |share: bool| {
+            let leave = format!(r#"{{"name":"Barn","leave":{{"basis":"Own","share":{share}}}}}"#);
+            std::fs::write(&document, leave).unwrap();
+        };
+        say(false);
+        let made = dir.join("assets/captured/barn");
+        std::fs::create_dir_all(&made).unwrap();
+        for file in ["crate-1.jpg", "wall-1.jpg", "old-1.jpg"] {
+            std::fs::write(made.join(file), file).unwrap();
+        }
+        // One is on an actor, one in a prefab and one nowhere.
+        std::fs::write(
+            dir.join("assets/Wall.blockprefab"),
+            r#"{"m":"assets/captured/barn/wall-1.jpg"}"#,
+        )
+        .unwrap();
+        let mut barn = Actor::blank("Barn", project.world.mode);
+        barn.components.insert(ActorComponent::Captured {
+            captured: Box::new(crate::captured::Captured {
+                capture: "references/captures/barn/barn.blockcapture".into(),
+                revision: 7,
+                made: vec![],
+            }),
+        });
+        let mut crated = Actor::blank("Crate", project.world.mode);
+        crated.components.insert(ActorComponent::Material {
+            material: crate::material::SurfaceMaterial {
+                albedo_texture: "assets/captured/barn/crate-1.jpg".into(),
+                ..Default::default()
+            },
+            source: None,
+        });
+        let scene = project.active_scene_mut();
+        scene.add_actor(barn);
+        scene.add_actor(crated);
+        assert!(
+            make(&project)
+                .unwrap_err()
+                .contains("may not leave this computer")
+        );
+        say(true);
+        let built = make(&project).unwrap();
+        let game = pack::game_dir(&built.dir);
+        let shipped = game.join("assets/captured/barn");
+        assert!(shipped.join("crate-1.jpg").exists() && shipped.join("wall-1.jpg").exists());
+        assert!(!shipped.join("old-1.jpg").exists());
+        let pack = std::fs::read_to_string(pack::pack_path(&game)).unwrap();
+        assert!(!pack.contains("blockcapture") && !pack.contains("Captured"));
+
+        // Somebody copied a raw photo into the assets, even inside of
+        // something else.
+        let mut inside = b"wrapped".to_vec();
+        inside.extend(&photo);
+        std::fs::write(dir.join("assets/holiday.bin"), inside).unwrap();
+        let why = make(&project).unwrap_err();
+        assert!(
+            why.contains("holiday.bin") && why.contains("north.jpg"),
+            "{why}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

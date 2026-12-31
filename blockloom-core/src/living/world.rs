@@ -131,8 +131,9 @@ impl World {
         let resources = tables.resources.len();
         let regions = tables.regions.len();
         let state = State {
-            format: materials::format(spec),
+            format: super::creatures::format(materials::format(spec), spec.creatures.is_some()),
             materials: materials::start(spec)?,
+            creatures: super::creatures::start(spec),
             dice: rng::VERSION,
             seed: spec.clock.seed,
             rules: rules.digest.clone(),
@@ -171,7 +172,13 @@ impl World {
             warnings,
             providers.clone(),
         );
-        world.settle_in();
+        world.settle_in().map_err(|why| {
+            vec![Problem {
+                place: "creatures".into(),
+                message: why,
+                warning: false,
+            }]
+        })?;
         world.fill_calendar();
         Ok(world)
     }
@@ -184,8 +191,9 @@ impl World {
             spec,
             participant,
         } = saved;
-        let expected = materials::format(&spec);
-        if state.format != expected {
+        let expected =
+            super::creatures::format(materials::format(&spec), state.creatures.is_some());
+        if state.format != expected || (spec.creatures.is_some() && state.creatures.is_none()) {
             return Err(format!(
                 "this world was saved in format {} and its rules need {expected}: restore a matching world",
                 state.format
@@ -215,6 +223,13 @@ impl World {
         }
         state.tables = tables;
         state.events = state.events.filed();
+        if let Some(creatures) = &mut state.creatures {
+            Arc::make_mut(creatures).open(
+                state.entities.len(),
+                state.regions.len(),
+                state.tables.resources.len(),
+            )?;
+        }
         state.check()?;
         state.audit()?;
         state.audit_materials(&spec, &rules.controls)?;
@@ -224,6 +239,7 @@ impl World {
         state.index();
         let mut world = Self::around(state, spec, rules, warnings, providers.clone());
         world.restored = participant;
+        world.rules.creatures = super::creatures::families(&world.spec, &mut world.s)?;
         world.fill_calendar();
         Ok(world)
     }
@@ -262,7 +278,7 @@ impl World {
 
     /// Gives the world everything in the spec it doesn't have yet. What it
     /// has already keeps what happened to it.
-    fn settle_in(&mut self) {
+    fn settle_in(&mut self) -> Result<(), String> {
         let find = |names: &super::id::Names, text: &str| {
             names
                 .find(&Id::parse(text).expect("checked"))
@@ -393,7 +409,9 @@ impl World {
             relations.dedup_by_key(|(key, _)| *key);
         }
         s.index();
+        self.settle_creatures()?;
         self.start_rules();
+        Ok(())
     }
 
     /// Sets each rule going in each of its regions. One that was running
@@ -589,7 +607,10 @@ impl World {
         self.limits = spec.limits.clone();
         self.spec = Arc::new(spec.clone());
         self.s.refused.clear();
-        self.settle_in();
+        if let Err(why) = self.settle_in() {
+            // Everything it could trip over was checked when it compiled.
+            self.material_trouble = why;
+        }
         self.fill_calendar();
         // A gate may have more room than it did.
         for region in 0..self.s.regions.len() {
@@ -1325,6 +1346,7 @@ impl World {
                     } => Some(*who),
                     Change::Left { who, .. } | Change::Arrived { who, .. } => *who,
                     Change::Spawned { who }
+                    | Change::Body { who, .. }
                     | Change::Retired { who, .. }
                     | Change::Learned { who, .. }
                     | Change::Related { who, .. } => Some(*who),
@@ -1871,7 +1893,7 @@ impl World {
     /// at the moment it had, and a digest that comes out different means
     /// something here isn't what it was.
     pub fn replay(&mut self, log: &[Logged]) -> Result<(), String> {
-        if self.s.format == PAIRED_FORMAT && !log.is_empty() {
+        if self.s.is_paired() && !log.is_empty() {
             return Err(
                 "A Living journal cannot replay plugin physics: restore the full shared save"
                     .into(),
@@ -2161,6 +2183,8 @@ pub fn digest_of(s: &State) -> String {
         ledger: &'a Ledger,
         #[serde(skip_serializing_if = "Option::is_none")]
         materials: Option<(i64, &'a Tables, &'a MaterialState)>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        creatures: Option<&'a crate::creature::state::Creatures>,
     }
     #[derive(Serialize)]
     struct Body<'a> {
@@ -2209,6 +2233,7 @@ pub fn digest_of(s: &State) -> String {
             .materials
             .as_deref()
             .map(|state| (s.clock, &s.tables, state)),
+        creatures: s.creatures.as_deref(),
     })
 }
 

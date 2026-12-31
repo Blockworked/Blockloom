@@ -921,6 +921,65 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
             )?),
+            "list_captures" => commands::captures::list(state),
+            "create_capture" => {
+                commands::captures::create(state, app, &arg::<String>(&args, "name")?)
+            }
+            "read_capture" => commands::captures::read(state, &arg::<String>(&args, "capture")?),
+            "add_capture_files" => commands::captures::add_files(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "files")?,
+                arg(&args, "about")?,
+            ),
+            "edit_capture" => commands::captures::edit(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                &arg::<Value>(&args, "change")?,
+                arg(&args, "revision")?,
+            ),
+            "undo_capture" => {
+                commands::captures::undo(state, app, &arg::<String>(&args, "capture")?)
+            }
+            "work_out_capture" => {
+                commands::captures::work_out(state, app, &arg::<String>(&args, "capture")?)
+            }
+            "same_capture_piece" => commands::captures::same(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                &arg::<String>(&args, "piece")?,
+                arg::<Option<String>>(&args, "was")?.filter(|id| !id.is_empty()),
+            ),
+            "view_capture" => commands::captures::view(
+                state,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "look")?,
+            ),
+            "check_capture" => commands::captures::check_it(
+                state,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "body")?,
+            ),
+            "adopt_capture" => commands::captures::adopt(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+                arg(&args, "revision")?,
+                arg::<Option<Vec<String>>>(&args, "again")?.unwrap_or_default(),
+                arg::<Option<bool>>(&args, "plan")?.unwrap_or(false),
+            ),
+            "try_capture" => commands::captures::try_it(state, &arg::<String>(&args, "capture")?),
+            "capture_land_reference" => {
+                commands::captures::land_reference(state, &arg::<String>(&args, "capture")?)
+            }
+            "delete_capture" => to_json(commands::captures::delete(
+                state,
+                app,
+                &arg::<String>(&args, "capture")?,
+            )?),
             "create_machine" => to_json(commands::machines::create_machine(
                 state,
                 app,
@@ -998,6 +1057,62 @@ impl Backend {
             "try_machine" => to_json(commands::machines::try_machine(
                 state,
                 arg(&args, "actorId")?,
+            )?),
+            "create_creature_family" => to_json(commands::creatures::create_family(
+                state,
+                app,
+                arg(&args, "starter")?,
+                arg(&args, "name")?,
+                arg(&args, "region")?,
+                arg(&args, "stuff")?,
+            )?),
+            "edit_creature_family" => to_json(commands::creatures::edit_family(
+                state,
+                app,
+                arg(&args, "id")?,
+                arg(&args, "family")?,
+                arg(&args, "was")?,
+            )?),
+            "remove_creature_family" => to_json(commands::creatures::remove_family(
+                state,
+                app,
+                arg(&args, "id")?,
+            )?),
+            "check_creature_family" => {
+                to_json(commands::creatures::check_family(state, arg(&args, "id")?)?)
+            }
+            "propose_creatures" => to_json(commands::creatures::propose(
+                state,
+                arg(&args, "id")?,
+                arg::<Option<_>>(&args, "wish")?.unwrap_or_default(),
+            )?),
+            "edit_creature_variant" => to_json(commands::creatures::edit_offer(
+                state,
+                arg(&args, "variant")?,
+                arg(&args, "genes")?,
+            )?),
+            "reject_creature_variant" => {
+                to_json(commands::creatures::reject(state, arg(&args, "variant")?)?)
+            }
+            "adopt_creature_variant" => to_json(commands::creatures::adopt(
+                state,
+                app,
+                arg(&args, "variant")?,
+                arg(&args, "name")?,
+            )?),
+            "place_creature" => to_json(commands::creatures::place(
+                state,
+                app,
+                arg(&args, "id")?,
+                arg(&args, "variant")?,
+                arg(&args, "name")?,
+                arg(&args, "at")?,
+                arg(&args, "turn")?,
+            )?),
+            "try_creature" => to_json(commands::creatures::try_creature(
+                state,
+                arg(&args, "id")?,
+                arg(&args, "variant")?,
             )?),
             "duplicate_actor" => to_json(commands::duplicate_actor(
                 state,

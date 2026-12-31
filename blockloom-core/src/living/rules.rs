@@ -5,6 +5,7 @@ use super::expr::{self, Expr, Sort, Whose};
 use super::id::{Id, Names};
 use super::provider::{Provider, Providers};
 use super::spec::*;
+use crate::creature::recipe::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -147,12 +148,90 @@ pub enum Step {
         field: u32,
         of: Whom,
     },
+    Hatch {
+        family: String,
+        from: Option<Whom>,
+        id: Option<Id>,
+        name: String,
+    },
+    Breed {
+        who: Whom,
+        with: Option<Whom>,
+    },
+    Grow {
+        who: Whom,
+        parts: Formula,
+    },
+    Mend {
+        who: Whom,
+        health: Formula,
+    },
+    Hurt {
+        who: Whom,
+        part: Limb,
+        amount: Formula,
+        why: String,
+    },
+    Salvage {
+        heaps: Formula,
+        to: Whom,
+    },
+    Remodel {
+        who: Whom,
+    },
+    Admit {
+        want: u64,
+    },
+    Balk {
+        want: u64,
+        why: String,
+    },
     Tell {
         message: String,
     },
     Note {
         text: String,
     },
+}
+
+/// Which part of a creature a step means.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Limb {
+    Any,
+    Role(Role),
+    /// A part's id in the recipe, or its path in one body.
+    Named(String),
+    /// Just that one: whatever grew there since is another.
+    Numbered(String, u64),
+}
+
+impl Limb {
+    /// `foot`, `leg.0l`, or `leg.0l#7` for the seventh part somebody grew.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Limb::Any);
+        }
+        if let Some(role) = Role::parse(text) {
+            return Ok(Limb::Role(role));
+        }
+        if let Some((path, number)) = text.split_once('#') {
+            let number = number.parse().map_err(|_| {
+                format!("\"{text}\" names no part: write its path, # and its number")
+            })?;
+            return Ok(Limb::Numbered(path.to_string(), number));
+        }
+        Ok(Limb::Named(text.to_string()))
+    }
+
+    pub fn tell(&self) -> String {
+        match self {
+            Limb::Any => "part".into(),
+            Limb::Role(role) => role.word().into(),
+            Limb::Named(name) => name.clone(),
+            Limb::Numbered(path, number) => format!("{path} (number {number})"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,20 +331,33 @@ pub struct Compiled {
     pub day: i64,
     pub digest: String,
     pub(super) controls: super::materials::Controls,
+    pub(super) creatures: super::creatures::Families,
 }
 
 /// Looks names up while compiling, and remembers what was touched.
-struct Scope<'a> {
-    tables: &'a mut Tables,
+pub(super) struct Scope<'a> {
+    pub(super) tables: &'a mut Tables,
     /// Whether an entity by this id is or could be there.
     entity: &'a dyn Fn(&Id) -> bool,
     /// Whether anybody can be `them`.
     them: bool,
+    /// The engine itself is asking.
+    engine: bool,
     footprint: Footprint,
 }
 
-impl Scope<'_> {
-    fn resource(&self, text: &str) -> Result<u32, String> {
+impl<'a> Scope<'a> {
+    pub(super) fn new(tables: &'a mut Tables, entity: &'a dyn Fn(&Id) -> bool, them: bool) -> Self {
+        Self {
+            tables,
+            entity,
+            them,
+            engine: false,
+            footprint: Footprint::default(),
+        }
+    }
+
+    pub(super) fn resource(&self, text: &str) -> Result<u32, String> {
         let id = Id::parse(text)?;
         self.tables.resources.find(&id).ok_or_else(|| {
             format!("There's no resource called \"{id}\": add it to the world's resources")
@@ -320,7 +412,7 @@ impl Scope<'_> {
         }
     }
 
-    fn formula(&mut self, text: &str) -> Result<Formula, String> {
+    pub(super) fn formula(&mut self, text: &str) -> Result<Formula, String> {
         let parsed = expr::parse(text)?;
         let mut dice = false;
         let mut reads = Vec::new();
@@ -584,6 +676,75 @@ impl Scope<'_> {
                 field: self.tables.words.add(&Id::parse(field)?),
                 of: self.whose(of)?,
             },
+            StepSpec::Hatch { family, .. } if !crate::creature::recipe::is_name(family.trim()) => {
+                return Err(format!(
+                    "\"{family}\" is no creature family: pick one of the world's"
+                ));
+            }
+            StepSpec::Hatch {
+                family,
+                from,
+                id,
+                name,
+            } => Step::Hatch {
+                family: family.trim().to_string(),
+                from: match from.trim() {
+                    "" => None,
+                    from => Some(self.whose(from)?),
+                },
+                id: match id.trim() {
+                    "" => None,
+                    id => Some(Id::parse(id)?),
+                },
+                name: name.clone(),
+            },
+            StepSpec::Breed { who, with } => Step::Breed {
+                who: self.somebody(who)?,
+                with: {
+                    self.footprint.dice = true;
+                    self.about(with)?
+                },
+            },
+            StepSpec::Grow { who, parts } => Step::Grow {
+                who: self.somebody(who)?,
+                parts: self.amount(parts)?,
+            },
+            StepSpec::Mend { who, health } => Step::Mend {
+                who: self.somebody(who)?,
+                health: self.amount(health)?,
+            },
+            StepSpec::Hurt {
+                who,
+                part,
+                amount,
+                why,
+            } => Step::Hurt {
+                who: self.somebody(who)?,
+                part: Limb::parse(part)?,
+                amount: {
+                    self.footprint.dice = true;
+                    self.amount(amount)?
+                },
+                why: why.clone(),
+            },
+            StepSpec::Salvage { heaps, to } => Step::Salvage {
+                heaps: self.amount(heaps)?,
+                to: self.whose(to)?,
+            },
+            StepSpec::Remodel { who } => Step::Remodel {
+                who: self.somebody(who)?,
+            },
+            StepSpec::Admit { .. } | StepSpec::Balk { .. } if !self.engine => {
+                return Err(
+                    "Only the engine says whether physics holds a body: take this step out"
+                        .to_string(),
+                );
+            }
+            StepSpec::Admit { want } => Step::Admit { want: *want },
+            StepSpec::Balk { want, why } => Step::Balk {
+                want: *want,
+                why: why.clone(),
+            },
             StepSpec::Tell { message } if message.trim().is_empty() => {
                 return Err("The message to tell the game is empty: type one".to_string());
             }
@@ -633,6 +794,7 @@ pub fn compile_command(
         tables,
         entity,
         them: !command.who.trim().is_empty(),
+        engine: command.from == super::creatures::BODIES,
         footprint: Footprint::default(),
     };
     let compiled = (|| {
@@ -826,6 +988,7 @@ pub fn compile(
         Ok(controls) => compiled.controls = controls,
         Err(message) => problems.push(super::materials::problem(message)),
     }
+    problems.extend(super::creatures::check(spec, tables, &is_entity));
     for (rule, id) in spec.rules.iter().zip(&rules) {
         let Some(id) = id else { continue };
         if !rule.enabled {
@@ -1082,6 +1245,7 @@ fn compile_rule(
         tables,
         entity,
         them: false,
+        engine: false,
         footprint: Footprint::default(),
     };
     let trigger = match &rule.trigger {
@@ -1396,7 +1560,20 @@ fn unset_fields(spec: &LivingSpec, problems: &mut Vec<Problem>) {
         .chain(spec.entities.iter().flat_map(|e| e.fields.keys()))
         .filter_map(|field| Id::parse(field).ok())
         .collect();
+    // A body writes these about itself, and a mind tells its region.
+    let families = spec.creatures.iter().flat_map(|c| &c.families);
     let mut signals: BTreeSet<Id> = BTreeSet::new();
+    for family in families {
+        set.extend(
+            super::creatures::field_names(&family.recipe).filter_map(|f| Id::parse(&f).ok()),
+        );
+        let moods = family.recipe.mind.moods.iter();
+        signals.extend(
+            moods
+                .flat_map(|m| &m.until)
+                .filter_map(|u| Id::parse(&u.tell).ok()),
+        );
+    }
     for step in spec
         .rules
         .iter()

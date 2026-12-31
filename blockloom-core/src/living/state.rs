@@ -17,6 +17,8 @@ pub const FORMAT: u32 = 1;
 pub const MATERIAL_FORMAT: u32 = 2;
 /// Whole snapshots with a required plugin participant, never a journal alone.
 pub const PAIRED_FORMAT: u32 = 3;
+/// Added to any of those by a world with creatures.
+pub const CREATURE_FORMATS: u32 = 3;
 
 /// Room nobody set a limit on. Far under what an i64 holds, so a few of them
 /// still add up.
@@ -473,6 +475,46 @@ pub enum Change {
     Note {
         text: String,
     },
+    /// Something about a creature's body.
+    Body {
+        who: u32,
+        what: Bodily,
+    },
+}
+
+/// What happened to a creature's body. Parts go by their paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bodily {
+    Born {
+        parents: Vec<u32>,
+    },
+    Grew {
+        parts: Vec<String>,
+        again: bool,
+    },
+    Mended {
+        parts: Vec<String>,
+    },
+    Hurt {
+        part: String,
+        amount: i64,
+    },
+    Lost {
+        parts: Vec<String>,
+    },
+    /// What fell off it was taken up.
+    Salvaged {
+        what: String,
+    },
+    Remodelled {
+        version: u32,
+    },
+    /// Physics wouldn't have a part.
+    Balked {
+        part: String,
+        why: String,
+    },
 }
 
 /// A turning point for the whole world.
@@ -721,6 +763,8 @@ pub struct State {
     pub ledger: Ledger,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub materials: Option<Arc<MaterialState>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creatures: Option<Arc<crate::creature::state::Creatures>>,
     pub history: Vec<Arc<VecDeque<Arc<Entry>>>>,
     /// Entries each region let go of to stay in its limit.
     pub forgotten: Vec<u64>,
@@ -803,6 +847,11 @@ pub(super) fn put_field(
 }
 
 impl State {
+    /// It is saved together with a plugin's own state, or not at all.
+    pub(super) fn is_paired(&self) -> bool {
+        self.format == PAIRED_FORMAT || self.format == PAIRED_FORMAT + CREATURE_FORMATS
+    }
+
     /// What keeps a trip that got there from going in, as things stand. Its
     /// own goods always fit back where they came from.
     pub(super) fn held_up(&self, trip: &Trip) -> Option<Wait> {
@@ -937,6 +986,7 @@ impl State {
                     }) if *r as usize == resource => i128::from(*n),
                     _ => 0,
                 }))
+                .chain(self.creatures.iter().map(|c| c.held(resource as u32)))
                 .sum();
             let due = i128::from(self.ledger.start[resource])
                 + i128::from(self.ledger.made[resource])
