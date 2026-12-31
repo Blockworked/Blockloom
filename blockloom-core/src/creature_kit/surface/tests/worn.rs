@@ -151,7 +151,12 @@ fn a_right_side_is_the_exact_mirror_image_of_a_part_that_has_two_different_sides
         reflected: true,
         ..ask(&leg, 180)
     };
-    assert!(edition.fit(&why).unwrap_err().contains("right side was made"));
+    assert!(
+        edition
+            .fit(&why)
+            .unwrap_err()
+            .contains("right side was made")
+    );
     assert!(edition.fit(&ask(&leg, 180)).is_ok());
 }
 

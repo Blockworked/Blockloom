@@ -659,7 +659,7 @@ impl Panel {
             match r {
                 Request::Load(_) => "Reading project...",
                 Request::Template(_) => "Preparing part...",
-                Request::Preview(_) => "Checking parts and blocks...",
+                Request::Renew | Request::Preview(_) => "Checking parts and blocks...",
                 Request::Apply => "Saving project...",
             }
         } else if self.copy {
@@ -684,6 +684,8 @@ impl Panel {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         let request = if verifying {
                             Request::Apply
+                        } else if this.base.is_some() {
+                            Request::Renew
                         } else {
                             Request::Preview(this.recipe())
                         };

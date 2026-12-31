@@ -329,18 +329,29 @@ fn a_repaint_and_a_variant_leave_each_other_alone(editor: &Editor) {
             part["wears"] = json!({"slot": "part/1", "function": "Support"});
         }
     }
-    editor.run("edit_creature_family", json!({"id": "moss", "family": family}));
+    editor.run(
+        "edit_creature_family",
+        json!({"id": "moss", "family": family}),
+    );
     let plain = || {
         let all = editor.run("problems", json!({}));
         let all = all.as_array().unwrap().iter().map(Value::to_string);
-        all.filter(|p| p.contains("plain shape")).collect::<Vec<_>>()
+        all.filter(|p| p.contains("plain shape"))
+            .collect::<Vec<_>>()
     };
     // Its legs may grow to sizes that nobody made, until that is locked.
-    assert!(plain().iter().all(|p| p.contains("Wrong size")), "{:?}", plain());
+    assert!(
+        plain().iter().all(|p| p.contains("Wrong size")),
+        "{:?}",
+        plain()
+    );
     assert!(!plain().is_empty());
     let genes = family["recipe"]["genes"].as_array_mut().unwrap();
     genes.iter_mut().find(|g| g["id"] == "leg_length").unwrap()["locked"] = json!(true);
-    editor.run("edit_creature_family", json!({"id": "moss", "family": family}));
+    editor.run(
+        "edit_creature_family",
+        json!({"id": "moss", "family": family}),
+    );
     assert_eq!(plain(), Vec::<String>::new());
 
     // The panel tells of a file that is gone, and stops when it is back.
@@ -376,16 +387,40 @@ fn a_repaint_and_a_variant_leave_each_other_alone(editor: &Editor) {
     editor.refuse("creature_kit_apply", late);
     assert_eq!(kit(&dir)["digest"], digest.as_str());
     editor.run("undo", json!({}));
-    assert_eq!(editor.project()["living"], was["living"], "one step, and only its own");
+    assert_eq!(
+        editor.project()["living"],
+        was["living"],
+        "one step, and only its own"
+    );
     editor.run("redo", json!({}));
 
     // The painter still has the draft. Looked at again it goes out as a copy, with the
     // variant that was taken and the look everybody wears.
     let taken = editor.project()["living"].clone();
+    let next = editor.offers(json!({"count": 1}))[0]["id"].clone();
     let (review, _) = status(json!({"expectedProject": dir}));
     let copy = save(&review, &paint);
     assert_eq!(editor.project()["living"], taken);
-    assert_eq!(kit(&dir)["digest"], digest.as_str(), "the first project is as it was");
+    assert!(
+        offers().as_array().unwrap().contains(&next),
+        "it is still open"
+    );
+    assert_eq!(
+        kit(&dir)["digest"],
+        digest.as_str(),
+        "the first project is as it was"
+    );
+    // Studio is in the copy now, and the variant can still be taken there.
+    assert_eq!(
+        editor.run("get_state", json!({}))["project_path"],
+        json!(copy)
+    );
+    editor.run(
+        "adopt_creature_variant",
+        json!({"variant": next, "name": "Later moss"}),
+    );
+    assert_eq!(editor.families().len(), 3);
+    editor.run("undo", json!({}));
     open(&copy);
     assert_eq!(editor.project()["living"], taken);
     assert_ne!(kit(&copy)["digest"], digest.as_str());
@@ -396,10 +431,13 @@ fn a_repaint_and_a_variant_leave_each_other_alone(editor: &Editor) {
     let variant = editor.offers(json!({"count": 1}))[0]["id"].clone();
     let (review, paint) = status(json!({"expectedProject": copy}));
     check(&review, &paint);
-    editor.run("creature_kit_cancel", json!({}));
+    editor.run("creature_kit_cancel", json!({"review": review}));
     let mut family = editor.families()[0].clone();
     family["recipe"]["kit"] = kit(&copy);
-    editor.run("edit_creature_family", json!({"id": "moss", "family": family}));
+    editor.run(
+        "edit_creature_family",
+        json!({"id": "moss", "family": family}),
+    );
     assert_eq!(plain(), Vec::<String>::new());
     let why = editor.refuse("adopt_creature_variant", json!({"variant": variant}));
     assert!(why.contains("changed since"), "{why}");

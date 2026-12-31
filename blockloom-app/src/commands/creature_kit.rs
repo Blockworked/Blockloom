@@ -62,7 +62,7 @@ struct Request {
 }
 
 fn stale() -> String {
-    "Family review expired: reopen Creature kit and review the current project".into()
+    "The project changed since this was checked: review it again".into()
 }
 
 fn current(s: &AppState) -> Result<Option<&Path>, String> {

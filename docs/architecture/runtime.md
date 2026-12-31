@@ -319,7 +319,7 @@ Only the authority raises motor and collision events. LAN guests receive
 the result of a `go to` through poses alone so a late effect cannot repeat it.
 
 For other actors, the guest link keeps the last 12 samples per actor from
-snapshots and per-tick pose datagrams (LAN schema 13). The playback clock in
+snapshots and per-tick pose datagrams (LAN schema 14). The playback clock in
 `lan/remote/motion.rs` runs three host ticks behind. `pose_from_server` asks
 the link for a transform each fixed tick, even between snapshots. Position
 uses cubic Hermite interpolation with the host's linear velocities, rotation
@@ -388,7 +388,7 @@ field or a game's `back` event can receive it.
 
 ### Native multiplayer
 
-The default player continues to use LAN schema 13. The optional
+The default player continues to use LAN schema 14. The optional
 [two-player arenas](arena-protocol.md) have a distinct protocol, host,
 admission check and simulation. On Linux x64 with `multiplayer` enabled,
 `run_process` handles `--cohort-*` before the ordinary player starts.

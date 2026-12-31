@@ -119,6 +119,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut book = surface::load(Path::new(foot))?;
             let foot = book.parts.keys().next().unwrap().clone();
             book.parts.get_mut(&foot).unwrap().right = true;
+            // A part saved before sheets is a sheet of one, as in Studio.
+            book.sheet.get_or_insert_with(|| {
+                let one = SheetSlot {
+                    name: "Foot".into(),
+                    function: Function::Support,
+                };
+                [(foot.clone(), one)].into()
+            });
             let slot = SheetSlot {
                 name: "Leg".into(),
                 function: Function::Limb,
@@ -152,7 +160,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             families[0].recipe.kit = Some(new);
             write(&project, dir)?;
         }
-        _ => return Err("Missing words: use new <painted foot> <folder>, or repaint <folder>".into()),
+        _ => {
+            return Err(
+                "Missing words: use new <painted foot> <folder>, or repaint <folder>".into(),
+            );
+        }
     }
     Ok(())
 }

@@ -228,6 +228,18 @@ impl CreaturesPanel {
         }
     }
 
+    pub(super) fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// Whether variants are open here that go for this project as well: its family is the
+    /// one they were made from.
+    pub(super) fn has_variants_for(&self, state: &Value) -> bool {
+        let families = &state["project"]["living"]["creatures"]["families"];
+        !self.offers.is_empty()
+            && (families.as_array()).is_some_and(|all| all.iter().any(|f| *f == self.seen))
+    }
+
     // ── What the project says ───────────────────────────────────────────
 
     pub(super) fn sync(&mut self, state: &Value, cx: &mut Context<Self>) {

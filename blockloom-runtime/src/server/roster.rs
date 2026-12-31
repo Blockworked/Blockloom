@@ -332,6 +332,31 @@ mod tests {
     use blockloom_core::physics::spec::Axis;
     use blockloom_net::game::{ActorState, Snapshot};
 
+    /// An older or newer peer reads these bytes too. When this has to change, raise the LAN
+    /// schema with it: that is all that keeps the two apart.
+    #[test]
+    fn what_a_guest_is_told_changes_only_with_the_lan_schema() {
+        let told = Presentation {
+            name: "Leg".into(),
+            created: false,
+            arrived: Some(ColliderShape::Sphere { radius: 0.5 }),
+            visual: None,
+            parent: None,
+            speech: None,
+            tint: None,
+            controller: None,
+            parts: 0,
+        };
+        let told = serde_json::to_string(&told).unwrap();
+        assert_eq!(
+            (blockloom_net::game::SCHEMA, told.as_str()),
+            (
+                14,
+                r#"{"name":"Leg","created":false,"arrived":{"kind":"Sphere","radius":0.5},"visual":null,"parent":null,"speech":null,"tint":null,"controller":null,"parts":0}"#
+            )
+        );
+    }
+
     #[test]
     fn color_repairs_wait_for_newer_writes_and_skip_unchanged_materials() {
         let (_sender, receiver) = std::sync::mpsc::channel();

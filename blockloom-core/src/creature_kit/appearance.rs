@@ -139,11 +139,7 @@ impl Edition {
     }
 
     /// The same. Every file is named to `reads` just before it is read.
-    fn open_noting(
-        dir: &Path,
-        key: &KitRef,
-        reads: &mut dyn FnMut(&Path),
-    ) -> Result<Self, String> {
+    fn open_noting(dir: &Path, key: &KitRef, reads: &mut dyn FnMut(&Path)) -> Result<Self, String> {
         let mut read = |path: &Path, limit| {
             reads(path);
             read(path, limit)

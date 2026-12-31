@@ -41,6 +41,8 @@ enum FieldId {
 enum Request {
     Load(String),
     Template(Template),
+    /// Reviews the project as it is now, before a preview of the draft.
+    Renew,
     Preview(Value),
     Apply,
 }
@@ -57,6 +59,8 @@ pub(super) struct Panel {
     page: Page,
     pending: Option<(u64, Request)>,
     review: String,
+    /// The project and what it had when the draft began. None before there is a project.
+    base: Option<(String, Value)>,
     copy: bool,
     ready: Option<(Value, String, String)>,
     paint: Option<surfaces::Paint>,
@@ -92,8 +96,13 @@ pub(super) fn receive(
     {
         form.update(cx, |panel, cx| {
             let (_, request) = panel.pending.take().unwrap();
+            let saving = matches!(request, Request::Apply);
             if let Err(error) = result.and_then(|v| panel.finish(request, v, cx)) {
                 panel.ready = None;
+                if saving {
+                    // Back to the draft, where it can be reviewed again.
+                    panel.page = Page::Parts;
+                }
                 panel.error = error;
             }
             cx.notify();
@@ -165,6 +174,7 @@ impl Panel {
             page: Page::Parts,
             pending: None,
             review: String::new(),
+            base: None,
             copy: false,
             ready: None,
             paint: None,
@@ -243,6 +253,12 @@ impl Panel {
                     json!({"_creature_kit":id,"expectedProject":path,"surfaces":self.paint_mode});
                 "creature_kit_status"
             }
+            Request::Renew => {
+                self.ready = None;
+                let project = self.base.as_ref().map(|(project, _)| project);
+                args = json!({"_creature_kit":id,"expectedProject":project,"surfaces":self.paint_mode});
+                "creature_kit_status"
+            }
             Request::Preview(f) => {
                 self.ready = None;
                 args["family"] = json!(f);
@@ -281,7 +297,25 @@ impl Panel {
                 .ok_or("Missing review data: reopen Creature kit")
         };
         match request {
+            Request::Renew => {
+                // Another panel may have changed the project, but not what this one draws.
+                let (_, base) = self
+                    .base
+                    .as_ref()
+                    .ok_or("Missing review data: reopen Creature kit")?;
+                if value["family"] != *base {
+                    return Err("This creature was changed elsewhere. Your draft is still here: undo that change, or cancel and open it again".into());
+                }
+                self.review = string("review")?;
+                self.request(Request::Preview(self.recipe()), cx);
+            }
             Request::Load(_) | Request::Template(_) => {
+                self.base = match request {
+                    Request::Load(project) if !project.is_empty() => {
+                        Some((project, value["family"].clone()))
+                    }
+                    _ => None,
+                };
                 self.review = string("review")?;
                 self.copy = value["copy"] == true;
                 if value["surfaces"] == true {

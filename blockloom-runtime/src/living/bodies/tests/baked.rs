@@ -362,9 +362,29 @@ fn a_child_of_another_size_is_plain_there_and_the_same_creature() {
             );
             wait(app, 1.0);
         }
+        // They are born without legs.
+        for _ in 0..8 {
+            for young in 2..=people(app) {
+                steps(
+                    app,
+                    &format!("mossback_{young}"),
+                    json!([
+                        {"do": "move", "resource": "nectar", "amount": "10", "to": "them"},
+                        {"do": "grow"},
+                    ]),
+                );
+            }
+            wait(app, 0.5);
+        }
     };
-    let mut app = play(dir.path(), meadow(family.clone(), json!([])), None);
-    let mut plain = play(dir.path(), meadow(bare(&family), json!([])), None);
+    let rich = |family| {
+        let mut project = meadow(family, json!([]));
+        let stock = &mut project.living.regions[0].stock;
+        stock.insert("nectar".into(), 99_999);
+        project
+    };
+    let mut app = play(dir.path(), rich(family.clone()), None);
+    let mut plain = play(dir.path(), rich(bare(&family)), None);
     live(&mut app);
     live(&mut plain);
     assert_eq!(alive(&app), alive(&plain));
@@ -391,11 +411,24 @@ fn a_child_of_another_size_is_plain_there_and_the_same_creature() {
                 seen += 1;
             }
         }
-        let person = format!("mossback_{}", who + 1);
+        let person = world(&app, |w| {
+            w.state().entities[who as usize].id.short().to_string()
+        });
         let told = report(&app, &person).person.unwrap().creature.unwrap();
-        let legs = told.parts.iter().filter(|p| p.path.ends_with("leg.0l") && p.number > 0);
+        let legs = told
+            .parts
+            .iter()
+            .filter(|p| p.path.ends_with("leg.0l") && p.number > 0);
         for part in legs {
-            assert!(part.plain.starts_with("Wrong size"), "{part:?}");
+            if !worn.contains_key(&(who, part.path.clone())) {
+                // They stand in a crowd, and there is no room to show this one.
+                assert!(!told.line.trouble.is_empty(), "{person}: {part:?}");
+                continue;
+            }
+            assert!(
+                part.plain.starts_with("Wrong size"),
+                "{person} {long}: {part:?}"
+            );
             assert!(part.plain.contains(&long.to_string()), "{part:?}");
         }
     }

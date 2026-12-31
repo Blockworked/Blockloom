@@ -83,7 +83,7 @@ establishes how much propulsive force this one foot supplied.
 | Studio-made GLB | `a6ea6efa6f271fbfc78ef1ec655aad5ef38e17b81c06917aa4e3ee19f81d9700` |
 
 See [the integration notes](../../../../docs/creature-515-handoff.md)
-for the version, body and UI boundaries. [The adapter](wardrobe_515.rs) for the agreed
+for the version, body and UI boundaries. [The wardrobe](../../../src/creature/wardrobe.rs) for the agreed
 seam is described in [Wearing a kit look](../../../../docs/creature-wearing.md). The
 fixture predates it and uses the available fixed-size look hook. Per-individual edition selection, automatic
 gene-to-look binding, live size changes and remote guest replay remain

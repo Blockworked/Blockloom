@@ -6,6 +6,7 @@
 use super::{auto_save, emit, lock, project_dir, push_undo, set_living_world, sync_runtime};
 use crate::AppHandle;
 use crate::state::{AppState, SharedState};
+use blockloom_core::components::ActorComponent;
 use blockloom_core::creature::body::{self, Making};
 use blockloom_core::creature::draw::outlines;
 use blockloom_core::creature::plan::{Plan, Quat, Vec3};
@@ -13,7 +14,6 @@ use blockloom_core::creature::propose::{self, Finding, Is, Offer, Wish};
 use blockloom_core::creature::recipe::{Family, Recipe, is_name};
 use blockloom_core::creature::starters::{Starter, Stuff};
 use blockloom_core::creature::{settle, wardrobe};
-use blockloom_core::components::ActorComponent;
 use blockloom_core::living::LivingSpec;
 use blockloom_core::physics::spec::ColliderSpec;
 use blockloom_core::project::Project;

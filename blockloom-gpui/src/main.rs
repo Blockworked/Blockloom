@@ -396,13 +396,27 @@ impl Editor {
                             this.living = None;
                             this.machines = None;
                             this.captures = None;
-                            this.creatures = None;
+                            // A repaint of the kit goes on in a copy with the same creatures.
+                            let variants = this
+                                .creatures
+                                .take()
+                                .filter(|panel| panel.read(cx).has_variants_for(&this.state));
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
                                 this.git = None;
                             }
                             this.focus.focus(window, cx);
+                            if let Some(panel) = variants {
+                                let shown = panel.read(cx).shown();
+                                this.creatures = Some(panel);
+                                if shown {
+                                    // The copy's own layout first, or it closes the panel.
+                                    this.restore_layout(window, cx);
+                                    let panel = workspace::PanelId::Creatures;
+                                    this.reveal_dock_panel(panel, window, cx);
+                                }
+                            }
                         }
                         this.refresh_plugin_views(cx);
                         this.sync_cutscenes(cx);

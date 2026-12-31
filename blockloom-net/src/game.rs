@@ -16,7 +16,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 13;
+/// Both sides must have the same one to connect. Raise it whenever a build before the
+/// change couldn't read what one after it sends, or the other way around. That includes
+/// the JSON inside, such as the actor roster: the project's hash doesn't cover it.
+pub const SCHEMA: u32 = 14;
 /// Integrated games reserve seat 0. Dedicated hosts assign it to a guest.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.

@@ -121,14 +121,14 @@ pub(super) fn world(project: Project) -> App {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Keys {
+pub(super) struct Keys {
     x: f32,
     jump: bool,
     crouch: bool,
 }
 
 impl Keys {
-    fn play(self, app: &mut App) {
+    pub(super) fn play(self, app: &mut App) {
         self.publish();
         app.update();
     }

@@ -290,9 +290,17 @@ fn a_real_body_is_dressed_at_both_ends_of_its_gene_and_plain_between_them() {
             let at = plan.find(path).unwrap();
             assert_eq!((plan.parts[at].size, plan.reflected(at)), (size, mirrored));
             let other = plan
-                .find(&path.replace(".0l", ".0x").replace(".0r", ".0l").replace(".0x", ".0r"))
+                .find(
+                    &path
+                        .replace(".0l", ".0x")
+                        .replace(".0r", ".0l")
+                        .replace(".0x", ".0r"),
+                )
                 .unwrap();
-            let Visual::Model { path: file, scale, .. } = limbs[at].actor.visual().unwrap() else {
+            let Visual::Model {
+                path: file, scale, ..
+            } = limbs[at].actor.visual().unwrap()
+            else {
                 panic!("{path}: {:?}", limbs[at].plain)
             };
             assert!(dir.path().join(file).is_file());
@@ -307,7 +315,10 @@ fn a_real_body_is_dressed_at_both_ends_of_its_gene_and_plain_between_them() {
         let mut bare = family.clone();
         bare.recipe.kit = None;
         bare.recipe.parts.iter_mut().for_each(|p| p.wears = None);
-        let (worn, bare) = (body(&family, &*open(dir.path())), body(&bare, &*open(dir.path())));
+        let (worn, bare) = (
+            body(&family, &*open(dir.path())),
+            body(&bare, &*open(dir.path())),
+        );
         assert_eq!(worn.len(), bare.len());
         for (one, other) in worn.iter().zip(&bare) {
             assert_eq!(one.solid, other.solid);
