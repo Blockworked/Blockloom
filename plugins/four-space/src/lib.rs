@@ -11,7 +11,6 @@ use edit::{decode, number, text, turn, vector};
 use glam::DVec4;
 use serde_json::{Value, json};
 use space::{Result, Role, Space};
-use view::Mesh;
 
 #[derive(Default)]
 pub struct Domain {
@@ -20,13 +19,7 @@ pub struct Domain {
     pub scene: Space,
     last: String,
     comparison: bool,
-}
-
-fn color(hex: &str) -> [f32; 3] {
-    [1, 3, 5].map(|i| {
-        let srgb = u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f32 / 255.;
-        ((srgb + 0.055) / 1.055).powf(2.4)
-    })
+    slots: [usize; 2],
 }
 
 fn ready(args: &Value) -> Result<Space> {
@@ -55,41 +48,16 @@ fn ready(args: &Value) -> Result<Space> {
 }
 
 impl Domain {
-    fn meshes(&self, fixed: bool) -> Result<Value> {
-        let mut background = Mesh::default();
-        let mut moving = Mesh::default();
-        for leaf in self.scene.leaves()? {
-            let mobile = leaf.root.role == Role::Moving;
-            if !fixed && !mobile {
-                continue;
-            }
-            let mesh = if mobile { &mut moving } else { &mut background };
-            let tint = if leaf.node.id == self.scene.selected {
-                [1., 0.72, 0.12]
-            } else {
-                color(&leaf.node.color)
-            };
-            mesh.draw(
-                leaf.solid,
-                self.scene.slice,
-                tint,
-                self.scene.hints && !self.comparison,
-            );
-        }
-        let mut effects = vec![moving.effect("Mobile")];
-        if fixed {
-            effects.push(background.effect("Room"));
-        }
-        Ok(json!({"effects":effects}))
-    }
-
     fn start_scene(&mut self, a: &Value) -> Result<Value> {
-        *self = Self::default();
+        *self = Self {
+            slots: self.slots,
+            ..Default::default()
+        };
         let rows = a["records"]
             .as_array()
             .ok_or("Missing records: reopen this project")?;
         if rows.is_empty() {
-            return Ok(Value::Null);
+            return self.meshes(true);
         }
         let [record] = rows.as_slice() else {
             return Err("Multiple domains: keep one Four space component in this scene".into());
@@ -112,7 +80,11 @@ impl Domain {
             "turn" | "arc" => {
                 let (t, local) = turn(a)?;
                 Motion {
-                    shift: if op=="arc" {vector(a,"")?} else { DVec4::ZERO },
+                    shift: if op == "arc" {
+                        vector(a, "")?
+                    } else {
+                        DVec4::ZERO
+                    },
                     turn: Some(t),
                     local,
                 }
@@ -132,7 +104,7 @@ impl Domain {
         let find = || s.find(text(a, "object")?);
         match op {
             "last" => Ok(json!(self.last)),
-            "dimensions" => Ok(json!(if self.comparison {3} else {4})),
+            "dimensions" => Ok(json!(if self.comparison { 3 } else { 4 })),
             "selected" => Ok(json!(s.selected)),
             "slice" => Ok(json!(s.slice)),
             "test_slide" | "test_pair" | "test_turn" | "test_arc" => {
@@ -142,14 +114,33 @@ impl Domain {
                     hit.map_or_else(|| "Clear".to_string(), |h| h.to_string())
                 ))
             }
+            "normal" => Ok(json!(s.frame.basis.w_axis[axis(text(a, "axis")?)?])),
+            "slice_basis" => Ok(json!(
+                s.frame.basis.col(axis(text(a, "from")?)?)[axis(text(a, "axis")?)?]
+            )),
+            "slice_center" => Ok(json!(
+                s.frame.point(DVec4::W * s.slice)[axis(text(a, "axis")?)?]
+            )),
+            "hit_coordinate" => {
+                let hit = s
+                    .probe(ray(a)?)?
+                    .ok_or("No hit: check the section pick first")?;
+                Ok(json!(hit.point[axis(text(a, "axis")?)?]))
+            }
+            "probe" => Ok(json!(match s.probe(ray(a)?) {
+                Ok(hit) => json!(hit).to_string(),
+                Err(e) => e,
+            })),
             "ray" => Ok(json!(s.pick(ray(a)?)?.unwrap_or_default())),
             _ => {
                 let leaves = s.leaves()?;
                 let l = leaves[find()?];
                 let piece = l.solid;
                 let at = piece.pose.at;
-                if self.comparison && matches!(op,"contains" | "segment") &&
-                    (number(a,"w")? != 0. || (op=="segment" && number(a,"dw")? != 0.)) {
+                if self.comparison
+                    && matches!(op, "contains" | "segment")
+                    && (number(a, "w")? != 0. || (op == "segment" && number(a, "dw")? != 0.))
+                {
                     return Err("3D comparison: keep the point on W=0".into());
                 }
                 Ok(match op {
@@ -158,7 +149,7 @@ impl Domain {
                         piece.pose.basis.col(axis(text(a, "from")?)?)[axis(text(a, "axis")?)?]
                     ),
                     "extent" => json!(piece.support(DVec4::AXES[axis(text(a, "axis")?)?])),
-                    "visible" => json!(piece.cut(s.slice).visible()),
+                    "visible" => json!(s.in_view(piece).cut(s.slice).visible()),
                     "contains" => match piece.segment(vector(a, "")?,DVec4::ZERO)? {
                         contact::Sweep::Unknown => return Err("Point on an uncertain boundary: use the segment reporter or move off the edge".into()),
                         hit => json!(hit!=contact::Sweep::Clear),
@@ -196,6 +187,7 @@ impl Domain {
                 if self.comparison {
                     self.scene.slice = 0.;
                     self.scene.hints = false;
+                    self.scene.frame = space::Pose::IDENTITY;
                 }
             }
             "slide" | "turn" | "place" | "pair" | "arc" => {
@@ -212,8 +204,9 @@ impl Domain {
             "select" => {
                 let id = text(a, "object")?;
                 if !id.is_empty()
-                    && !self.scene.leaves()?[self.scene.find(id)?]
-                        .solid
+                    && !self
+                        .scene
+                        .in_view(self.scene.leaves()?[self.scene.find(id)?].solid)
                         .cut(self.scene.slice)
                         .visible()
                 {
@@ -227,7 +220,10 @@ impl Domain {
                     return Err("3D comparison: switch back to edit four-space".into());
                 }
                 let next = self.scene.edited(op, a)?;
-                if !matches!(op, "view" | "focus" | "paint") {
+                if !matches!(
+                    op,
+                    "view" | "tilt" | "align" | "focus" | "paint" | "material"
+                ) {
                     check_clear(&next)?;
                 }
                 self.scene = next;
@@ -240,7 +236,10 @@ impl Domain {
         match op {
             "world.start" => self.start_scene(a),
             "world.stop" => {
-                *self = Self::default();
+                *self = Self {
+                    slots: self.slots,
+                    ..Default::default()
+                };
                 self.meshes(true)
             }
             "editor.validate" => {
@@ -249,11 +248,15 @@ impl Domain {
             }
             "cast" => {
                 let r = ray(a)?;
-                let id = self.scene.pick(r)?;
-                Ok(
-                    json!({"hit":id.is_some(),"object":id,"ray":serde_json::to_string(&r).unwrap(),
-                    "owner":self.owner,"revision":self.scene.stamp()}),
-                )
+                let Some(hit) = self.scene.probe(r)? else {
+                    return Ok(json!({"hit":false}));
+                };
+                let mut out = json!(hit);
+                out["hit"] = json!(true);
+                out["ray"] = json!(serde_json::to_string(&r).unwrap());
+                out["owner"] = json!(self.owner);
+                out["revision"] = json!(self.scene.stamp());
+                Ok(out)
             }
             _ if op.starts_with("edit.") => {
                 let source = decode(&a["$source"])?;
@@ -262,7 +265,7 @@ impl Domain {
                 }
                 let next = source.edited(&op[5..], a)?;
                 let mut result = next.inspect()?;
-                result["payload"] = json!({"scene":next});
+                result["payload"] = json!({"scene":next,"textures":next.textures});
                 Ok(result)
             }
             _ if self.owner.is_empty() => Err("No 4D scene: add Four space to one actor".into()),

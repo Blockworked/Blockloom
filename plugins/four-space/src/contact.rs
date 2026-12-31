@@ -371,14 +371,17 @@ fn rotating(a: Leaf<'_>, ma: Motion, b: Leaf<'_>, mb: Motion, budget: &mut usize
     Sweep::Clear
 }
 
-pub(crate) fn comparison(a: Solid, b: Solid, relative:DVec4) -> Sweep {
-    let (Shape::Box {half:ha},Shape::Box{half:hb}) = (a.shape,b.shape) else {
+pub(crate) fn comparison(a: Solid, b: Solid, relative: DVec4) -> Sweep {
+    let (Shape::Box { half: ha }, Shape::Box { half: hb }) = (a.shape, b.shape) else {
         return Sweep::Unknown;
     };
-    if [a,b].iter().any(|s|s.pose.at.w.abs()>s.support(DVec4::W)) {
+    if [a, b]
+        .iter()
+        .any(|s| s.pose.at.w.abs() > s.support(DVec4::W))
+    {
         return Sweep::Clear;
     }
-    boxes(a,b,relative,ha,hb,3,true)
+    boxes(a, b, relative, ha, hb, 3, true)
 }
 
 impl Space {
@@ -435,10 +438,12 @@ impl Space {
         for (i, &a) in leaves.iter().enumerate() {
             let Some(ma) = motion(a) else { continue };
             if ma.turn.is_some() {
-                let root=a.root.local.at;
-                let farthest=root.abs().max((root+ma.shift).abs()).max_element();
+                let root = a.root.local.at;
+                let farthest = root.abs().max((root + ma.shift).abs()).max_element();
                 if farthest + root.distance(a.solid.pose.at) > LIMIT {
-                    return Err("Child may leave the chart: move the root closer to the origin".into());
+                    return Err(
+                        "Child may leave the chart: move the root closer to the origin".into(),
+                    );
                 }
             }
             for (j, &b) in leaves.iter().enumerate() {
@@ -450,7 +455,7 @@ impl Space {
                 }
                 let mb = motion(b).unwrap_or(Motion::slide(DVec4::ZERO));
                 let kind = if flat {
-                    comparison(a.solid,b.solid,ma.shift - mb.shift)
+                    comparison(a.solid, b.solid, ma.shift - mb.shift)
                 } else if ma.turn.is_some() || mb.turn.is_some() {
                     rotating(a, ma, b, mb, &mut budget)
                 } else {

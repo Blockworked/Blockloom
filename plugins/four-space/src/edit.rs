@@ -1,4 +1,4 @@
-use crate::space::{Node, Pose, Result, Role, Shape, Space, Turn};
+use crate::space::{Node, Pose, Result, Role, Shape, Space, Surface, Turn};
 use glam::DVec4;
 use serde_json::{Value, json};
 
@@ -42,9 +42,14 @@ pub fn decode(source: &Value) -> Result<Space> {
     if source["schema_version"] != 1 {
         return Err("Unknown 4D schema: install the matching plugin".into());
     }
-    let space: Space = serde_json::from_value(source["payload"]["scene"].clone()).map_err(|e| {
-        format!("Unsupported 4D data ({e}): use Box or Ball with a unit rigid pose")
-    })?;
+    let mut space: Space =
+        serde_json::from_value(source["payload"]["scene"].clone()).map_err(|e| {
+            format!("Unsupported 4D data ({e}): use Box or Ball with a unit rigid pose")
+        })?;
+    if let Some(map) = source["payload"].get("textures") {
+        space.textures = serde_json::from_value(map.clone())
+            .map_err(|_| "Invalid material map: choose project images for the objects")?;
+    }
     space.leaves()?;
     Ok(space)
 }
@@ -57,19 +62,27 @@ impl Space {
             .map(|l| {
                 let p = l.solid.pose;
                 let r = l.solid.support(DVec4::W);
+                let s = self.in_view(l.solid);
+                let d = s.support(DVec4::W);
                 json!({"id":l.node.id,"root":l.root.id,"world":p,"shape":l.node.shape,
                 "parent":l.node.parent,"local":l.node.local,"role":l.node.role,"color":l.node.color,
-                "range":[p.at.w-r,p.at.w+r],"visible":l.solid.cut(self.slice).visible()})
+                "surface":l.node.surface,"texture":self.textures.get(&l.node.id),
+                "range":[p.at.w-r,p.at.w+r],"offsetRange":[s.pose.at.w-d,s.pose.at.w+d],
+                "visible":s.cut(self.slice).visible()})
             })
             .collect();
-        let sheet = crate::sheet::sheet(self, &leaves, &rows);
-        Ok(
-            json!({"slice":self.slice,"selected":self.selected,"objects":rows,"sheet":sheet,"revision":self.stamp()}),
-        )
+        let pick = self
+            .picked
+            .and_then(|ray| self.probe(ray).ok().flatten())
+            .filter(|hit| hit.object == self.selected);
+        let sheet = crate::sheet::sheet(self, &leaves, &rows, pick.as_ref());
+        Ok(json!({"slice":self.slice,"frame":self.frame,"pick":pick,
+                "selected":self.selected,"objects":rows,"sheet":sheet,"revision":self.stamp()}))
     }
 
     pub fn edited(&self, op: &str, a: &Value) -> Result<Self> {
         let mut next = self.clone();
+        next.picked = None;
         next.change(op, a)?;
         if let Some(id) = a["$source"]["next_generation"].as_str() {
             next.generation = id.into();
@@ -108,12 +121,16 @@ impl Space {
                     shape,
                     role,
                     color: text(a, "color")?.into(),
+                    surface: Surface::default(),
                 });
                 self.selected = id;
             }
             "select" => self.selected = self.nodes[find()?].id.clone(),
             "duplicate" => {
                 let mut node = self.nodes[find()?].clone();
+                if let Some(texture) = self.textures.get(&node.id).cloned() {
+                    self.textures.insert(text(a, "copy")?.into(), texture);
+                }
                 node.id = text(a, "copy")?.into();
                 node.local.at += vector(a, "")?;
                 self.selected = node.id.clone();
@@ -124,6 +141,7 @@ impl Space {
                 if self.selected == self.nodes[i].id {
                     self.selected.clear();
                 }
+                self.textures.remove(&self.nodes[i].id);
                 self.nodes.remove(i);
             }
             "place" => {
@@ -133,6 +151,23 @@ impl Space {
             "paint" => {
                 let i = find()?;
                 self.nodes[i].color = text(a, "color")?.into();
+            }
+            "material" => {
+                let i = find()?;
+                let node = &mut self.nodes[i];
+                node.surface = Surface {
+                    plane: text(a, "plane")?.into(),
+                    period: number(a, "period")?,
+                    roughness: number(a, "roughness")? / 100.,
+                };
+                match text(a, "image")? {
+                    "" => {
+                        self.textures.remove(&node.id);
+                    }
+                    path => {
+                        self.textures.insert(node.id.clone(), path.into());
+                    }
+                }
             }
             "size" => {
                 let i = find()?;
@@ -180,7 +215,29 @@ impl Space {
                     .as_bool()
                     .ok_or("Missing hints: choose on or off")?;
             }
-            "focus" => self.slice = self.leaves()?[find()?].solid.pose.at.w,
+            "tilt" => {
+                let pivot = match text(a, "pivot")? {
+                    "" => DVec4::ZERO,
+                    id => self.leaves()?[self.find(id)?].solid.pose.at,
+                };
+                let (t, local) = turn(a)?;
+                let r = t.at(1.);
+                let q = self.frame.inverse().point(pivot);
+                let basis = if local {
+                    self.frame.basis * r
+                } else {
+                    r * self.frame.basis
+                };
+                self.frame = Pose {
+                    basis,
+                    at: pivot - basis * q,
+                };
+            }
+            "align" => {
+                self.frame = Pose::IDENTITY;
+                self.slice = 0.;
+            }
+            "focus" => self.slice = self.in_view(self.leaves()?[find()?].solid).pose.at.w,
             "pick" => {
                 let ray: [f64; 7] = serde_json::from_str(text(a, "ray")?)
                     .map_err(|_| "Invalid pick: click the slice again")?;
@@ -192,6 +249,7 @@ impl Space {
                     return Err("Stale pick: click the current slice again".into());
                 }
                 self.selected = id.into();
+                self.picked = Some(ray);
             }
             _ => {
                 return Err(format!(

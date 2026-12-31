@@ -18,6 +18,7 @@ fn body(id: &str, p: V) -> Node {
         local: cube(p).pose,
         shape: cube(p).shape,
         color: "#7C81FF".into(),
+        surface: Surface::default(),
         role: Role::Moving,
     }
 }

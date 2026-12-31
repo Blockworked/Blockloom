@@ -1,5 +1,8 @@
 //! The editor draws a sheet from existing commands. Only the plugin resolves poses.
-use crate::space::{LIMIT, Leaf, Shape, Space};
+use crate::{
+    space::{LIMIT, Leaf, Pose, Shape, Space},
+    view::Pick,
+};
 use glam::DVec4;
 use serde_json::{Value, json};
 
@@ -7,7 +10,7 @@ fn control(label: &str, command: &str, args: Value) -> Value {
     json!({"label":label,"command":command,"args":args})
 }
 
-pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value]) -> Value {
+pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&Pick>) -> Value {
     let mut min = space.slice.min(-100.);
     let mut max = space.slice.max(100.);
     let mut entries = vec![];
@@ -15,7 +18,7 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value]) -> Value {
     let view = json!({"slice":space.slice,"hints":space.hints});
     let mut defaults = json!({"view":view});
     let mut actions = vec![
-        control("W 0", "view", json!({"slice":0.,"hints":space.hints})),
+        control("Reset to W 0", "align", json!({})),
         control(
             if space.hints {
                 "Hide projections"
@@ -33,8 +36,9 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value]) -> Value {
         let id = &node.id;
         let p = l.solid.pose.at;
         let r = l.solid.support(DVec4::W);
-        min = min.min((p.w - r - 5.).floor());
-        max = max.max((p.w + r + 5.).ceil());
+        let offset = &row["offsetRange"];
+        min = min.min((offset[0].as_f64().unwrap() - 5.).floor());
+        max = max.max((offset[1].as_f64().unwrap() + 5.).ceil());
         let visibility = if row["visible"] == true {
             visible += 1;
             "in slice"
@@ -67,6 +71,12 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value]) -> Value {
         if !parent.is_empty() {
             detail.push_str(&format!("\nChild of {parent}, moves with {}", l.root.id));
         }
+        if let Some(hit) = pick {
+            let [x, y, z, w] = hit.point.to_array();
+            detail.push_str(&format!(
+                "\nHit XYZW   {x:.2}   {y:.2}   {z:.2}   {w:.2} cm"
+            ));
+        }
         for op in ["focus", "select", "turn", "remove"] {
             defaults[op] = json!({"object":id});
         }
@@ -76,6 +86,10 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value]) -> Value {
         defaults["parent"] = json!({"object":id,"parent":parent});
         defaults["size"] = json!({"object":id,"hx":half.x,"hy":half.y,"hz":half.z,"hw":half.w});
         defaults["paint"] = json!({"object":id,"color":node.color});
+        defaults["tilt"] = json!({"pivot":id});
+        defaults["material"] = json!({"object":id,"plane":node.surface.plane,
+            "period":node.surface.period,"roughness":node.surface.roughness*100.,
+            "image":space.textures.get(id).map_or("",String::as_str)});
         actions.insert(
             0,
             control("Reveal selection", "focus", json!({"object":id})),
@@ -91,16 +105,22 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value]) -> Value {
             "parent",
             "duplicate",
             "remove",
-            "paint"
+            "paint",
+            "material"
         ])
     } else {
         json!([])
     };
+    let axis = if space.frame == Pose::IDENTITY {
+        "Slice W"
+    } else {
+        "Slice offset"
+    };
     json!({
-        "title":format!("Slice W  {:+.2} cm     {visible} of {} visible",space.slice,leaves.len()),
+        "title":format!("{axis}  {:+.2} cm     {visible} of {} visible",space.slice,leaves.len()),
         "detail":detail,"actions":actions,"initial":if leaves.is_empty() {"box4"} else {"place"},
         "defaults":defaults,"rows":entries,"hide":hide,
-        "slider":{"label":"Slice W in centimetres","min":min.max(-LIMIT),"max":max.min(LIMIT),
+        "slider":{"label":format!("{axis} in centimetres"),"min":min.max(-LIMIT),"max":max.min(LIMIT),
             "value":space.slice,"command":"view","field":"slice","args":view}
     })
 }

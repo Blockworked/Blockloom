@@ -15,6 +15,12 @@ pub struct Pose {
     pub basis: DMat4,
 }
 
+impl Default for Pose {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
 impl Pose {
     pub const IDENTITY: Self = Self {
         at: DVec4::ZERO,
@@ -59,7 +65,7 @@ impl Pose {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Turn {
-    pub axes: [[usize; 2]; 2],
+    axes: [[usize; 2]; 2],
     degrees: [f64; 2],
 }
 
@@ -153,6 +159,24 @@ pub enum Role {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Surface {
+    pub plane: String,
+    pub period: f64,
+    pub roughness: f64,
+}
+
+impl Default for Surface {
+    fn default() -> Self {
+        Self {
+            plane: "Faces".into(),
+            period: 100.,
+            roughness: 0.65,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Node {
     pub id: String,
     pub parent: String,
@@ -160,6 +184,8 @@ pub struct Node {
     pub shape: Shape,
     pub role: Role,
     pub color: String,
+    #[serde(default)]
+    pub surface: Surface,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -172,6 +198,14 @@ pub struct Space {
     pub revision: u64,
     #[serde(default)]
     pub generation: String,
+    /// Maps section coordinates (x, y, z, offset) to the physical chart.
+    #[serde(default)]
+    pub frame: Pose,
+    #[serde(default)]
+    pub picked: Option<[f64; 7]>,
+    // Kept in the component's typed asset map so project moves and Build can see them.
+    #[serde(skip)]
+    pub textures: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -188,6 +222,13 @@ pub struct Leaf<'a> {
 }
 
 impl Space {
+    pub fn in_view(&self, s: Solid) -> Solid {
+        Solid {
+            pose: self.frame.inverse().compose(s.pose),
+            ..s
+        }
+    }
+
     pub fn stamp(&self) -> String {
         format!("{}:{}", self.revision, self.generation)
     }
@@ -202,6 +243,7 @@ impl Space {
 
     // Resolve the whole tree before returning even one leaf.
     pub fn leaves(&self) -> Result<Vec<Leaf<'_>>> {
+        self.frame.check()?;
         if !self.generation.is_empty()
             && (self.generation.len() != 32
                 || !self.generation.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -228,6 +270,37 @@ impl Space {
             }
             node.local.check()?;
             node.shape.check()?;
+            let surface = &node.surface;
+            if !(1.0..=100_000.).contains(&surface.period)
+                || !(0.05..=1.).contains(&surface.roughness)
+                || (surface.plane != "Faces" && !PLANES.contains(&surface.plane.as_str()))
+            {
+                return Err("Invalid material: choose a plane, period of 1 to 100000 cm and roughness of 0.05 to 1".into());
+            }
+        }
+        for (id, path) in &self.textures {
+            let extension = path.rsplit_once('.').map_or("", |(_, ext)| ext);
+            if !ids.contains_key(id.as_str())
+                || !matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "gif"
+                        | "bmp"
+                        | "webp"
+                        | "ktx2"
+                        | "basis"
+                        | "tga"
+                        | "dds"
+                )
+                || path.len() > 256
+                || blockloom_plugin_api::id::validate_package_path(path).is_err()
+            {
+                return Err(
+                    "Invalid texture: choose an existing object and a project image".into(),
+                );
+            }
         }
         if !self.selected.is_empty() {
             self.find(&self.selected)?;

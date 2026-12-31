@@ -19,6 +19,7 @@ fn node(id: &str, w: f64) -> Node {
         role: Role::Fixed,
         shape: cube().shape,
         color: "#4FADFF".into(),
+        surface: Surface::default(),
         local: Pose {
             at: w * V::W,
             ..Pose::IDENTITY
