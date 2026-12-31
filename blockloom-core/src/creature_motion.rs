@@ -348,6 +348,15 @@ impl Gait {
         }
     }
 
+    /// Start a constant-speed pass already in stride, without a start-up
+    /// slide. As with tick, positive speed is along local -Z.
+    pub fn cruising(legs: Vec<Leg>, speed: f32) -> Self {
+        let mut gait = Self::new(legs);
+        gait.speed.value = finite(speed);
+        gait.moving = gait.speed.value.abs() >= 1e-3;
+        gait
+    }
+
     pub fn legs(&self) -> &[Leg] {
         &self.legs
     }

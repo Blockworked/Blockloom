@@ -748,3 +748,13 @@ The display image is an independent Bevy asset with a maximum of 640 by
 360 RGBA pixels. Rendering never holds a borrow into the compute buffers.
 In 2D it draws at the origin behind actors at Z -1. In 3D it is an unlit
 6.4 by 3.6 metre plane facing positive Z, with no shadows or collider.
+
+## Offline creature authoring
+
+The [creature kit](../../blockloom-core/examples/creature_kit/README.md)
+starts a constant-speed pass with `Gait::cruising` and poses its links with
+`limb::two_bone`. It saves ordinary translated actors with FromLook colliders
+and fixed-step block lists. This path has no runtime generator, new document
+version or plugin requirement. The conservative clearance envelope assumes
+axis-aligned pieces and straight interpolation between consecutive keys.
+Recheck the route if you change the stage, scale, geometry or block strands.
