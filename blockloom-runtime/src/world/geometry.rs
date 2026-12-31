@@ -67,7 +67,9 @@ pub(crate) fn collider_shape(
         return ColliderShape::None;
     };
     let scale = transform.scale.abs();
-    match (visual, mode) {
+    // A model says nothing about its size, so its own solid answers when it has one.
+    let solid = mode.is_3d().then(|| crate::dim3::stand_in(actor)).flatten();
+    match (solid.as_ref().unwrap_or(visual), mode) {
         (Visual::Circle { radius, .. }, Mode::TwoD) => {
             let radius = radius * scale.max_element().max(0.0);
             (radius > 0.0).then_some(ColliderShape::Ball { radius })

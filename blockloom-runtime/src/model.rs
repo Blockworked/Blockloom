@@ -1,8 +1,8 @@
 //! Model looks. A `Visual::Model` actor draws its glTF file's first scene as
 //! a child entity, scaled by the look's `scale` and turned to the actor's
 //! facing (see `scene_transform`), and loops one of the file's
-//! animations on the rig. The authored box stands in while the file loads and
-//! stays when it won't, and it is always what the actor collides as.
+//! animations on the rig. While the file loads, or when it won't, the actor's
+//! own plain collider is drawn instead, or else the authored box.
 
 use crate::engine::Engine;
 use crate::materials::GraphMaterial3d;
