@@ -9,7 +9,7 @@ use super::doorway::{PLANE_EPSILON, Side};
 use crate::tilemap::{RoomBounds, RoomDoorway3, RoomFace};
 use glam::{Mat3, Vec2, Vec3};
 
-/// Maximum attempted intervals per fixed tick on the shared Rapier clock.
+/// Base interval budget per fixed tick, excluding verified cloth crossings.
 pub const MAX_EVENT_STEPS: usize = 48;
 
 /// A proper rigid map. Legacy faces use exact signed axis permutations.

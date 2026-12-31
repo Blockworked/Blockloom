@@ -280,3 +280,85 @@ fn a_banner_launch_can_start_on_either_stroke_or_reversal() {
         assert!(strain < 0.05 && load > 0.01);
     }
 }
+
+#[test]
+#[ignore = "requires BLOCKLOOM_PORTAL_FIXTURES from the portal_lab example"]
+fn running_jump_into_the_pennant_keeps_the_clock_and_input_live() {
+    use blockloom_core::{input::ActionSense, sense};
+    // Run diagonally, release right, then jump into the fabric without the deck script.
+    for (strafe, jump, sprint) in [
+        (14, 35, true),
+        (17, 35, true),
+        (18, 59, false),
+        (11, 31, true),
+        (12, 35, true),
+        (11, 35, true),
+        (11, 34, true),
+    ] {
+        let (mut app, [rider, flag]) = load("banner", ["Rider", "Pennant"]);
+        let sheet = id(&app, &flag);
+        let start = app.world().resource::<Doorways3>().elapsed;
+        let mut load = 0.;
+        let mut peak = 0;
+        let mut jumped = false;
+        let mut passes = 0;
+        let mut transfers = 0;
+        let player = id(&app, &rider);
+        let mut last = None;
+        for tick in 0..150 {
+            let mut input = sense::Sensors::default();
+            let button = ActionSense {
+                held: true,
+                value: 1.,
+                ..default()
+            };
+            if tick < jump + 46 {
+                let vector = if tick < strafe { [1., 1.] } else { [0., 1.] };
+                input
+                    .actions
+                    .insert("Move".into(), ActionSense { vector, ..button });
+                if sprint {
+                    input.actions.insert("Sprint".into(), button);
+                }
+                if tick >= jump {
+                    input.actions.insert(
+                        "Jump".into(),
+                        ActionSense {
+                            pressed: tick == jump,
+                            ..button
+                        },
+                    );
+                }
+            }
+            sense::publish(input);
+            app.update();
+            let world = app.world();
+            let doors = world.resource::<Doorways3>();
+            let m = world.get::<Measurement>(sheet).unwrap();
+            let at = pos(&app, &rider);
+            transfers += usize::from(doors.receipts.contains_key(&player));
+            let frame = world.get::<Surface>(sheet).unwrap().frame.as_ref().unwrap();
+            assert_eq!(frame.current.len(), 196);
+            if let Some(previous) = last.take() {
+                assert_eq!(frame.previous, previous);
+            }
+            last = Some(frame.current.clone());
+            peak = peak.max(doors.last_accepted_trial);
+            jumped |= motor::read_number(&rider, "jumped") > 0.;
+            load += m.normal_impulse;
+            passes += m.crossings;
+            assert_eq!(
+                doors.stopped, None,
+                "strafe {strafe}, tick {tick}, rider {at:?}"
+            );
+            let ordinary = m.segments.saturating_sub(m.crossings);
+            assert!(ordinary as usize <= blockloom_core::physics::doorway3::MAX_EVENT_STEPS);
+            assert!((doors.elapsed - start - (tick + 1) as f64 / 60.).abs() < 1e-5);
+        }
+        sense::publish(default());
+        eprintln!("strafe={strafe}, peak={peak}, passes={passes}, load={load}");
+        assert!(jumped && load > 0. && passes > 0);
+        assert_eq!(transfers, 1);
+        assert!(motor::state_of(&rider).unwrap().grounded);
+    }
+}

@@ -20,7 +20,8 @@ use rp::{
 
 pub(super) const CONTACT_TOLERANCE: f32 = 0.0001;
 const TIME_TOLERANCE: f32 = 0.000001;
-pub(super) use blockloom_core::physics::doorway3::MAX_EVENT_STEPS as MAX_STEPS;
+use blockloom_core::physics::doorway3::MAX_EVENT_STEPS as MAX_STEPS;
+pub(super) const MAX_INTERVALS: usize = 2 * MAX_STEPS;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CrossingReceipt {
@@ -546,6 +547,38 @@ pub(crate) fn configure_reference(world: &mut World) {
     configure(&mut simulation, &mut set);
 }
 
+// Re-solving the sheet moves the predicted seam time. Charge repeated
+// estimates together only after Rapier advances the whole world.
+const MAX_TRIALS: usize = 4 * MAX_STEPS;
+
+#[derive(Default)]
+struct TrialBudget {
+    used: usize,
+    refinements: usize,
+    intervals: usize,
+}
+
+impl TrialBudget {
+    fn begin(&mut self) -> bool {
+        if self.used >= MAX_STEPS || self.intervals >= MAX_INTERVALS {
+            return false;
+        }
+        self.used += 1;
+        true
+    }
+
+    fn refine_material(&mut self) {
+        self.refinements += 1;
+    }
+
+    fn accept(&mut self, crossed: bool) {
+        // A confirmed change of room can split an interval for each material point.
+        self.intervals += 1;
+        self.used -= self.refinements + usize::from(crossed);
+        self.refinements = 0;
+    }
+}
+
 fn run(world: &mut World) {
     if let Some(reason) = world.resource::<Doorways3>().stopped {
         stop(world, reason);
@@ -644,8 +677,12 @@ fn run(world: &mut World) {
     let mut reason = "Physics event budget exhausted: increase the fixed rate";
     let mut prepare = true;
     let mut retry = None;
-    let mut particle_retry = None;
-    for step in 0..MAX_STEPS {
+    let mut material_retry = None;
+    let mut budget = TrialBudget::default();
+    for step in 0..MAX_TRIALS {
+        if !budget.begin() {
+            break;
+        }
         if prepare && link.is_some() {
             if let Err(error) = moving::routes(world, &mut ctx) {
                 reason = error;
@@ -751,7 +788,7 @@ fn run(world: &mut World) {
                 gravity,
             )? && events.limit.is_none_or(|older| cut.fraction < older)
             {
-                material_cut = cut.crossing;
+                material_cut = Some((cut.crossing, duration * (1. - cut.fraction)));
                 events.shorten(cut.fraction);
             }
             // An earlier physical hit can prevent an unsupported transfer altogether.
@@ -770,7 +807,7 @@ fn run(world: &mut World) {
             }
             Ok(events) => events,
         };
-        trace!(step, elapsed, duration, limit = ?events.limit, "portal event");
+        trace!(step, elapsed, duration, limit = ?events.limit, material = ?material_cut, "portal event");
         if let Some(f) = events.limit {
             start.finish(world, &mut ctx, false);
             // Bisect only if the same cast lost less than half the expected travel.
@@ -778,16 +815,19 @@ fn run(world: &mut World) {
                 .impact
                 .zip(retry)
                 .is_some_and(|(impact, (prior, used))| impact.stalled(prior, used));
-            // Compare seconds left after the same crossing. Fractions close
-            // to one can mean the time estimate is converging rapidly.
-            let next = material_cut.map(|id| (id, duration * (1. - f)));
-            let slow = next
-                .zip(particle_retry)
-                .is_some_and(|((id, tail), (other, prior))| {
-                    id == other && f > 0.75 && tail >= 0.5 * prior
-                });
+            // A cloth contact can creep toward the endpoint just like a crossing.
+            // Bisect and verify again if the discarded time fails to halve.
+            let slow =
+                material_cut
+                    .zip(material_retry)
+                    .is_some_and(|((id, tail), (other, prior))| {
+                        id == other && f > 0.75 && tail >= 0.5 * prior
+                    });
             let f = if stalled || slow { f.min(0.5) } else { f };
-            particle_retry = next;
+            if material_cut.is_some() {
+                budget.refine_material();
+            }
+            material_retry = material_cut;
             retry = events.impact.map(|impact| (impact, f));
             let shorter = duration * f;
             if !(0. < shorter && shorter < duration && elapsed + shorter > elapsed) {
@@ -818,7 +858,7 @@ fn run(world: &mut World) {
             world.resource_mut::<Doorways3>().contact_work += work;
         }
         let (simulation, _, _, set) = ctx.single(world).unwrap();
-        let mut hits = cloth.accepted(
+        let (mut hits, crossed) = cloth.accepted(
             elapsed,
             slice,
             &start.bodies,
@@ -933,6 +973,7 @@ fn run(world: &mut World) {
             }
             cloth.handoff(transfer.entity, transfer.side);
         }
+        budget.accept(crossed);
         elapsed += duration;
         let mut doors = world.resource_mut::<Doorways3>();
         let instant = tick_start + f64::from(elapsed);
@@ -945,7 +986,7 @@ fn run(world: &mut World) {
         duration = remaining;
         prepare = true;
         retry = None;
-        particle_retry = None;
+        material_retry = None;
     }
     cloth.publish(world, (elapsed / dt).min(1.));
     *world.resource_mut::<TimestepMode>() = saved;
@@ -984,4 +1025,47 @@ fn stop(world: &mut World, reason: &'static str) {
     world.resource_mut::<Doorways3>().stopped = Some(reason);
     let now = world.resource::<Time>().elapsed_secs_f64();
     crate::world::set_paused(&mut world.non_send_mut::<Engine>(), true, now);
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::{MAX_INTERVALS, MAX_STEPS, TrialBudget};
+
+    #[test]
+    fn confirmed_crossings_are_bounded_by_the_camera_history() {
+        let mut budget = TrialBudget::default();
+        for _ in 0..MAX_INTERVALS {
+            assert!(budget.begin());
+            budget.accept(true);
+        }
+        assert!(!budget.begin());
+    }
+
+    #[test]
+    fn a_stalled_particle_cannot_extend_the_tick() {
+        let mut budget = TrialBudget::default();
+        for _ in 0..MAX_STEPS {
+            assert!(budget.begin());
+            budget.refine_material();
+        }
+        assert!(!budget.begin());
+    }
+
+    #[test]
+    fn a_retry_without_a_crossing_cannot_extend_the_interval_count() {
+        let mut budget = TrialBudget::default();
+        for _ in 0..MAX_STEPS - 3 {
+            for _ in 0..3 {
+                assert!(budget.begin());
+                budget.refine_material();
+            }
+            assert!(budget.begin());
+            budget.accept(false);
+        }
+        for _ in 0..3 {
+            assert!(budget.begin());
+            budget.accept(false);
+        }
+        assert!(!budget.begin());
+    }
 }

@@ -81,7 +81,7 @@ impl CrossingPose {
             after: event.after,
             samples: samples
                 .iter()
-                .take(timeline::MAX_STEPS)
+                .take(timeline::MAX_INTERVALS)
                 .map(|&(t, pose)| Sample(t, pose))
                 .collect(),
         }
