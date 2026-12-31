@@ -25,6 +25,8 @@ pub struct Occurrence {
     pub path: String,
     pub number: u64,
     pub size_mm: [i64; 3],
+    /// Its frame is a mirror image: an odd number of right sides from here to the root.
+    pub reflected: bool,
 }
 
 pub struct Prepared {
@@ -34,7 +36,7 @@ pub struct Prepared {
 }
 
 impl Edition {
-    /// Match a centred, full-size model. Physics, pose and custody stay with the caller.
+    /// For an answer that is used later. A part on trial has no owner yet: ask `fit` for it.
     pub fn prepare(&self, mount: &Mount, live: &Occurrence) -> Result<Prepared, String> {
         if mount.kit != self.key
             || [
@@ -46,6 +48,7 @@ impl Edition {
             ]
             .iter()
             .any(|s| s.is_empty())
+            || live.number == 0
             || mount.family != live.family
             || mount.recipe != live.recipe
             || mount.spec != live.spec
@@ -54,25 +57,12 @@ impl Edition {
         {
             return Err("Wrong recipe or part: match the version, kind, role and slot".into());
         }
-        let slot = self.slot(&mount.part)?;
-        let Some([low, high]) = slot.mm else {
-            return Err("Paper has no body volume: choose a three-dimensional model".into());
-        };
-        if (0..3).any(|i| {
-            let span = i64::from(high[i]) - i64::from(low[i]);
-            live.size_mm[i] <= 0
-                || span.abs_diff(live.size_mm[i]) > 1
-                || (i64::from(low[i]) + i64::from(high[i])).abs() > 1
-        }) {
-            return Err(format!(
-                "Wrong size for {}: supply a centred model for {:?} mm or use the body's solid",
-                live.spec, live.size_mm
-            ));
-        }
+        mount.part.function.suits(&live.role)?;
+        let visual = self.worn(&mount.part, live.reflected, live.size_mm)?;
         Ok(Prepared {
             mount: mount.clone(),
             occurrence: live.clone(),
-            visual: slot.visual.clone(),
+            visual,
         })
     }
 }

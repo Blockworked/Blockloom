@@ -33,6 +33,15 @@ pub enum Function {
     Limb,
 }
 
+impl std::str::FromStr for Function {
+    type Err = String;
+    fn from_str(word: &str) -> Result<Self, String> {
+        serde_json::from_value(word.into()).map_err(|_| {
+            format!("Unknown function {word}: use Body, Hinge, Contact, Signal, Eye, Wing, Support or Limb")
+        })
+    }
+}
+
 /// Role paths belong to the family. Actor ids belong to just this bake.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -129,6 +129,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     assert!(project::read_project_dir(&plain).is_ok());
     assert!(!plain.join("recipe.json").exists());
     single_parts(&b);
+    part_sheet(&b);
 }
 fn check_surface(b: &Backend, dir: &Path) {
     let old = project::read_project_dir(dir).unwrap();
@@ -270,4 +271,100 @@ fn single_parts(b: &Backend) {
         );
         run(b, "close_project", json!({}));
     }
+}
+
+/// Several parts in one look, through a save, a copy and a removed part.
+fn part_sheet(b: &Backend) {
+    use blockloom_core::creature_kit::{
+        Function, Rig,
+        appearance::{Closet, Edition, Fit},
+        surface::{Book, SheetSlot},
+    };
+    let start = json!({"name":"Mossback","function":"Body","profile":"Smooth","diameter":300});
+    let opened = |args: Value| {
+        let r = run(b, "creature_kit_status", args);
+        let book: Book = serde_json::from_value(r["family"].clone()).unwrap();
+        (r["review"].clone(), book)
+    };
+    let preview = |review: &Value, book: &Book| {
+        b.dispatch(
+            "creature_kit_preview",
+            json!({"review":review,"family":book}),
+        )
+    };
+    let save = |review: &Value, book: &Book| {
+        let checked = preview(review, book).unwrap();
+        let args = json!({"review":review,"family":book,"token":checked["token"]});
+        let copy = run(b, "creature_kit_apply", args);
+        let dir = Path::new(copy["path"].as_str().unwrap()).to_owned();
+        run(b, "close_project", json!({}));
+        run(b, "open_project", json!({"path":dir}));
+        (checked, dir)
+    };
+    let (review, mut book) = opened(json!({"expectedProject":"","template":start}));
+    let slot = |name: &str, function| SheetSlot {
+        name: name.into(),
+        function,
+    };
+    let leg = book
+        .add_slot(slot("Leg", Function::Limb), [90, 180, 90])
+        .unwrap();
+    let foot = book
+        .add_slot(slot("Foot", Function::Support), [140; 3])
+        .unwrap();
+    let (checked, first) = save(&review, &book);
+    assert_eq!(checked["cost"]["sizes"][&leg], json!([90, 180, 90]));
+    assert_eq!(checked["cost"]["parts"].as_object().unwrap().len(), 3);
+    let pinned = Edition::current(&first).unwrap().key().clone();
+    let legs = |reflected| Fit {
+        slot: &leg,
+        function: Function::Limb,
+        role: "limb",
+        reflected,
+        size_mm: [90, 180, 90],
+    };
+    let look = Closet::new(&first).fit(&pinned, &legs(true)).unwrap();
+
+    // A copy adds a part, repaints one and drops one. The older look comes along untouched.
+    let (review, mut next) = opened(json!({"expectedProject":first}));
+    assert_eq!(next, book);
+    let mut wrong = next.clone();
+    wrong
+        .sheet
+        .as_mut()
+        .unwrap()
+        .get_mut(&leg)
+        .unwrap()
+        .function = Function::Wing;
+    assert!(preview(&review, &wrong).unwrap_err().contains("function"));
+    let eye = next.add_slot(slot("Eye", Function::Eye), [40; 3]).unwrap();
+    next.parts.get_mut(&leg).unwrap().materials[0].base = [190, 60, 40];
+    next.remove_slot(&foot).unwrap();
+    let (checked, second) = save(&review, &next);
+    let lost = checked["cost"]["lost"].as_array().unwrap();
+    assert_eq!(lost.len(), 1);
+    assert!(lost[0].as_str().unwrap().contains(&foot));
+    let closet = Closet::new(&second);
+    assert_eq!(closet.fit(&pinned, &legs(true)).unwrap(), look);
+    let newest = Edition::current(&second).unwrap();
+    assert_ne!(newest.fit(&legs(true)).unwrap(), look);
+    let rig: Rig = serde_json::from_slice(&fs::read(second.join("rig.json")).unwrap()).unwrap();
+    assert!(rig.roles.keys().eq([&"part/1".to_owned(), &leg, &eye]));
+    let game = project::read_project_dir(&second).unwrap();
+    assert!(game.actors.iter().all(|a| a.name != "Foot"));
+
+    // The removed slot's key can come back as itself and as nothing else.
+    let (review, mut again) = opened(json!({"expectedProject":second}));
+    again.parts.insert(foot.clone(), book.parts[&foot].clone());
+    let sheet = again.sheet.as_mut().unwrap();
+    sheet.insert(foot.clone(), slot("Horn", Function::Contact));
+    assert!(
+        preview(&review, &again)
+            .unwrap_err()
+            .contains("was a Support")
+    );
+    let sheet = again.sheet.as_mut().unwrap();
+    sheet.insert(foot.clone(), slot("Foot", Function::Support));
+    preview(&review, &again).unwrap();
+    run(b, "close_project", json!({}));
 }

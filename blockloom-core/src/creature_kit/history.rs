@@ -101,6 +101,11 @@ impl Snapshot {
     }
 }
 
+/// A slot of any look kept here still means what it meant.
+pub fn check_slots(dir: &Path, rig: &super::Rig) -> std::result::Result<(), String> {
+    super::appearance::Edition::keeps_slots(dir, rig)
+}
+
 /// Preserve project assets in a private draft, including earlier baked looks.
 pub fn copy_assets(from: &Path, draft: &Path) -> Result<()> {
     Files::read(from)?.write(draft)

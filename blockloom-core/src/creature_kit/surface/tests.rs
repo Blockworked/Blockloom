@@ -177,7 +177,7 @@ fn reflected_mesh_and_column_samples_are_symmetric_and_triangles_point_out() {
     }
     assert_eq!(grid.counts().1, faces * 2);
 }
-use std::fs;
+use std::{fs, path::Path};
 
 #[test]
 fn disconnected_layers_and_an_off_host_stencil_cannot_replace_the_accepted_look() {
@@ -260,3 +260,4 @@ fn a_draw_moves_only_enabled_tips_without_baking_the_change_into_the_sections() 
 
 mod edition;
 mod payload;
+mod worn;

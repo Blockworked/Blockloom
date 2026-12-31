@@ -1,4 +1,4 @@
-use super::super::appearance::Edition;
+use super::super::appearance::{Edition, Side};
 use super::{loft::Form, sweep::Shape, *};
 use crate::{
     physics::{ColliderGeometry, ColliderShape},
@@ -81,6 +81,7 @@ impl Book {
         let mut assets = BTreeMap::new();
         let mut grids = BTreeMap::new();
         let mut bounds = BTreeMap::new();
+        let mut rights = BTreeMap::new();
         for (slot, s) in &self.parts {
             for key in std::iter::once(slot).chain(&s.mate) {
                 let role = &rig.roles[key];
@@ -121,6 +122,33 @@ impl Book {
                     let low = m.points().fold(Vec3::splat(f32::INFINITY), Vec3::min);
                     let high = m.points().fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
                     bounds.insert(key.clone(), [mm(low), mm(high)]);
+                    let model = |path: &str| Visual::Model {
+                        path: path.into(),
+                        scale: [1.; 3],
+                        tint: "#ffffff".into(),
+                        animation: String::new(),
+                    };
+                    if s.right {
+                        // Only a picture. The body that wears it brings the solid.
+                        let data = m.mirrored().glb(s)?;
+                        let path = name(&data, "glb");
+                        metrics.vertices += vertices;
+                        metrics.triangles += triangles;
+                        let ([x0, y0, z0], [x1, y1, z1]) = (mm(low), mm(high));
+                        rights.insert(
+                            key.clone(),
+                            Side {
+                                mm: [[-x1, y0, z0], [-x0, y1, z1]],
+                                visual: model(&path),
+                            },
+                        );
+                        if !assets.contains_key(&path) {
+                            metrics.file_bytes += data.len();
+                            metrics.texture_bytes += (m.atlas.as_ref())
+                                .map_or(0, |img| (img.width() * img.height() * 4) as usize);
+                            assets.insert(path, data);
+                        }
+                    }
                     let data = m.glb(s)?;
                     let path = name(&data, "glb");
                     let texture = m
@@ -134,12 +162,7 @@ impl Book {
                         grids.insert(key.clone(), cells.clone());
                     }
                     (
-                        Visual::Model {
-                            path: path.clone(),
-                            scale: [1.; 3],
-                            tint: "#ffffff".into(),
-                            animation: String::new(),
-                        },
+                        model(&path),
                         ColliderShape::TriangleMesh { mesh: path.clone() },
                         [0., 180., 0.],
                         path,
@@ -178,7 +201,7 @@ impl Book {
         sweep::validate(self, &project, rig, &shapes)?;
         add_sensors(self, &mut project, rig)?;
         rig.verify_surfaces(&project, &[], &self.keys())?;
-        let edition = Edition::make(&project, rig, self, bounds)?;
+        let edition = Edition::make(&project, rig, self, bounds, rights)?;
         Ok(Baked {
             edition,
             project,

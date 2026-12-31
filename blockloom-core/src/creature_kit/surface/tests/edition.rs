@@ -58,7 +58,7 @@ fn a_late_result_cannot_dress_another_body_or_a_replacement_at_the_same_path() {
         family: "meadow".into(),
         recipe: "version-one".into(),
         spec: "base".into(),
-        role: "body".into(),
+        role: "trunk".into(),
         path: None,
     };
     let mut live = Occurrence {
@@ -71,6 +71,7 @@ fn a_late_result_cannot_dress_another_body_or_a_replacement_at_the_same_path() {
         path: String::new(),
         number: 1,
         size_mm: [400, 200, 160],
+        reflected: false,
     };
     let look = edition.visual(&part).unwrap();
     let old = edition.prepare(&mount, &live).unwrap();

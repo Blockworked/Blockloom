@@ -72,6 +72,27 @@ impl Mesh {
             self.triangles.values().map(|v| v.len() / 3).sum(),
         )
     }
+    /// The other side of a body. Paint stays on the same skin, so nothing is drawn twice.
+    pub fn mirrored(&self) -> Self {
+        let flip = Vec3::new(-1., 1., 1.);
+        Self {
+            vertices: (self.vertices.iter())
+                .map(|v| Vertex {
+                    position: v.position * flip,
+                    normal: v.normal * flip,
+                    ..*v
+                })
+                .collect(),
+            triangles: (self.triangles.iter())
+                .map(|(r, t)| {
+                    let turned = t.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]);
+                    (*r, turned.collect())
+                })
+                .collect(),
+            atlas: self.atlas.clone(),
+            cells: vec![],
+        }
+    }
     pub fn points(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.vertices.iter().map(|p| p.position)
     }

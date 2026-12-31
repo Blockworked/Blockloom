@@ -6,8 +6,11 @@ mod mesh;
 mod paint;
 mod panels;
 mod raster;
+mod sheet;
+mod size;
 mod sweep;
 mod template;
+pub use sheet::SheetSlot;
 pub use template::Template;
 #[cfg(test)]
 mod tests;
@@ -88,6 +91,38 @@ pub struct Surface {
     /// Pitch of the brush in tenths of a centimetre.
     pub pitch: u16,
     pub protect_size: bool,
+    /// Also bake the mirror image across local X, for the right side of a body.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub right: bool,
+    /// How far a body may stretch this part. Without it only the baked size fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch: Option<Stretch>,
+}
+
+/// Percent of the baked size, across, along and through the part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stretch {
+    pub low: [u16; 3],
+    pub high: [u16; 3],
+}
+
+impl Stretch {
+    pub const NONE: Self = Self {
+        low: [100; 3],
+        high: [100; 3],
+    };
+    pub fn validate(&self) -> Result<(), String> {
+        if self.low.iter().any(|n| !(50..=100).contains(n))
+            || self.high.iter().any(|n| !(100..=200).contains(n))
+        {
+            return Err(
+                "has invalid stretch limits: use 50 to 100 percent down and 100 to 200 percent up"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,6 +137,9 @@ pub struct Book {
     pub seams: Vec<Seam>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contacts: Vec<Contact>,
+    /// Names of separate parts that another system puts together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<BTreeMap<String, SheetSlot>>,
     pub parts: BTreeMap<String, Surface>,
 }
 
@@ -147,6 +185,7 @@ impl Book {
             obstacles: vec![],
             seams: vec![],
             contacts: vec![],
+            sheet: None,
             parts: BTreeMap::new(),
         }
     }
@@ -179,6 +218,15 @@ impl Book {
                 ));
             }
         }
+        if self.profile == Profile::Planar
+            && let Some((path, _)) =
+                (self.parts.iter()).find(|(_, s)| s.right || s.stretch.is_some())
+        {
+            return Err(format!(
+                "{path} is paper: choose Smooth or Cubic for a right side or stretch limits"
+            ));
+        }
+        self.check_sheet(rig)?;
         if total > 320 {
             return Err("Too many layers: use at most 320 including reflected copies".into());
         }
@@ -239,6 +287,9 @@ impl Surface {
         {
             return Err("is out of bounds: use 65 to 150 percent size, 0.4 to 16 cm pitch, 1 to 32 layers and 1 to 12 regions".into());
         }
+        if let Some(limits) = &self.stretch {
+            limits.validate()?;
+        }
         for m in &self.materials {
             if bad(&m.name) || !(8..=100).contains(&m.roughness) {
                 return Err(
@@ -295,6 +346,8 @@ impl Surface {
             height: 100,
             pitch: 20,
             protect_size: false,
+            right: false,
+            stretch: None,
             stencil: None,
             layers: vec![Layer {
                 name: "Contour".into(),

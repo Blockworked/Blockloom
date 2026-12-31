@@ -1,11 +1,19 @@
 //! Content-addressed appearances. The consumer owns births, body state and active versions.
-use super::{Profile, Rig, refs::PartRef, surface::Book};
-use crate::{project::Project, scene::Visual};
+use super::{
+    Profile, Rig,
+    refs::PartRef,
+    surface::{Book, Stretch},
+};
+use crate::{project::Project, scene::Visual, vfs};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 
+mod closet;
+mod fit;
 mod mount;
+pub use closet::Closet;
+pub use fit::Fit;
 pub use mount::{Mount, Occurrence, Prepared};
 
 /// Pin the complete key with the recipe version. Display names and actor IDs are local.
@@ -17,6 +25,34 @@ pub struct KitRef {
     pub digest: String,
 }
 
+impl KitRef {
+    /// From the plain words another system saved.
+    pub fn read(family: &str, profile: &str, digest: &str) -> Result<Self, String> {
+        let profile = match profile {
+            "Smooth" => Profile::Smooth,
+            "Cubic" => Profile::Cubic,
+            _ => {
+                return Err(format!(
+                    "A {profile} look has no volume to wear: choose a Smooth or Cubic one"
+                ));
+            }
+        };
+        Ok(Self {
+            family: family.into(),
+            profile,
+            digest: digest.into(),
+        })
+    }
+}
+
+/// The mirror image of a slot, for the right side of a body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Side {
+    pub mm: [[i32; 3]; 2],
+    pub visual: Visual,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Slot {
@@ -26,6 +62,10 @@ struct Slot {
     /// Rounded local limits in millimetres. Paper has no physical size.
     mm: Option<[[i32; 3]; 2]>,
     visual: Visual,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stretch: Option<Stretch>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +76,14 @@ struct Index {
     profile: Profile,
     source: String,
     slots: BTreeMap<String, Slot>,
+}
+
+impl Index {
+    /// Looks without a right side or limits keep the first format, and with it their digest.
+    fn format(slots: &BTreeMap<String, Slot>) -> u16 {
+        let plain = |s: &Slot| s.right.is_none() && s.stretch.is_none();
+        if slots.values().all(plain) { 1 } else { 2 }
+    }
 }
 
 pub struct Edition {
@@ -51,12 +99,18 @@ fn invalid() -> String {
     "Appearance has changed or is missing: restore the pinned edition and its assets".into()
 }
 
-fn read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
-    let stat = path.symlink_metadata().map_err(|_| invalid())?;
-    if !stat.is_file() || stat.len() > limit {
-        return Err(invalid());
+fn lost(file: &str) -> String {
+    format!("{file} is missing or changed: restore it from the project that made this look")
+}
+
+/// A folder, a web page and an Android package all answer here.
+fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    if let Ok(stat) = path.symlink_metadata()
+        && (!stat.is_file() || stat.len() > limit)
+    {
+        return None;
     }
-    fs::read(path).map_err(|_| invalid())
+    vfs::read(path).ok().filter(|b| b.len() as u64 <= limit)
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {
@@ -74,7 +128,7 @@ impl Edition {
 
     /// Only use this when choosing a look for a new version.
     pub fn current(dir: &Path) -> Result<Self, String> {
-        let bytes = read(&dir.join("looks.json"), 4096)?;
+        let bytes = read(&dir.join("looks.json"), 4096).ok_or_else(|| lost("looks.json"))?;
         let key = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         Self::open(dir, &key)
     }
@@ -84,12 +138,12 @@ impl Edition {
         if key.digest.len() != 64 || !key.digest.bytes().all(|v| v.is_ascii_hexdigit()) {
             return Err(invalid());
         }
-        let bytes = read(&dir.join(path(key)), 2 * 1024 * 1024)?;
-        if digest(&bytes) != key.digest {
-            return Err(invalid());
-        }
+        let file = path(key);
+        let bytes = read(&dir.join(&file), 2 * 1024 * 1024)
+            .filter(|bytes| digest(bytes) == key.digest)
+            .ok_or_else(|| lost(&file))?;
         let index: Index = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if index.format != 1
+        if index.format != Index::format(&index.slots)
             || index.family != key.family
             || index.profile != key.profile
             || index.slots.len() > 320
@@ -105,27 +159,32 @@ impl Edition {
             {
                 return Err(invalid());
             }
-            let (file, end) = match (&slot.visual, key.profile) {
-                (Visual::Image { path, .. }, Profile::Planar) if slot.mm.is_none() => (path, "png"),
-                (Visual::Model { path, scale, .. }, p)
-                    if *scale == [1.; 3] && p != Profile::Planar && slot.mm.is_some() =>
-                {
-                    (path, "glb")
-                }
-                _ => return Err(invalid()),
-            };
-            if checked.insert(file) {
-                let id = file
-                    .strip_prefix("assets/creatures/")
-                    .and_then(|s| s.strip_suffix(&format!(".{end}")))
-                    .ok_or_else(invalid)?;
-                if id.len() != 64 || !id.bytes().all(|v| v.is_ascii_hexdigit()) {
-                    return Err(invalid());
-                }
-                let data = read(&dir.join(file), budget)?;
-                budget -= data.len() as u64;
-                if digest(&data) != id {
-                    return Err(invalid());
+            if let Some(limits) = &slot.stretch {
+                limits.validate().map_err(|e| format!("{name} {e}"))?;
+            }
+            let right = slot.right.as_ref().map(|s| (&s.visual, Some(&s.mm)));
+            for (visual, mm) in std::iter::once((&slot.visual, slot.mm.as_ref())).chain(right) {
+                let (file, end) = match (visual, key.profile) {
+                    (Visual::Image { path, .. }, Profile::Planar) if mm.is_none() => (path, "png"),
+                    (Visual::Model { path, scale, .. }, p)
+                        if *scale == [1.; 3] && p != Profile::Planar && mm.is_some() =>
+                    {
+                        (path, "glb")
+                    }
+                    _ => return Err(invalid()),
+                };
+                if checked.insert(file) {
+                    let id = file
+                        .strip_prefix("assets/creatures/")
+                        .and_then(|s| s.strip_suffix(&format!(".{end}")))
+                        .ok_or_else(invalid)?;
+                    if id.len() != 64 || !id.bytes().all(|v| v.is_ascii_hexdigit()) {
+                        return Err(invalid());
+                    }
+                    let data = read(&dir.join(file), budget)
+                        .filter(|data| digest(data) == id)
+                        .ok_or_else(|| lost(file))?;
+                    budget -= data.len() as u64;
                 }
             }
         }
@@ -157,6 +216,7 @@ impl Edition {
         rig: &Rig,
         book: &Book,
         bounds: BTreeMap<String, [[i32; 3]; 2]>,
+        mut rights: BTreeMap<String, Side>,
     ) -> Result<Self, String> {
         let mut slots = BTreeMap::new();
         for (owner, surface) in &book.parts {
@@ -175,12 +235,14 @@ impl Edition {
                         owner: owner.clone(),
                         mm: bounds.get(name).copied(),
                         visual,
+                        right: rights.remove(name),
+                        stretch: surface.stretch,
                     },
                 );
             }
         }
         let index = Index {
-            format: 1,
+            format: Index::format(&slots),
             family: book.family.clone(),
             profile: book.profile,
             source: digest(&encode(&book.parts)?),
@@ -208,7 +270,7 @@ impl Edition {
             Ok(mut out) => std::io::Write::write_all(&mut out, &bytes).map_err(|_| invalid())?,
             Err(e)
                 if e.kind() == std::io::ErrorKind::AlreadyExists
-                    && read(&file, bytes.len() as u64)? == bytes =>
+                    && read(&file, bytes.len() as u64).as_ref() == Some(&bytes) =>
             {
                 ()
             }

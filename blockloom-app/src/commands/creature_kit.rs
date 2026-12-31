@@ -7,9 +7,10 @@ use crate::{
 use blockloom_core::{
     creature_kit::{
         Rig,
+        appearance::Edition,
         family::{self, Family},
         history::{self, Base},
-        surface::{self, Book, Surface, Template},
+        surface::{self, Book, SheetSlot, Surface, Template},
     },
     library,
     pack::GamePack,
@@ -82,6 +83,24 @@ fn read_rig(dir: &Path) -> Result<Rig, String> {
 fn read_family(dir: &Path) -> Result<Family, String> {
     serde_json::from_slice(&fs::read(dir.join("recipe.json")).map_err(|e|e.to_string())?)
         .map_err(|e|format!("Incompatible family ({e}): keep playing this project or start a new family in Projects"))
+}
+
+/// A single part saved before sheets becomes a sheet of one.
+fn sheet_of(mut book: Book, dir: &Path, game: &project::Project, rig: &Rig) -> Book {
+    if rig.motion == "template.v1" && book.sheet.is_none() {
+        let start = fs::read(dir.join("recipe.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Template>(&b).ok());
+        let title = start.map_or_else(|| game.name.clone(), |t| t.name);
+        let named = book.parts.keys().filter_map(|key| {
+            let function = rig.roles.get(key)?.function;
+            let name = title.trim().chars().take(40).collect::<String>();
+            let name = name.trim().to_owned();
+            Some((key.clone(), SheetSlot { name, function }))
+        });
+        book.sheet = Some(named.collect());
+    }
+    book
 }
 
 fn check_files(dir: &Path, game: &project::Project, rig: &Rig) -> Result<Option<Book>, String> {
@@ -178,6 +197,7 @@ impl Review {
             looks = check_files(dir, &game, &rig)?;
             let doc = if surfaces || rig.motion != "socket-slides.v1" {
                 let book = looks.clone().unwrap_or_else(|| Book::blank(&rig));
+                let book = sheet_of(book, dir, &game, &rig);
                 hints = suggestions(&game, &rig, &book);
                 Edit::Surfaces(book)
             } else {
@@ -242,12 +262,13 @@ impl Review {
                     || book.contacts != base.contacts
                     || book.obstacles != base.obstacles
                     || book.parts.is_empty()
-                    || !base.keys().is_subset(&book.keys())
+                    || book.sheet.is_some() != base.sheet.is_some()
+                    || (book.sheet.is_none() && !base.keys().is_subset(&book.keys()))
                 {
                     return Err("Missing surfaces or clearance constraints: keep the current roles and joint pins".into());
                 }
                 if let Some(start) = &self.template {
-                    let (game, rig) = book.standalone(&start.name, start.function)?;
+                    let (game, rig) = book.lay_out(&start.name, None)?;
                     (
                         game,
                         rig,
@@ -257,10 +278,15 @@ impl Review {
                 } else {
                     let (dir, _) = self.source.as_ref().ok_or_else(stale)?;
                     let mut game = project::read_project_dir(dir)?;
+                    let mut rig = read_rig(dir)?;
+                    if book.sheet.is_some() {
+                        let title = game.name.clone();
+                        (game, rig) = book.lay_out(&title, Some((game, rig, base)))?;
+                    }
                     game.id = sync::new_session();
                     (
                         game,
-                        read_rig(dir)?,
+                        rig,
                         fs::read(dir.join("recipe.json")).map_err(|e| e.to_string())?,
                         Some(book),
                     )
@@ -270,7 +296,9 @@ impl Review {
         };
         if let Some((source, _)) = &self.source {
             history::copy_assets(source, path).map_err(|e| e.to_string())?;
+            history::check_slots(path, &rig)?;
         }
+        let earlier = Edition::current(path).ok();
         fs::write(path.join("recipe.json"), recipe).map_err(|e| e.to_string())?;
         let (game, cost) = if let Some(book) = looks {
             let output = book.bake(&game, &rig)?;
@@ -280,6 +308,10 @@ impl Review {
             cost["kit"] = json!(output.edition.key());
             for path in book.parts.keys() {
                 cost["parts"][path] = json!(rig.reference(path)?);
+                cost["sizes"][path] = json!(output.edition.size_mm(path));
+            }
+            if let Some(earlier) = &earlier {
+                cost["lost"] = json!(output.edition.lost_since(earlier));
             }
             (output.project, cost)
         } else {
