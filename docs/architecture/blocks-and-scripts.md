@@ -81,8 +81,8 @@ read is about 0.5 us against 25 ns for `my x position` (release,
 ## Checkpoint commands
 
 A checkpoint project has one Controls actor. Each strand contains
-`WhenKeyPressed` followed by one `checkpoint_command` verb with a literal
-choice. Q, W and E start as save, fork and switch. The native keys C, D, F,
+`WhenKeyPressed` followed by a `checkpoint_command` or
+`checkpoint_decision` verb with literal choices. Q, W and E start as save, fork and switch. The native keys C, D, F,
 H, I, N, P, S, T and X stay reserved. One optional Rust system can add
 letter bindings. This is its complete supported form.
 
@@ -94,11 +94,25 @@ fn event(game: &System, event: &Event) {
         if key == "j" {
             game.checkpoint_command("save");
         }
+        if key == "m" {
+            game.checkpoint_decision("cart_delivered", "right", "left");
+        }
     }
 }
 
 blockloom::export_system!(event = event);
 ```
+
+A decision checks a fact on the recording named by the current branch's
+imported note. The first action runs if the fact is true and the second
+runs if false. Both cases require an authorized note. Without one, the
+room refuses the command and the turn stays put.
+
+Choose `bridge_intact`, `cart_delivered` or, in Supply, `depot_full`.
+Allowed actions are `left`, `right`, `cut` and, in Supply, `advance`.
+The current room still checks the action. For example, a courier cannot
+cross a gap using evidence of an intact bridge. The receipt covers the
+note identity, fact and both actions.
 
 Repeat the inner if for other keys. The room compiler in
 `blockloom-core/src/checkpoint_room/rules.rs` accepts this restricted

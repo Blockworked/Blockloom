@@ -177,6 +177,16 @@ impl<S: Snapshot> Book<S> {
         )
     }
 
+    pub(super) fn observed(&self, note: Observation, fact: &str, access: Access) -> Result<bool> {
+        if access != Access::Import
+            || note.source.access != Access::Import
+            || self.live(self.selected)?.note != Some(note)
+        {
+            return Err(DENIED.into());
+        }
+        self.witness(note.source)?.state.observed(fact)
+    }
+
     pub(super) fn import(&mut self, event: Record, revision: u64) -> Result<()> {
         if event.access != Access::Import {
             return Err(DENIED.into());

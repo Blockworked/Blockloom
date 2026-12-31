@@ -339,8 +339,8 @@ blockloom::export_system!(event = event);"#,
         let emitted = GamePack::read(&pack::pack_path(&game)).unwrap().project;
         assert!(emitted.systems.is_empty());
         assert_eq!(
-            crate::checkpoint_room::bindings(&emitted).unwrap()["j"],
-            "save"
+            crate::checkpoint_room::bindings(&emitted).unwrap()["j"].command(),
+            Some("save")
         );
         let policy = emitted.checkpoint.unwrap();
         assert!(!policy.archive && !policy.import);

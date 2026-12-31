@@ -30,6 +30,13 @@ impl Snapshot for Counter {
         Ok(())
     }
 
+    fn observed(&self, fact: &str) -> Result<bool> {
+        match fact {
+            "empty" => Ok(self.cells == [0]),
+            _ => Err("Unsupported fact".into()),
+        }
+    }
+
     fn advance(&mut self, delta: u32, _: Event) -> Result<()> {
         self.pending = delta == 0;
         self.cells[0] += delta;
@@ -365,6 +372,57 @@ fn a_recording_is_not_a_turn_and_a_note_is_not_a_repair() {
     assert_eq!(game.observation(), Some(note));
     assert_eq!(game.inspect(event).unwrap().cells, [7]);
     assert_eq!(game.head().state.cells, [0]);
+}
+
+#[test]
+fn a_decision_pins_the_import_and_rechecks_permission_before_play_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("proof");
+    let mut game = create(&path);
+    game.set_access(Access::Import);
+    apply(&mut game, Change::Save);
+    let source = game.recordings().next().unwrap();
+    apply(&mut game, fork());
+    apply(&mut game, Change::Play(7));
+    apply(&mut game, Change::Import(source));
+    let note = game.observation().unwrap();
+    let ticket = game.ticket();
+    let decide = |note| Change::Decide {
+        note,
+        fact: "empty".into(),
+        yes: 1,
+        no: 2,
+    };
+    let mut stale = note;
+    stale.id.sequence += 1;
+    let before = fs::read(path.join("heads")).unwrap();
+    assert!(game.commit(&ticket, decide(stale)).is_err());
+    game.set_access(Access::Read);
+    assert!(game.commit(&ticket, decide(note)).is_err());
+    game.set_access(Access::Import);
+    let calls = std::cell::Cell::new(0);
+    assert!(
+        game.commit_if(&ticket, decide(note), || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        })
+        .is_err()
+    );
+    assert!(calls.get() >= 2);
+    assert_eq!(fs::read(path.join("heads")).unwrap(), before);
+    assert_eq!(game.commit(&ticket, decide(note)), Ok(Outcome::Applied));
+    assert_eq!(game.head().state.cells, [8]);
+    assert_eq!(game.inspect(source).unwrap().cells, [0]);
+    drop(game);
+    let mut reopened = Game::open(&path).unwrap();
+    assert!(reopened.commit(&ticket, decide(note)).is_err());
+    reopened.set_access(Access::Import);
+    assert_eq!(
+        reopened.commit(&ticket, decide(note)),
+        Ok(Outcome::AlreadyApplied)
+    );
+    assert_eq!(reopened.head().state.cells, [8]);
+    assert_eq!(reopened.observation(), Some(note));
 }
 
 #[test]

@@ -194,16 +194,19 @@ fn keys(
                     .cloned()
                 {
                     changed_view = true;
-                    if cmd == "bind" && game.archive.is_none() {
+                    if cmd.command() == Some("bind") && game.archive.is_none() {
                         confirm_binding(&mut game, &mut prompt);
-                    } else if cmd == "delete" && game.archive.is_none() {
+                    } else if cmd.command() == Some("delete") && game.archive.is_none() {
                         if let Some(next) = game.other(game.session.active().id) {
                             *prompt = Prompt::Delete(next);
                         } else {
                             game.error = Some("Only one branch: save and fork first".into());
                         }
                     } else {
-                        game.queue(&cmd);
+                        match game.bound(cmd) {
+                            Ok(change) => game.command = change,
+                            Err(message) => game.error = Some(message),
+                        }
                     }
                     continue;
                 }
@@ -403,13 +406,22 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
                     _ => "One portable ticket. P spends it here. T chooses a destination.".into(),
                 }
             } else if let Some(note) = s.observation() {
+                let decision = game
+                    .bindings
+                    .iter()
+                    .find_map(|(key, input)| {
+                        matches!(input, Binding::Decision { .. })
+                            .then(|| format!(" {} applies the rule.", key.to_ascii_uppercase()))
+                    })
+                    .unwrap_or_default();
                 let state = s.inspect(note.source).expect("authorized witness");
                 format!(
-                    "Note from #{} turn {}, event {}: the bridge was {}. Press I to inspect the evidence.",
+                    "Note from #{} turn {}, event {}: the bridge was {}. Press I to review.{}",
                     note.source.point.branch.number(),
                     note.source.point.turn,
                     note.source.id.sequence,
-                    if state.broken { "broken" } else { "intact" }
+                    if state.broken { "broken" } else { "intact" },
+                    decision
                 )
             } else if game.bookmark.is_none() && room.route == Route::Waiting {
                 "Press S to save here, then F to fork. Each move saves to the active branch.".into()

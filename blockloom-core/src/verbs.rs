@@ -1818,6 +1818,32 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "checkpoint_decision",
+        label: "if the note shows {fact} then {yes} else {no}",
+        category: "world",
+        section: "Checkpoint room",
+        purpose: "Chooses one local action using an imported observation. Without permission or a note, neither action runs.",
+        icon: "git-branch",
+        args: &[
+            VerbArg {
+                name: "fact",
+                ty: ArgType::Choice(crate::checkpoint_room::FACTS),
+                default: "bridge_intact",
+            },
+            VerbArg {
+                name: "yes",
+                ty: ArgType::Choice(crate::checkpoint_room::ACTIONS),
+                default: "right",
+            },
+            VerbArg {
+                name: "no",
+                ty: ArgType::Choice(crate::checkpoint_room::ACTIONS),
+                default: "left",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "living_save",
         label: "save the living world",
         category: "world",

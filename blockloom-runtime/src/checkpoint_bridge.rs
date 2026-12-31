@@ -15,6 +15,7 @@ mod view;
 use crate::engine::{ActorId, PendingEffects};
 use bevy::prelude::*;
 use blockloom_core::checkpoint::{BranchId, Change, Origin, Point, Session, Snapshot};
+use blockloom_core::checkpoint_room::Binding;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +157,19 @@ impl Snapshot for Room {
         Ok(())
     }
 
+    fn observed(&self, fact: &str) -> Result<bool, String> {
+        match fact {
+            "bridge_intact" => Ok(!self.broken),
+            "cart_delivered" => Ok(matches!(self.route, Route::Delivered(_))),
+            "depot_full" => self
+                .supply
+                .as_ref()
+                .map(|stock| stock.stock() == 5)
+                .ok_or_else(|| "No depot: choose a Supply recording".into()),
+            _ => Err("Unrecorded fact: choose an observation this room supports".into()),
+        }
+    }
+
     fn can_retire(&self) -> Result<(), String> {
         self.supply.as_ref().map_or(Ok(()), LivingRoom::can_retire)
     }
@@ -228,7 +242,7 @@ struct Game {
     error: Option<String>,
     bookmark: Option<u64>,
     archive: Option<Record>,
-    bindings: std::collections::BTreeMap<String, String>,
+    bindings: std::collections::BTreeMap<String, Binding>,
 }
 
 impl Game {
@@ -287,7 +301,10 @@ impl Game {
         if self.archive.is_some() && !matches!(command, Change::Import(_)) {
             return Err("Read-only recording: close the archive to play".into());
         }
-        let reset = !matches!(command, Change::Play(_) | Change::Delete(_));
+        let reset = !matches!(
+            command,
+            Change::Play(_) | Change::Decide { .. } | Change::Delete(_)
+        );
         self.session
             .commit_if(&self.session.ticket(), command, || {
                 source.is_none_or(|s| s.current(true))
@@ -406,7 +423,7 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
             ("open", "") => None,
             ("key", key) => {
                 let command = game.bindings.get(key).ok_or("Unknown input: use an authored key")?.clone();
-                game.intent(&command)?
+                game.bound(command)?
             }
             ("depart", n) if !n.is_empty() => Some(game.depart(branch(n)?)?),
             ("left", "") => Some(Change::Play(Action::Left)),

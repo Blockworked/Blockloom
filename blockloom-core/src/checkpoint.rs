@@ -34,6 +34,11 @@ pub trait Snapshot: Serialize + DeserializeOwned + Eq {
         Ok(())
     }
 
+    /// Read one declared fact from an authorized, immutable witness.
+    fn observed(&self, _fact: &str) -> Result<bool> {
+        Err("Unsupported observation: use a fact declared by the room".into())
+    }
+
     /// Refuse retirement while the room still owes work.
     fn can_retire(&self) -> Result<()> {
         Ok(())
@@ -130,9 +135,18 @@ pub struct Ticket {
 pub enum Change<A> {
     Play(A),
     Save,
+    Decide {
+        note: Observation,
+        fact: String,
+        yes: A,
+        no: A,
+    },
     Import(Record),
     Travel(Transfer),
-    Fork { from: Point, name: String },
+    Fork {
+        from: Point,
+        name: String,
+    },
     Select(BranchId),
     Delete(BranchId),
 }
@@ -303,6 +317,26 @@ impl<S: Snapshot> Book<S> {
         Ok(())
     }
 
+    fn play(&mut self, action: S::Action, revision: u64) -> Result<()> {
+        let Status::Live(head) = &mut self.branches[self.selected.0 as usize - 1].status else {
+            unreachable!()
+        };
+        head.turn = head
+            .turn
+            .checked_add(1)
+            .ok_or("Turn limit reached: fork a checkpoint")?;
+        head.state.advance(
+            action,
+            Event {
+                id: self.ticket.event(revision),
+                point: Point {
+                    branch: self.selected,
+                    turn: head.turn,
+                },
+            },
+        )
+    }
+
     fn apply(&mut self, change: Change<S::Action>, access: Access, revision: u64) -> Result<()> {
         let index = self.selected.0 as usize - 1;
         match change {
@@ -324,24 +358,15 @@ impl<S: Snapshot> Book<S> {
                     custody.apply(transfer, self.selected, |id| self.point(id), revision)?;
                 self.custody = custody;
             }
-            Change::Play(action) => {
-                let Status::Live(head) = &mut self.branches[index].status else {
-                    unreachable!()
-                };
-                head.turn = head
-                    .turn
-                    .checked_add(1)
-                    .ok_or("Turn limit reached: fork a checkpoint")?;
-                head.state.advance(
-                    action,
-                    Event {
-                        id: self.ticket.event(revision),
-                        point: Point {
-                            branch: self.selected,
-                            turn: head.turn,
-                        },
-                    },
-                )?;
+            Change::Play(action) => self.play(action, revision)?,
+            Change::Decide {
+                note,
+                fact,
+                yes,
+                no,
+            } => {
+                let observed = self.observed(note, &fact, access)?;
+                self.play(if observed { yes } else { no }, revision)?;
             }
             Change::Import(record) => self.import(record, revision)?,
             Change::Save => {
@@ -564,7 +589,9 @@ impl<S: Snapshot> Session<S> {
         if self.uncertain {
             return Err("Checkpoint outcome uncertain: reopen before continuing".into());
         }
-        if matches!(change, Change::Import(_)) && self.access != Access::Import {
+        if matches!(change, Change::Import(_) | Change::Decide { .. })
+            && self.access != Access::Import
+        {
             return Err("Import denied: enable archive and observation access".into());
         }
         if !self.travel && (matches!(change, Change::Travel(_)) || self.custody().bound()) {

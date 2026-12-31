@@ -4247,7 +4247,7 @@ mod tests {
         save_project_parts(&project, &dir, false, |_| true).unwrap();
         let edited = read_project_dir(&dir).unwrap();
         assert_eq!(edited, project);
-        assert_eq!(bindings(&edited).unwrap()["r"], "save");
+        assert_eq!(bindings(&edited).unwrap()["r"].command(), Some("save"));
         save_project(&edited, &dir).unwrap();
         let wire = crate::wire::to_wire(&edited).unwrap();
         assert_eq!(crate::wire::from_wire::<Project>(wire).unwrap(), edited);

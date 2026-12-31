@@ -13,6 +13,28 @@ pub fn shortcut(key: char) -> bool {
     key.is_ascii_lowercase() && !"cdfhinpstx".contains(key)
 }
 
+pub const FACTS: &[&str] = &["bridge_intact", "cart_delivered", "depot_full"];
+pub const ACTIONS: &[&str] = &["left", "right", "cut", "advance"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Command(String),
+    Decision {
+        fact: String,
+        yes: String,
+        no: String,
+    },
+}
+
+impl Binding {
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            Self::Command(cmd) => Some(cmd),
+            Self::Decision { .. } => None,
+        }
+    }
+}
+
 pub const COMMANDS: &[&str] = &[
     "save",
     "fork",
@@ -41,7 +63,15 @@ pub fn create(name: &str, spec: Spec) -> Result<Project, String> {
     let mut project = Project::starter(name, Mode::TwoD);
     let mut actor = Actor::blank("Controls", Mode::TwoD);
     for (key, command) in [("q", "save"), ("w", "fork"), ("e", "switch")] {
-        bind(&mut actor, key, command);
+        bind(&mut actor, key, "checkpoint_command", &[command]);
+    }
+    if spec.scenario == Scenario::Supply {
+        bind(
+            &mut actor,
+            "v",
+            "checkpoint_decision",
+            &["bridge_intact", "advance", "left"],
+        );
     }
     project.actors = vec![actor];
     project.checkpoint = Some(spec);
@@ -49,7 +79,7 @@ pub fn create(name: &str, spec: Spec) -> Result<Project, String> {
     Ok(project)
 }
 
-fn bind(actor: &mut Actor, key: &str, command: &str) {
+fn bind(actor: &mut Actor, key: &str, verb: &str, args: &[&str]) {
     let y = 24 + 150 * actor.graph.strands.len() as i32;
     let mut strand = Strand::with_instructions(
         24,
@@ -57,8 +87,8 @@ fn bind(actor: &mut Actor, key: &str, command: &str) {
         vec![
             Instruction::new(K::WhenKeyPressed { key: key.into() }),
             Instruction::new(K::Verb {
-                verb: "checkpoint_command".into(),
-                args: vec![Value::text(command)],
+                verb: verb.into(),
+                args: args.iter().map(|arg| Value::text(*arg)).collect(),
             }),
         ],
     );
@@ -73,7 +103,7 @@ pub fn validate(project: &Project) -> Result<(), String> {
     bindings(project).map(drop)
 }
 
-pub fn bindings(project: &Project) -> Result<BTreeMap<String, String>, String> {
+pub fn bindings(project: &Project) -> Result<BTreeMap<String, Binding>, String> {
     let spec = project
         .checkpoint
         .as_ref()
@@ -142,8 +172,7 @@ pub fn bindings(project: &Project) -> Result<BTreeMap<String, String>, String> {
             "Unsupported Controls state: keep the original components and only key handlers".into(),
         );
     }
-    let invalid =
-        "Unsupported strand: follow a single letter key press with one literal checkpoint command";
+    let invalid = "Unsupported strand: follow a single letter key press with one literal checkpoint command or decision";
     let mut keys = BTreeMap::new();
     let mut ids = std::collections::HashSet::new();
     for strand in &graph.strands {
@@ -166,14 +195,7 @@ pub fn bindings(project: &Project) -> Result<BTreeMap<String, String>, String> {
         let K::Verb { verb, args } = &call.kind else {
             return Err(invalid.into());
         };
-        let [Value::Text { value }] = args.as_slice() else {
-            return Err(invalid.into());
-        };
-        if verb != "checkpoint_command"
-            || !COMMANDS.contains(&value.as_str())
-            || key.len() != 1
-            || !key.as_bytes()[0].is_ascii_lowercase()
-        {
+        if key.len() != 1 || !key.as_bytes()[0].is_ascii_lowercase() {
             return Err(invalid.into());
         }
         if !shortcut(char::from(key.as_bytes()[0])) {
@@ -181,10 +203,40 @@ pub fn bindings(project: &Project) -> Result<BTreeMap<String, String>, String> {
                 "Key {key} is reserved: use a free letter outside C D F H I N P S T X"
             ));
         }
-        if value == "advance" && spec.scenario != Scenario::Supply {
-            return Err("No shipments: use advance in a Supply room".into());
-        }
-        if keys.insert(key.clone(), value.clone()).is_some() {
+        let binding = match (verb.as_str(), args.as_slice()) {
+            ("checkpoint_command", [Value::Text { value }])
+                if COMMANDS.contains(&value.as_str()) =>
+            {
+                if value == "advance" && spec.scenario != Scenario::Supply {
+                    return Err("No shipments: use advance in a Supply room".into());
+                }
+                Binding::Command(value.clone())
+            }
+            (
+                "checkpoint_decision",
+                [
+                    Value::Text { value: fact },
+                    Value::Text { value: yes },
+                    Value::Text { value: no },
+                ],
+            ) if FACTS.contains(&fact.as_str())
+                && ACTIONS.contains(&yes.as_str())
+                && ACTIONS.contains(&no.as_str()) =>
+            {
+                if spec.scenario != Scenario::Supply
+                    && (fact == "depot_full" || yes == "advance" || no == "advance")
+                {
+                    return Err("No depot: use shipment facts and actions in a Supply room".into());
+                }
+                Binding::Decision {
+                    fact: fact.clone(),
+                    yes: yes.clone(),
+                    no: no.clone(),
+                }
+            }
+            _ => return Err(invalid.into()),
+        };
+        if keys.insert(key.clone(), binding).is_some() {
             return Err(format!("Duplicate key {key}: use a different letter"));
         }
     }
@@ -197,7 +249,7 @@ pub fn prepare(project: &Project, dir: &Path) -> Result<Project, String> {
     let mut prepared = project.clone();
     if let Some(system) = prepared.systems.pop() {
         let path = dir.join(system.path);
-        let invalid = "Unsupported checkpoint script: use a literal Event::Key handler with checkpoint_command";
+        let invalid = "Unsupported checkpoint script: use a literal Event::Key handler with a checkpoint command or decision";
         for part in [dir.join("assets"), dir.join("assets/scripts"), path.clone()] {
             let meta = part
                 .symlink_metadata()
@@ -229,13 +281,15 @@ pub fn prepare(project: &Project, dir: &Path) -> Result<Project, String> {
         }
         let body = actions.join(" ");
         for action in body.split_inclusive(" }") {
-            let (key, command) = action
+            let (key, call) = action
                 .trim()
                 .strip_prefix(r#"if key == ""#)
                 .and_then(|s| s.strip_suffix(r#""); }"#))
-                .and_then(|s| s.split_once(r#"" { game.checkpoint_command(""#))
+                .and_then(|s| s.split_once(r#"" { game."#))
                 .ok_or(invalid)?;
-            bind(&mut prepared.actors[0], key, command);
+            let (verb, values) = call.split_once(r#"(""#).ok_or(invalid)?;
+            let args = values.split(r#"", ""#).collect::<Vec<_>>();
+            bind(&mut prepared.actors[0], key, verb, &args);
         }
         validate(&prepared)?;
     }
@@ -247,9 +301,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decisions_require_a_known_fact_and_two_safe_local_actions() {
+        let supply = create(
+            "Freight",
+            Spec {
+                scenario: Scenario::Supply,
+                ..Spec::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            bindings(&supply).unwrap()["v"],
+            Binding::Decision { .. }
+        ));
+        for args in [
+            ["unknown", "left", "right"],
+            ["bridge_intact", "spend", "right"],
+            ["cart_delivered", "left", "bind"],
+            ["depot_full", "left", "right"],
+            ["bridge_intact", "advance", "right"],
+        ] {
+            let mut room = create("Post", Spec::default()).unwrap();
+            bind(&mut room.actors[0], "v", "checkpoint_decision", &args);
+            assert!(validate(&room).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn checkpoint_room_blocks_and_key_script_compile_to_the_same_table() {
         let mut p = create("Crossing", Spec::default()).unwrap();
-        assert_eq!(bindings(&p).unwrap()["q"], "save");
+        assert_eq!(bindings(&p).unwrap()["q"].command(), Some("save"));
         let temp = tempfile::tempdir().unwrap();
         let file = "assets/scripts/controls.rs";
         p.systems
@@ -259,13 +340,22 @@ mod tests {
 fn event(game: &System, event: &Event) {
     if let Event::Key(key) = event {
         if key == "j" { game.checkpoint_command("save"); }
+        if key == "v" { game.checkpoint_decision("cart_delivered", "left", "right"); }
     }
 }
 blockloom::export_system!(event = event);"#;
         std::fs::write(temp.path().join(file), source).unwrap();
         let ready = prepare(&p, temp.path()).unwrap();
         assert!(ready.systems.is_empty());
-        assert_eq!(bindings(&ready).unwrap()["j"], "save");
+        assert_eq!(bindings(&ready).unwrap()["j"].command(), Some("save"));
+        assert_eq!(
+            bindings(&ready).unwrap()["v"],
+            Binding::Decision {
+                fact: "cart_delivered".into(),
+                yes: "left".into(),
+                no: "right".into(),
+            }
+        );
         let multiline = source
             .replace("{ game.", "{\n            game.")
             .replace("; }", ";\n        }");
@@ -274,6 +364,8 @@ blockloom::export_system!(event = event);"#;
         for bad in [
             source.replace("\"j\"", "\"s\""),
             source.replace("\"j\"", "\"q\""),
+            source.replace("cart_delivered", "invented"),
+            source.replace("left", "spend"),
             source.replace("save", "other"),
             format!("{source}\nfn tick() {{}}"),
         ] {

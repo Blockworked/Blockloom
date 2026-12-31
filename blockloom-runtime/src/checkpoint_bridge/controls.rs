@@ -47,6 +47,32 @@ impl Game {
         Ok(())
     }
 
+    pub(super) fn bound(&mut self, input: Binding) -> Result<Option<Change<Action>>, String> {
+        match input {
+            Binding::Command(cmd) => self.intent(&cmd),
+            Binding::Decision { fact, yes, no } => {
+                self.allow_input("decision")?;
+                let note = self
+                    .session
+                    .observation()
+                    .ok_or("No authorized note: import a recording before using this key")?;
+                let action = |name: &str| match name {
+                    "left" => Ok(Action::Left),
+                    "right" => Ok(Action::Right),
+                    "cut" => Ok(Action::Break),
+                    "advance" => Ok(Action::Advance),
+                    _ => Err("Invalid decision: choose a local action"),
+                };
+                Ok(Some(Change::Decide {
+                    note,
+                    fact,
+                    yes: action(&yes)?,
+                    no: action(&no)?,
+                }))
+            }
+        }
+    }
+
     pub(super) fn intent(&mut self, cmd: &str) -> Result<Option<Change<Action>>, String> {
         self.allow_input(cmd)?;
         let other = || {

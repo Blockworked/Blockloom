@@ -237,6 +237,30 @@ def round_trips(player, root):
     print("15 trips with cold acknowledgements, four cancellations and one spend passed")
 
 
+def observed_moves(player, root):
+    run, heads = driver(player, root, "supply")
+    run("advance", "advance", "save", "fork=Ropes", "break", "save", new=True)
+    before = heads.read_bytes()
+    run("key=v", error="No authorized note")
+    run("archive", "key=v", error="Read-only")
+    assert heads.read_bytes() == before
+    # An intact recording advances the broken room's clock.
+    west = run("archive", "import", "key=v")[-1]
+    assert west["room"]["broken"] and west["room"]["coins"] == 1
+    assert west["room"]["supply"]["tick"] == 3 and west["room"]["supply"]["stock"] == 2
+    assert west["room"]["player"] == -2
+    # A broken recording makes the intact room walk left instead.
+    east = run("switch=1", "archive", "archive", "import", "key=v")[-1]
+    assert not east["room"]["broken"] and east["room"]["coins"] == 0
+    assert east["room"]["supply"]["tick"] == 2 and east["room"]["player"] == -3
+    for _ in range(2):
+        parent, child, parent_again = run("switch=2", "switch=1")
+        for row, expected in [(parent, east), (child, west), (parent_again, east)]:
+            assert row["observation"] == expected["observation"]
+            assert row["room"] == expected["room"]
+    print("Opposite observations chose distinct local actions. Both sources and payouts stayed fixed.")
+
+
 def supply(player, root):
     run, heads = driver(player, root, "supply")
     run("advance", "advance", "save", "fork=Depot", "advance", new=True)
@@ -267,4 +291,5 @@ if __name__ == "__main__":
         evidence(player, root / "observation")
         occurrence(player, root / "occurrence")
         round_trips(player, root / "return")
+        observed_moves(player, root / "decisions")
         supply(player, root / "supply")
