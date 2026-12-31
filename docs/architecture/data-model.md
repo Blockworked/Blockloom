@@ -33,6 +33,21 @@ MCP and the attach socket still read whole `state_dto` snapshots. Instruction
 `==` ignores ids, so the diff hashes them as well (`same_actor`). A document
 read off disk (live reload) is committed with nothing owed to the disk.
 
+## Offline checkpoint forks
+
+Ordinary save slots and Workbench variations keep their own variable files.
+A failed native read disables writes to that slot, including script stops,
+encounters and machines, until a successful reload. A missing file still
+starts fresh. Living restart and scene reentry retain their own semantics.
+
+`blockloom_core::checkpoint` owns stopped rooms under a separate profile.
+Every branch has a non-reused number in one family. A checkpoint is a complete
+saved turn. Forking one copies its value into a new head without changing the
+source. Replacing one checksummed document commits the selection, independent
+heads, saved turns and the latest retry receipt together. A deleted parent
+loses its head but keeps its name, ancestry and referenced turns. Invalid
+history blocks open and writes. Recovery never chooses a staging file.
+
 ## Checking a checkout
 
 `blockloom_core::checkout::validate` reads the saved folder without calling

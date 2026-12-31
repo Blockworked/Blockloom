@@ -42,6 +42,10 @@ mod bridge;
 mod camera2d;
 mod capture;
 mod catchup;
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+mod checkpoint_baseline;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod checkpoint_bridge;
 mod cinematic;
 mod cloth;
 mod cloud_layers;
@@ -255,6 +259,13 @@ fn rebuild_ready(
 
 /// Runs the world as its own process: the editor's child, or a built game.
 pub fn run_process() {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if std::env::args().nth(1).as_deref() == Some("--checkpoint-bridge") {
+        if let Err(error) = checkpoint_bridge::run(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            player::fatal(&error);
+        }
+        return;
+    }
     if std::env::args()
         .nth(1)
         .is_some_and(|a| a.starts_with("--cohort-"))

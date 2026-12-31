@@ -521,29 +521,26 @@ pub(crate) fn run_script_stops(engine: &mut Engine) {
                 bridge::send(&RuntimeMessage::Error { actor, message })
             }
             Effect::SaveVariable { actor, name, clear } => {
-                apply_stop_save(engine, &actor, &name, clear);
+                apply_save_variable(engine, &actor, &name, clear);
             }
             _ => {}
         }
     }
 }
 
-/// Applies one `save variable` from a `stop` call at once, since the fixed
-/// chain that would have carried it is done. Mirrors `apply_saved_data`.
-pub(crate) fn apply_stop_save(engine: &mut Engine, actor: &str, name: &str, clear: bool) {
-    let owner = engine
-        .clones
-        .get(actor)
-        .cloned()
-        .unwrap_or_else(|| actor.to_string());
-    let project = engine.project.clone();
-    let snapshot = engine.variables.snapshot();
+/// Both fixed steps and script stops use the same slot and write checks.
+fn apply_save_variable(engine: &mut Engine, actor: &str, name: &str, clear: bool) {
+    let owner = engine.clones.get(actor).map_or(actor, String::as_str);
     let changed = if clear {
-        engine.save_data.clear(&project, &owner, name)
+        engine.save_data.clear(&engine.project, owner, name)
     } else {
-        engine
-            .save_data
-            .capture(&project, &snapshot, &owner, actor, name)
+        engine.save_data.capture(
+            &engine.project,
+            &engine.variables.snapshot(),
+            owner,
+            actor,
+            name,
+        )
     };
     if !changed && !clear {
         bridge::send(&RuntimeMessage::Error {
@@ -552,31 +549,11 @@ pub(crate) fn apply_stop_save(engine: &mut Engine, actor: &str, name: &str, clea
         });
         return;
     }
-    if changed {
-        #[cfg(target_arch = "wasm32")]
-        {
-            if let Err(message) = crate::web::store_save_slot_in(
-                &engine.project.id,
-                engine.save_branch.as_deref(),
-                &engine.save_slot,
-                &engine.save_data,
-            ) {
-                bridge::send(&RuntimeMessage::Error {
-                    actor: actor.to_string(),
-                    message: format!("couldn't save variable \"{name}\": {message}"),
-                });
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let Err(message) = blockloom_core::save::write(&engine.save_path, &engine.save_data)
-            {
-                bridge::send(&RuntimeMessage::Error {
-                    actor: actor.to_string(),
-                    message: format!("couldn't save variable \"{name}\": {message}"),
-                });
-            }
-        }
+    if changed && let Err(message) = persist_save_data(engine) {
+        bridge::send(&RuntimeMessage::Error {
+            actor: actor.to_string(),
+            message: format!("couldn't save variable \"{name}\": {message}"),
+        });
     }
 }
 
@@ -653,6 +630,12 @@ pub(crate) fn save_path_for(
 
 /// Persists `engine.save_data` atomically to the active project, branch and slot.
 pub(crate) fn persist_save_data(engine: &Engine) -> Result<(), String> {
+    if engine.save_read_failed {
+        return Err(format!(
+            "Save slot \"{}\" could not be read: restore and reload it or switch slots",
+            engine.save_slot
+        ));
+    }
     #[cfg(target_arch = "wasm32")]
     {
         crate::web::store_save_slot_in(
@@ -677,72 +660,60 @@ pub(crate) fn persist_save_data(engine: &Engine) -> Result<(), String> {
     }
 }
 
+fn read_save_slot(engine: &mut Engine) -> Result<blockloom_core::save::SaveData, String> {
+    engine.save_path.clear();
+    let project = &engine.project.id;
+    let branch = engine.save_branch.as_deref();
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::web::load_save_slot_in(project, branch, &engine.save_slot)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        engine.save_path = save_path_for(project, &engine.save_slot, branch)?;
+        blockloom_core::save::read(&engine.save_path)
+    }
+}
+
+fn load_save_slot(engine: &mut Engine, actor: &str) {
+    engine.save_serial = engine.save_serial.wrapping_add(1);
+    match read_save_slot(engine) {
+        Ok(data) => {
+            data.apply(&engine.project, &engine.variables);
+            engine.save_data = data;
+            engine.save_read_failed = false;
+        }
+        Err(message) => {
+            // Keep the requested slot selected so queued writes cannot hit the old one.
+            engine.save_read_failed = true;
+            engine.save_data = Default::default();
+            bridge::send(&RuntimeMessage::Error {
+                actor: actor.to_string(),
+                message: format!(
+                    "Couldn't read slot \"{}\" ({message}): restore it and reload or switch slots",
+                    engine.save_slot
+                ),
+            });
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    use crate::web::list_save_slots_in as list;
+    #[cfg(not(target_arch = "wasm32"))]
+    use blockloom_core::save::list_slots_in as list;
+    engine.save_slots = list(&engine.project.id, engine.save_branch.as_deref()).unwrap_or_default();
+}
+
 /// Switches which save slot this run writes to and loads that slot's saved
 /// variables into the run. A name with no file yet starts fresh; future
 /// `save variable` blocks write to the new file.
 pub(crate) fn apply_save_slot_switch(engine: &mut Engine, actor: &str, slot: &str) {
     use blockloom_core::save;
     let slot = save::normalize_slot(slot);
-    if slot == engine.save_slot {
+    if slot == engine.save_slot && !engine.save_read_failed {
         return;
     }
     engine.save_slot = slot.clone();
-    engine.save_serial = engine.save_serial.wrapping_add(1);
-    #[cfg(target_arch = "wasm32")]
-    {
-        engine.save_path = std::path::PathBuf::new();
-        match crate::web::load_save_slot_in(
-            &engine.project.id,
-            engine.save_branch.as_deref(),
-            &slot,
-        ) {
-            Ok(data) => {
-                data.apply(&engine.project, &engine.variables);
-                engine.save_data = data;
-            }
-            Err(message) => {
-                engine.save_data = Default::default();
-                bridge::send(&RuntimeMessage::Error {
-                    actor: actor.to_string(),
-                    message: format!("couldn't load save slot \"{slot}\": {message}"),
-                });
-            }
-        }
-        engine.save_slots =
-            crate::web::list_save_slots_in(&engine.project.id, engine.save_branch.as_deref())
-                .unwrap_or_default();
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match save_path_for(&engine.project.id, &slot, engine.save_branch.as_deref()) {
-            Ok(path) => {
-                engine.save_path = path;
-                match save::read(&engine.save_path) {
-                    Ok(data) => {
-                        data.apply(&engine.project, &engine.variables);
-                        engine.save_data = data;
-                    }
-                    Err(message) => {
-                        engine.save_data = Default::default();
-                        bridge::send(&RuntimeMessage::Error {
-                            actor: actor.to_string(),
-                            message: format!("couldn't load save slot \"{slot}\": {message}"),
-                        });
-                    }
-                }
-            }
-            Err(message) => {
-                engine.save_path = std::path::PathBuf::new();
-                engine.save_data = Default::default();
-                bridge::send(&RuntimeMessage::Error {
-                    actor: actor.to_string(),
-                    message: format!("couldn't open save branch: {message}"),
-                });
-            }
-        }
-        engine.save_slots = save::list_slots_in(&engine.project.id, engine.save_branch.as_deref())
-            .unwrap_or_default();
-    }
+    load_save_slot(engine, actor);
     // The file may be new: make sure the slot lists even before anything
     // in it is saved.
     if !engine.save_slots.contains(&slot) {
@@ -835,7 +806,6 @@ pub(crate) fn load_saved_data(engine: &mut Engine) {
             || save::DEFAULT_SLOT.to_string(),
             |m| save::normalize_slot(&m.checkpoint_slot),
         );
-    engine.save_serial = engine.save_serial.wrapping_add(1);
     let language =
         Localization::normalize_language(engine.project.localization.language_or_default());
     engine.language = if language.is_empty() {
@@ -844,67 +814,7 @@ pub(crate) fn load_saved_data(engine: &mut Engine) {
         language
     };
     blockloom_core::sense::set_locale_table(Some(engine.project.localization.clone()));
-    // The browser has no files: saves live in localStorage under the pack's
-    // id instead (see `web`).
-    #[cfg(target_arch = "wasm32")]
-    {
-        engine.save_path = std::path::PathBuf::new();
-        match crate::web::load_save_slot_in(
-            &engine.project.id,
-            engine.save_branch.as_deref(),
-            &engine.save_slot,
-        ) {
-            Ok(data) => {
-                data.apply(&engine.project, &engine.variables);
-                engine.save_data = data;
-            }
-            Err(message) => {
-                engine.save_data = Default::default();
-                bridge::send(&RuntimeMessage::Error {
-                    actor: String::new(),
-                    message: format!("couldn't load saved variables: {message}"),
-                });
-            }
-        }
-        engine.save_slots =
-            crate::web::list_save_slots_in(&engine.project.id, engine.save_branch.as_deref())
-                .unwrap_or_default();
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match save_path_for(
-            &engine.project.id,
-            &engine.save_slot,
-            engine.save_branch.as_deref(),
-        ) {
-            Ok(path) => {
-                engine.save_path = path;
-                match blockloom_core::save::read(&engine.save_path) {
-                    Ok(data) => {
-                        data.apply(&engine.project, &engine.variables);
-                        engine.save_data = data;
-                    }
-                    Err(message) => {
-                        engine.save_data = Default::default();
-                        bridge::send(&RuntimeMessage::Error {
-                            actor: String::new(),
-                            message: format!("couldn't load saved variables: {message}"),
-                        });
-                    }
-                }
-            }
-            Err(message) => {
-                engine.save_path = std::path::PathBuf::new();
-                engine.save_data = Default::default();
-                bridge::send(&RuntimeMessage::Error {
-                    actor: String::new(),
-                    message: format!("couldn't open save branch: {message}"),
-                });
-            }
-        }
-        engine.save_slots = save::list_slots_in(&engine.project.id, engine.save_branch.as_deref())
-            .unwrap_or_default();
-    }
+    load_save_slot(engine, "");
     blockloom_core::sense::publish_saves(&engine.save_slot, &engine.save_slots);
     blockloom_core::sense::publish_language(&engine.language);
 }
@@ -919,33 +829,7 @@ pub fn apply_saved_data(effects: Res<PendingEffects>, mut engine: NonSendMut<Eng
         let Effect::SaveVariable { actor, name, clear } = effect else {
             continue;
         };
-        let owner = engine
-            .clones
-            .get(actor)
-            .cloned()
-            .unwrap_or_else(|| actor.clone());
-        let project = engine.project.clone();
-        let snapshot = engine.variables.snapshot();
-        let changed = if *clear {
-            engine.save_data.clear(&project, &owner, name)
-        } else {
-            engine
-                .save_data
-                .capture(&project, &snapshot, &owner, actor, name)
-        };
-        if !changed && !clear {
-            bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: format!("there's no variable called \"{name}\" to save"),
-            });
-            continue;
-        }
-        if changed && let Err(message) = persist_save_data(&engine) {
-            bridge::send(&RuntimeMessage::Error {
-                actor: actor.clone(),
-                message: format!("couldn't save variable \"{name}\": {message}"),
-            });
-        }
+        apply_save_variable(&mut engine, actor, name, *clear);
     }
 }
 
@@ -982,4 +866,91 @@ pub fn finish_step(mut engine: NonSendMut<Engine>, time: Res<Time>) {
     if engine.running && !engine.paused {
         set_paused(&mut engine, true, time.elapsed_secs_f64());
     }
+}
+
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "android"))))]
+#[test]
+fn ordinary_save_guard() {
+    use crate::engine::InsertEngine;
+    use blockloom_core::save;
+    use std::{env, fs, process::Command};
+
+    // Set the data root on a child only. Other tests share this process.
+    let Ok(id) = env::var("BLOCKLOOM_SAVE_GUARD_TEST") else {
+        let id = blockloom_core::sync::new_session();
+        let root = env::temp_dir().join(format!("blockloom-save-{id}"));
+        fs::create_dir(&root).unwrap();
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "world::run::ordinary_save_guard"])
+            .env("BLOCKLOOM_SAVE_GUARD_TEST", id)
+            .env("BLOCKLOOM_DATA_DIR", &root)
+            .status()
+            .unwrap();
+        assert!(status.success() && root.join("checked").is_file());
+        fs::remove_dir_all(root).unwrap();
+        return;
+    };
+    let root = env::temp_dir().join(format!("blockloom-save-{id}"));
+    assert_eq!(blockloom_core::project::data_dir(), root.join("blockloom"));
+    let (_, incoming) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(incoming, Mode::TwoD);
+    engine.project.create_global("cargo").unwrap();
+    engine.vm.load(&engine.project);
+    engine.running = true;
+    let project = engine.project.id.clone();
+    let main = save::path(&project);
+    fs::create_dir_all(main.parent().unwrap()).unwrap();
+    fs::write(&main, "{").unwrap();
+    load_saved_data(&mut engine);
+    assert!(persist_save_data(&engine).is_err());
+    apply_save_variable(&mut engine, "", "cargo", false);
+    assert_eq!(fs::read_to_string(&main).unwrap(), "{");
+
+    // Even a readable replacement needs a successful reload before writes.
+    let mut restored = save::SaveData::default();
+    restored
+        .globals
+        .insert("cargo".into(), Evaluated::Number(17.0));
+    let bytes = serde_json::to_vec(&restored).unwrap();
+    fs::write(&main, &bytes).unwrap();
+    let mut app = App::new();
+    app.insert_engine(engine);
+    app.insert_resource(PendingEffects(vec![Effect::SaveVariable {
+        actor: String::new(),
+        name: "cargo".into(),
+        clear: false,
+    }]));
+    app.add_systems(Update, apply_saved_data);
+    app.update();
+    assert_eq!(fs::read(&main).unwrap(), bytes);
+    let mut engine = app.world_mut().non_send_mut::<Engine>();
+    apply_save_slot_switch(&mut engine, "", save::DEFAULT_SLOT);
+    assert_eq!(engine.variables.read("", "cargo"), Evaluated::Number(17.0));
+    assert!(!engine.save_read_failed);
+
+    let other = save::slot_path(&project, "other");
+    fs::write(&other, "damaged").unwrap();
+    apply_save_slot_switch(&mut engine, "", "other");
+    engine.variables.write("", "cargo", Evaluated::Number(9.0));
+    apply_save_variable(&mut engine, "", "cargo", false);
+    assert!(persist_save_data(&engine).is_err());
+    assert_eq!(fs::read_to_string(&other).unwrap(), "damaged");
+    assert_eq!(fs::read(&main).unwrap(), bytes);
+
+    let living = other.with_extension("living");
+    fs::create_dir(&living).unwrap();
+    assert!(save::delete_slot(&project, "other").is_err());
+    assert!(living.exists());
+    fs::write(&other, &bytes).unwrap();
+    apply_save_slot_switch(&mut engine, "", "other");
+    engine.variables.write("", "cargo", Evaluated::Number(21.0));
+    apply_save_variable(&mut engine, "", "cargo", false);
+    assert_eq!(
+        save::read(&other).unwrap().globals["cargo"],
+        Evaluated::Number(21.0)
+    );
+    assert!(save::delete_slot(&project, "other").unwrap());
+    assert!(!other.exists() && !living.exists());
+    assert_eq!(fs::read(&main).unwrap(), bytes);
+    fs::write(root.join("checked"), "").unwrap();
 }

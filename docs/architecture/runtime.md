@@ -11,6 +11,17 @@ stdout. It accepts no library or module paths. The host supplies project
 assets without a project or save store. This runs before world or renderer
 startup. See [Adapter checks](plugins.md).
 
+## Offline checkpoint player
+
+Run `blockloom-runtime --checkpoint-bridge --new` with an absolute disposable
+`BLOCKLOOM_DATA_DIR`. Omit `--new` to reopen. Save with S, fork with F and
+Enter, cut with X, switch with Tab, or cross with four Right presses.
+The room owns the player, bridge, cart, dispatch receipt and coins. Its
+three actors display the committed room. No live physics, script, plugin,
+sound or network simulation runs. The headless `--batch` path uses the
+same turn handler. Run `python3 scripts/test-checkpoint-bridge.py` after a
+debug player build to check it across processes.
+
 ## Game view
 
 The GPUI editor runs the game in a windowless runtime process. The Game
