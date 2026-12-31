@@ -2797,7 +2797,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "wish",
-                ty: "object {how?: sample|nudge, count?, seed?, keep?: [gene], bounds?: [{measure: parts|feet|eyes|leaves|height|width|length|grams|speed|cost, least?, most?}], prefer?: measure}",
+                ty: "{how?: sample|nudge, count?, seed?, keep?: [gene], bounds?: [{measure: parts|feet|eyes|leaves|height|width|length|grams|speed|cost, least?, most?}], prefer?: measure}",
                 required: false,
             },
         ],
@@ -2844,7 +2844,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "name",
-                ty: "string: makes a new family",
+                ty: "new name",
                 required: false,
             },
         ],

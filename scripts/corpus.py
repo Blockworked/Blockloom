@@ -42,6 +42,7 @@ ENTRIES = {
     "corridor-valley": ("sample", ("corridor-valley", "ThreeD")),
     "gatehouse": ("sample", ("gatehouse", "ThreeD")),
     "captured-workshop": ("sample", ("captured-workshop", "ThreeD")),
+    "terrarium": ("sample", ("terrarium", "ThreeD")),
 }
 
 
