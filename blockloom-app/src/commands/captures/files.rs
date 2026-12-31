@@ -52,7 +52,7 @@ pub(super) fn save(dir: &Path, path: &str, capture: &Capture) -> Result<(), Stri
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     }
-    blockloom_core::files::write_atomic(&file, &capture.write())
+    blockloom_core::files::write_atomic(&file, capture.write())
 }
 
 /// Every capture of a project, by path.
@@ -174,16 +174,17 @@ fn pfm(name: &str, bytes: &[u8]) -> Result<RawDepth, String> {
     {
         return Err(bad());
     }
-    let read = |b: &[u8]| {
-        let b = [b[0], b[1], b[2], b[3]];
+    let read = |b: &[u8; 4]| {
         if big {
-            f32::from_be_bytes(b)
+            f32::from_be_bytes(*b)
         } else {
-            f32::from_le_bytes(b)
+            f32::from_le_bytes(*b)
         }
     };
     let all: Vec<f32> = bytes[at..at + count * 4]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(read)
         .collect();
     // Its rows go from the bottom up.

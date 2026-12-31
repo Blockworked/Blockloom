@@ -325,8 +325,45 @@ pub fn simple(fit: &Fit, dense: f32) -> Model {
     pack(charts, dense)
 }
 
-/// Closes the holes in a surface, each from its rim to its middle. Returns how
-/// many triangles were there before: the ones after them are a guess.
+/// A rim longer than this is closed to its middle, which is quicker.
+const RIM: usize = 400;
+
+/// The triangles with the least area between them that close a rim, so a bent
+/// one isn't crossed by its own cap.
+fn least(rim: &[u32], positions: &[Vec3]) -> Vec<[u32; 3]> {
+    let count = rim.len();
+    let p: Vec<Vec3> = rim.iter().map(|i| positions[*i as usize]).collect();
+    // The cost of closing from one spot on to another, and the spot between.
+    let mut best = vec![(0.0f32, 0usize); count * count];
+    for wide in 2..count {
+        for i in 0..count - wide {
+            let j = i + wide;
+            let across = p[j] - p[i];
+            let mut found = (f32::INFINITY, i + 1);
+            for k in i + 1..j {
+                let area = across.cross(p[k] - p[i]).length();
+                let cost = best[i * count + k].0 + best[k * count + j].0 + area;
+                if cost < found.0 {
+                    found = (cost, k);
+                }
+            }
+            best[i * count + j] = found;
+        }
+    }
+    let mut out = Vec::with_capacity(count - 2);
+    let mut open = vec![(0, count - 1)];
+    while let Some((i, j)) = open.pop() {
+        if j > i + 1 {
+            let k = best[i * count + j].1;
+            out.push([rim[i], rim[k], rim[j]]);
+            open.extend([(i, k), (k, j)]);
+        }
+    }
+    out
+}
+
+/// Closes the holes in a surface. Returns how many triangles were there
+/// before: the ones after them are a guess.
 pub fn close(mesh: &mut Mesh) -> usize {
     let was = mesh.triangles.len();
     let mut open: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -359,8 +396,9 @@ pub fn close(mesh: &mut Mesh) -> usize {
             if rim.pop() != Some(start) || rim.len() < 3 {
                 continue;
             }
-            if rim.len() == 3 {
-                mesh.triangles.push([rim[0], rim[1], rim[2]]);
+            if rim.len() <= RIM {
+                let cap = least(&rim, &mesh.positions);
+                mesh.triangles.extend(cap);
                 continue;
             }
             let sum: Vec3 = rim.iter().map(|i| mesh.positions[*i as usize]).sum();
@@ -459,6 +497,20 @@ mod tests {
     use super::*;
     use crate::slab::{Face, Opening, Spot};
     use crate::spec::Form;
+
+    #[test]
+    fn a_bent_rim_is_closed_without_crossing_itself() {
+        let round = [[0, 0], [3, 0], [3, 1], [1, 1], [1, 3], [0, 3]];
+        let spots = round.map(|[x, y]| Vec3::new(x as f32, y as f32, 0.0));
+        let cap = least(&[0, 1, 2, 3, 4, 5], &spots);
+        let ways = cap.iter().map(|t| {
+            let [a, b, c] = t.map(|i| spots[i as usize]);
+            (b - a).cross(c - a).z / 2.0
+        });
+        let ways: Vec<f32> = ways.collect();
+        assert!(ways.iter().all(|w| *w > 0.0), "{ways:?}");
+        assert_eq!(ways.iter().sum::<f32>(), 5.0);
+    }
 
     /// Faces outward, fits its texture and overlaps nowhere on it.
     fn sound(model: &Model) {
@@ -591,6 +643,6 @@ mod tests {
         assert!((open.area() - whole.area()).abs() < 1e-3);
         let capped = as_seen(&open, seen, 20.0);
         sound(&capped);
-        assert_eq!(capped.authored.iter().filter(|a| **a).count(), 4);
+        assert_eq!(capped.authored.iter().filter(|a| **a).count(), 2);
     }
 }

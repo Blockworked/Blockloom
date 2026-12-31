@@ -399,10 +399,10 @@ impl Looks {
         let (s, t) = (p[0].fract(), p[1].fract());
         let at = |i: usize, j: usize, n: usize| self.shares[j * self.size[0] + i][n];
         let mut out = [0u8; 4];
-        for n in 0..self.all.len() {
+        for (n, share) in out.iter_mut().enumerate().take(self.all.len()) {
             let top = at(i, j, n) * (1.0 - s) + at(k, j, n) * s;
             let low = at(i, l, n) * (1.0 - s) + at(k, l, n) * s;
-            out[n] = ((top * (1.0 - t) + low * t) * 255.0).round() as u8;
+            *share = ((top * (1.0 - t) + low * t) * 255.0).round() as u8;
         }
         out
     }
