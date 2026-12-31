@@ -506,7 +506,31 @@ impl Panel {
         if let Some(other) = candidate {
             let permitted = other.qualify().is_ok();
             page = page
-                .child(title(format!("Compared with seed {}", draft.family.seed)))
+                .child(title(format!(
+                    "Seed {} vs {}",
+                    other.seed, draft.family.seed
+                )))
+                .when(!permitted, |v| {
+                    v.child(
+                        self.button("seek", "Try up to 8 more", false, true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.edit(cx, Draft::find_fit);
+                                if this.error.is_empty() {
+                                    this.fill(
+                                        FieldId::Seed,
+                                        &this.draft.shown().seed.to_string(),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                })
+                .when(draft.attempts > 0, |v| {
+                    v.child(self.caption(format!(
+                        "First fit on try {}. Check contact in Play.",
+                        draft.attempts
+                    )))
+                })
                 .child(
                     row().children([("Original", true), ("Proposal", false)].map(
                         |(label, before)| {

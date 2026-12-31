@@ -116,6 +116,9 @@ def exercise(app, bus, out, player, scale, reopen):
         edit("Seed", "25")
         propose()
         capture(out, bus, "rejected")
+        click("Try up to 8 more")
+        see("No fit in the next 8 seeds")
+        capture(out, bus, "no-fit")
         click("Reject")
         for _ in range(6):
             click("Undo")
@@ -174,6 +177,7 @@ if __name__ == "__main__":
     destination.mkdir(parents=True, exist_ok=True)
     exe = args.binary.resolve()
     if args.private:
+        os.environ["GIO_USE_VFS"] = "local"
         session(args.private, exe, destination, False, 1, exercise)
     else:
         os.environ["BLOCKLOOM_TEST_PLAY"] = "1"

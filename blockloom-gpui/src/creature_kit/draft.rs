@@ -14,6 +14,7 @@ pub(super) struct Draft {
     pub reroll: BTreeSet<u32>,
     pub alternative: Option<Family>,
     pub before: bool,
+    pub attempts: u8,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
 }
@@ -26,6 +27,7 @@ impl Draft {
             reroll: BTreeSet::new(),
             alternative: None,
             before: false,
+            attempts: 0,
             undo: vec![],
             redo: vec![],
         }
@@ -135,10 +137,32 @@ impl Draft {
                     .into(),
             );
         }
+        self.attempts = 0;
         self.alternative = Some(other);
         self.before = false;
         Ok(())
     }
+    /// Offer the first eligible graph. Exact seed draws remain available, including failures.
+    pub fn find_fit(&mut self) -> Result<(), String> {
+        let start = self
+            .alternative
+            .as_ref()
+            .ok_or("No proposal: generate one first")?
+            .seed;
+        for i in 1..=8 {
+            let other = self.family.propose(start.wrapping_add(i), &self.reroll)?;
+            if !self.family.changes(&other).is_empty() && other.qualify().is_ok() {
+                self.alternative = Some(other);
+                self.attempts = i as u8;
+                self.before = false;
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "No fit in the next 8 seeds after {start}: adjust a part, marking or opening. Kept seed {start}."
+        ))
+    }
+
     pub fn reject(&mut self) {
         self.alternative = None;
         self.before = false;
@@ -165,6 +189,7 @@ mod tests {
     #[test]
     fn compare_refuse_accept_undo_and_redo_protected_edits() {
         let mut d = Draft::new(Family::blank());
+        d.family.key = "00000000000000000000000000000001".into();
         d.add(Role::Anchor, Socket::Top).unwrap();
         d.add(Role::Plate, Socket::Top).unwrap();
         d.add(Role::Plate, Socket::Left).unwrap();
@@ -196,6 +221,17 @@ mod tests {
         assert_eq!(d.family, orig);
         d.redo();
         assert_eq!(d.family, proposed);
+        d.propose(u32::MAX)
+            .or_else(|_| d.propose(u32::MAX - 1))
+            .unwrap();
+        let start = d.shown().seed;
+        d.find_fit().unwrap();
+        let next = d.shown();
+        assert_eq!(next.seed, start.wrapping_add(d.attempts.into()));
+        assert_eq!(next, &d.family.propose(next.seed, &d.reroll).unwrap());
+        assert!(next.qualify().is_ok());
+        assert_eq!(d.family, proposed);
+        d.reject();
         d.edit(|f, _| {
             f.habitat.gap = 12;
             Ok(())
@@ -203,7 +239,9 @@ mod tests {
         .unwrap();
         assert!((0..100).any(|s| d.propose(s).is_ok()));
         assert!(d.use_variant().is_err());
-        assert!(d.alternative.is_some());
+        let failed = d.alternative.clone();
+        assert!(d.find_fit().unwrap_err().contains("8 seeds"));
+        assert_eq!(d.alternative, failed);
         d.reject();
         d.undo();
         assert_eq!(d.family, proposed);

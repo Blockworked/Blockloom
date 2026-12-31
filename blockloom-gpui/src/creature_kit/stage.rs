@@ -153,7 +153,7 @@ impl Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Action, HOLD, STROKE, motion};
     #[test]
     fn both_previews_reach_the_authored_receiver_and_begin_on_target() {
         for action in [Action::Lift, Action::Store] {
