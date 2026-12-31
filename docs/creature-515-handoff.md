@@ -126,3 +126,34 @@ is a modal editor, so the panel can open it for a visual revision
 without changing panel ownership. Keep the genetic and survival review
 in 515. Direct the visible asset comparison to the kit.
 No merge was performed.
+
+### Exact intersections on the supplied revisions
+
+I compared 515's 83 paths from `30e533ca` with the kit edits from
+`9717fa24`. The 19 intervening commits on local master changed none of
+those 83 paths. I checked the 11 common blobs against their Git object
+IDs and compared their line ranges on the common base. Two insertions
+coincide. Keep the following adjacent declarations, in this order.
+
+| Common file | After base line | Keep both |
+| --- | ---: | --- |
+| `blockloom-core/src/lib.rs` | 59 | `pub mod creature;` then `pub mod creature_kit;` |
+| `blockloom-app/src/commands.rs` | 56 | `pub(crate) mod creature_kit;` then `pub(crate) mod creatures;` |
+
+The other nine have disjoint edit ranges. In GPUI check the nearby
+`PanelReply::CreatureKit` and `PanelReply::Creatures` handlers and keep
+`sync_creatures_run`. One handler must reach the current modal and the
+other the live panel. Disjoint source edits alone give no compile or
+runtime guarantee. With both commits available locally, reproduce the
+comparison from the kit root with
+`python3 blockloom-core/examples/creature_kit/interop/compare.py /path/to/515`.
+
+Before shipping a combined build check old plain games and 515 saves,
+an unavailable pinned edition, changing repeat counts, wrong part
+numbers, reattachment, a late join and the supported export targets.
+Exercise both editors, the 515 family revision checks and the two
+separate adoption actions. Keep the previous color and template inputs
+readable. A typed look field on the living side would be an optional
+addition to a versioned recipe. Agree on migration and its digest before
+changing the stored fields. Reserve any further pack or protocol number
+only when that change needs one.
