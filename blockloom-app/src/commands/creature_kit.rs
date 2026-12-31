@@ -69,7 +69,7 @@ fn current(s: &AppState) -> Result<Option<&Path>, String> {
         return Err("Project busy: stop Play and finish your edits".into());
     }
     if let Some(open) = &s.open {
-        review::check_owner(s, open)?;
+        review::check_copy_source(s, open)?;
     }
     Ok(s.project_dir())
 }

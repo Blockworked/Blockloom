@@ -5,7 +5,7 @@ use blockloom_core::sync;
 use std::fs;
 use std::{path::Path, sync::atomic::Ordering};
 
-pub(super) fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
+fn exclusive(s: &AppState, open: &OpenProject) -> Result<(), String> {
     let ours = sync::read_lock(&open.dir)
         .is_some_and(|l| l.session == s.session_id && l.pid == sync::own_pid());
     if !ours
@@ -16,6 +16,11 @@ pub(super) fn check_access(s: &AppState, open: &OpenProject) -> Result<(), Strin
     {
         return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
     }
+    Ok(())
+}
+
+pub(super) fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
+    exclusive(s, open)?;
     if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
         return Err("The project changed on disk: review the changes and reopen it".into());
     }
@@ -24,6 +29,23 @@ pub(super) fn check_access(s: &AppState, open: &OpenProject) -> Result<(), Strin
 
 pub(super) fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
     check_access(s, open)?;
+    clean(open)
+}
+
+/// Only for a new copy with its own content digest. The source is never written.
+pub(super) fn check_copy_source(s: &AppState, open: &OpenProject) -> Result<(), String> {
+    if open.loaded_revision() != 0 {
+        return check_owner(s, open);
+    }
+    exclusive(s, open)?;
+    clean(open)?;
+    match sync::revision_path(&open.dir).symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("Missing or changed revision: save the source and reopen it".into()),
+    }
+}
+
+fn clean(open: &OpenProject) -> Result<(), String> {
     if open.dirty.load(Ordering::SeqCst) || !open.tracker.unsaved.is_empty() {
         return Err("There are unsaved changes: save them before opening a review".into());
     }

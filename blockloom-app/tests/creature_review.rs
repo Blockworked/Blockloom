@@ -63,11 +63,25 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     assert!(apply(&b, &fresh, &p, &f).is_err());
     run(&b, "close_project", json!({}));
     drop(b);
+    // A published sample can arrive without local editor state.
+    let counter = blockloom_core::sync::revision_path(dir);
+    fs::remove_file(&counter).unwrap();
     let b = new_backend();
     run(&b, "open_project", json!({"path":dir}));
     let status = || run(&b, "creature_kit_status", json!({"expectedProject":dir}));
     let reload = status();
     assert_eq!(reload["family"], json!(f));
+    assert!(!counter.exists());
+    let guard = preview(&b, &reload, &f).unwrap();
+    fs::write(&counter, b"not a readable revision").unwrap();
+    assert!(
+        apply(&b, &reload, &guard, &f)
+            .unwrap_err()
+            .contains("revision")
+    );
+    assert!(b.dispatch("creature_kit_status", json!({})).is_err());
+    fs::remove_file(&counter).unwrap();
+    let reload = status();
     let original = project::read_project_dir(dir).unwrap();
     let recipe = dir.join("recipe.json");
     let bytes = fs::read(&recipe).unwrap();
@@ -95,6 +109,11 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     let published = apply(&b, &r, &p, &f).unwrap();
     let copy = project::read_project_dir(Path::new(published["path"].as_str().unwrap())).unwrap();
     assert_ne!(copy.id, original.id);
+    assert!(!counter.exists());
+    assert_eq!(
+        blockloom_core::sync::read_revision(Path::new(published["path"].as_str().unwrap())),
+        1
+    );
     assert!(project::read_project_dir(dir).unwrap().scenes == original.scenes);
     assert_eq!(fs::read(&recipe).unwrap(), bytes);
     check_surface(&b, Path::new(published["path"].as_str().unwrap()));
