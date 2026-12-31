@@ -347,6 +347,35 @@ fn selected_alias_cannot_bypass_a_sweep() {
 }
 
 #[test]
+fn a_rotated_parent_and_a_translating_obstacle_hit_the_child_mid_turn() {
+    let mut root = body("Tool", V::ZERO);
+    root.local.basis = Turn::new("XZ", 90., "YW", 0.).unwrap().at(1.);
+    let mut tip = body("Tip", 120. * V::X);
+    tip.parent = root.id.clone();
+    let gate = body("Gate", 120. * V::Y + 1000. * V::Z + 20. * V::W);
+    let mut scene = Space {
+        nodes: vec![root, tip, gate],
+        ..Default::default()
+    };
+    let original = scene.clone();
+    let turn = Motion {
+        local: true,
+        turn: Some(Turn::new("XY", 180., "ZW", 0.).unwrap()),
+        shift: 40. * V::W,
+    };
+    let pair = [
+        ("Tool".into(), turn),
+        ("Gate".into(), Motion::slide(-2000. * V::Z)),
+    ];
+    for commit in [false, true] {
+        let hit = scene.attempt(&pair, false, commit).unwrap().unwrap();
+        assert_eq!(hit.kind, Sweep::Interior);
+        assert_eq!((hit.moving.as_str(), hit.other.as_str()), ("Tip", "Gate"));
+        assert_eq!(scene, original);
+    }
+}
+
+#[test]
 fn invalid_endpoints_and_exhausted_rotation_budget_cannot_authorize_motion() {
     let a = cube((LIMIT - 1.) * V::X);
     let b = cube(V::ZERO);

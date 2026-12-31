@@ -74,7 +74,7 @@ fn command(kind: &str) -> (&'static str, Value, &'static str) {
                 if crossing { "Interior" } else { "Clear" },
             )
         }
-        // W support is at most 6 sqrt(2) + 6. A budget refusal is conservative.
+        // W support is at most 6 sqrt(2) + 6.
         "arc" => (
             "read.test_arc",
             json!({
@@ -112,7 +112,7 @@ fn main() {
                     .next()
                     .unwrap();
                 if i == 0 {
-                    assert!(answer == expected || (answer == "Unknown" && kind == "arc"));
+                    assert_eq!(answer, expected);
                     reported = answer.to_string();
                 }
                 assert_eq!(answer, reported);

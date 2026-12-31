@@ -3,6 +3,8 @@ use crate::space::{LIMIT, Leaf, Pose, Result, Role, Shape, Solid, Space, Turn, r
 use glam::{DMat3, DMat4, DVec3, DVec4};
 use std::fmt;
 
+#[cfg(test)]
+mod envelope_tests;
 mod whole;
 
 const GUARD: f64 = 1e-6;
@@ -347,6 +349,48 @@ impl Motion {
     }
 }
 
+// A rejection test only. Keep the fixed component of each child's offset.
+// Its orbit and every corner fit inside a ball travelling with the root.
+struct Envelope {
+    min: DVec4,
+    max: DVec4,
+}
+
+impl Envelope {
+    fn new(leaf: Leaf<'_>, motion: Motion) -> Self {
+        let (center, extent) = if let Some(turn) = motion.turn {
+            let root = leaf.root.local;
+            let offset = if motion.local {
+                leaf.relative.at
+            } else {
+                root.basis * leaf.relative.at
+            };
+            let fixed = turn.fixed(offset);
+            let center = if motion.local {
+                root.point(fixed)
+            } else {
+                root.at + fixed
+            };
+            let radius = offset.distance(fixed) + leaf.solid.shape.radius();
+            (center, DVec4::splat(radius))
+        } else {
+            let extent = DVec4::AXES.map(|axis| leaf.solid.support(axis));
+            (leaf.solid.pose.at, DVec4::from_array(extent))
+        };
+        // Pad outward for composed basis error and polar correction at the chart limit.
+        let extent = extent + DVec4::splat(0.001);
+        let end = center + motion.shift;
+        Self {
+            min: center.min(end) - extent,
+            max: center.max(end) + extent,
+        }
+    }
+
+    fn disjoint(&self, other: &Self) -> bool {
+        self.max.cmplt(other.min).any() || other.max.cmplt(self.min).any()
+    }
+}
+
 // Midpoint gap must cover the entire interval's motion of both bodies.
 // Ambiguity or work exhaustion never licenses the requested turn.
 fn rotating(a: Leaf<'_>, ma: Motion, b: Leaf<'_>, mb: Motion, budget: &mut usize) -> Sweep {
@@ -434,6 +478,13 @@ impl Space {
         }
         candidate.leaves()?;
         let motion = |l: Leaf<'_>| motions.get(l.root.id.as_str()).copied();
+        let stationary = Motion::slide(DVec4::ZERO);
+        let envelopes = motions.values().any(|m| m.turn.is_some()).then(|| {
+            leaves
+                .iter()
+                .map(|&l| Envelope::new(l, motion(l).unwrap_or(stationary)))
+                .collect::<Vec<_>>()
+        });
         let mut touch = None;
         let mut budget = 4096;
         for (i, &a) in leaves.iter().enumerate() {
@@ -454,10 +505,13 @@ impl Space {
                 {
                     continue;
                 }
-                let mb = motion(b).unwrap_or(Motion::slide(DVec4::ZERO));
+                let mb = motion(b).unwrap_or(stationary);
                 let kind = if flat {
                     comparison(a.solid, b.solid, ma.shift - mb.shift)
                 } else if ma.turn.is_some() || mb.turn.is_some() {
+                    if envelopes.as_ref().is_some_and(|e| e[i].disjoint(&e[j])) {
+                        continue;
+                    }
                     rotating(a, ma, b, mb, &mut budget)
                 } else {
                     sweep(a.solid, ma.shift, b.solid, mb.shift)

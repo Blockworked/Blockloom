@@ -106,6 +106,16 @@ impl Turn {
             .to_radians()
     }
 
+    pub(crate) fn fixed(self, mut p: DVec4) -> DVec4 {
+        for ([i, j], angle) in self.axes.into_iter().zip(self.degrees) {
+            if angle != 0. {
+                p[i] = 0.;
+                p[j] = 0.;
+            }
+        }
+        p
+    }
+
     pub fn at(self, t: f64) -> DMat4 {
         let mut m = DMat4::IDENTITY;
         for ([i, j], angle) in self.axes.into_iter().zip(self.degrees) {
