@@ -499,3 +499,12 @@ Each review carries the normalized request digest, verifier version, scene
 digest, measured solid bounds, the actual crossing graph, reserved player
 radius and winning route. Reopening recomputes the evidence from the saved
 project. Only a live preview reports whether its preference search finished.
+
+### Surface finishes
+
+An absent `SurfaceMaterial.finishes` is the legacy surface. A nonempty
+list is one linked override, saved inside the resolved material and the
+format 1 asset. Each entry targets a glTF material name or the whole
+surface (empty name). Exact names take priority even at strength zero.
+This is optional decoration. A reader ignoring it displays base PBR and
+can drop the recipe on save. Use a current editor for editing.

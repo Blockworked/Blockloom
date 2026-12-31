@@ -799,3 +799,8 @@ edit or a live owner blocks recovery. Normal undo history remains
 session-local and ordinary saves retain their existing behavior.
 
 See [Room layouts](../room-layouts.md) for scope and reproduction.
+
+Material has a New finish page and one page per saved slot. Apply commits
+the draft as a component edit. Material asset can copy just the finish list
+from a saved surface, replacing the destination list while keeping its maps
+and PBR controls. Use Game for a lit preview. Graph preview is unlit.

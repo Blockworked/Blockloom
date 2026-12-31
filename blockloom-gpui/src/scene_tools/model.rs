@@ -281,6 +281,13 @@ impl Sheet {
             "lighting2d" => super::lighting::finish(&mut data),
             _ => {}
         }
+        if let Some(rows) = data["material"]["finishes"].as_array() {
+            for (i, row) in rows.iter().enumerate() {
+                if rows[..i].iter().any(|other| other["slot"] == row["slot"]) {
+                    return Err((2+i,"Duplicate finish target: set a different material name or remove the earlier finish.".into()));
+                }
+            }
+        }
         if let Some(object) = data.as_object_mut() {
             object.remove("_tool");
         }

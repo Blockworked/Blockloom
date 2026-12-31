@@ -297,3 +297,17 @@ fn apply_undo_and_reopen_surface_terrain_and_lighting() {
         4321.
     );
 }
+
+#[test]
+fn finish_edits_keep_base_and_reset_without_residue() {
+    let mut state = fixture(Mode::ThreeD);
+    let mut sheet = Sheet::new("editor.material", &state).unwrap();
+    edit(&mut sheet, "/_finishes/0/keep", "true");
+    edit(&mut sheet, "/_finishes/0/middle", "#aaaaef");
+    let saved = sheet.data().unwrap();
+    assert_eq!(saved["material"]["finishes"][0]["middle"], "#aaaaef");
+    state["project"]["actors"][0]["components"] = json!([saved]);
+    let mut reopened = Sheet::new("editor.material", &state).unwrap();
+    edit(&mut reopened, "/_finishes/0/keep", "false");
+    assert_eq!(reopened.data().unwrap(), sheet.source);
+}
