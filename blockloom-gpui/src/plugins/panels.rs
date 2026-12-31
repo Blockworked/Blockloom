@@ -869,13 +869,33 @@ impl Plugins {
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(name);
                             let summary = text(&panel["commands"][name]["summary"]);
+                            // Keep Apply in reach when the dock is shorter than a scene form.
+                            let inspect = !proposal && scene::inspector(panel).is_some();
+                            let run = |title| {
+                                div()
+                                    .id(("panel-run", j))
+                                    .anchor_scroll(
+                                        panels
+                                            .reveal
+                                            .as_ref()
+                                            .filter(|(at, _)| *at == (i, j))
+                                            .map(|(_, anchor)| anchor.clone()),
+                                    )
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(frame::button(kit, title, true).on_click(cx.listener(
+                                        move |this, _, window, cx| this.run_panel(i, j, window, cx),
+                                    )))
+                            };
                             let mut header = div()
                                 .flex()
                                 .flex_none()
                                 .gap_2()
                                 .when(column.is_none(), |h| h.flex_col())
+                                .when(inspect, |h| h.items_center().child(run("Apply")))
                                 .child(heading(label.to_owned()));
-                            if !summary.is_empty() {
+                            if !summary.is_empty() && (!inspect || summary != label) {
                                 header = header.child(
                                     div().min_w_0().child(self.note(summary.to_owned(), false)),
                                 );
@@ -884,38 +904,16 @@ impl Plugins {
                                 .when(!form.read(cx).form.fields.is_empty(), |row| {
                                     row.child(form.clone())
                                 })
-                                .child(
-                                    div()
-                                        .id(("panel-run", j))
-                                        .anchor_scroll(
-                                            panels
-                                                .reveal
-                                                .as_ref()
-                                                .filter(|(at, _)| *at == (i, j))
-                                                .map(|(_, anchor)| anchor.clone()),
-                                        )
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            frame::button(
-                                                kit,
-                                                if proposal { "Preview" } else { "Run" },
-                                                true,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.run_panel(i, j, window, cx)
-                                                }),
-                                            ),
-                                        )
-                                        .child(
+                                .when(!inspect, |row| {
+                                    row.child(
+                                        run(if proposal { "Preview" } else { "Run" }).child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .child(self.note(format!("{owner}/{name}"), false)),
                                         ),
-                                )
+                                    )
+                                })
                                 .when(proposal && self.working(panel, j), |row| {
                                     row.child(self.note(
                                         "Working on it. After a change above, preview again.",

@@ -1523,7 +1523,8 @@ its source changes. This operation is read-only. Returning a replacement
 from it fails before recording an edit.
 
 The inspection result can include `sheet` with a `title`, `detail`, initial
-form command `initial`, argument `defaults` keyed by command, a `hide` list
+form command `initial`, optional per-form notes in `details` and argument
+`defaults` keyed by command, a `hide` list
 of commands, `actions` and selectable `rows`. Buttons use `label`, `command`,
 `args` and optional `active`. They must match the same panel's declared
 commands. An optional `slider` names a numeric `field` on one such command

@@ -257,7 +257,7 @@ impl Plugins {
             .when_some(column, |g, width| g.w(px(width as f32)))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .child(heading(text(&sheet["title"]).to_owned()))
             .children(scene.slider.clone());
         let buttons = |name: &str| {
@@ -283,9 +283,7 @@ impl Plugins {
             }
             row
         };
-        group = group
-            .child(buttons("actions"))
-            .child(self.note(text(&sheet["detail"]).to_owned(), false));
+        let mut actions = buttons("actions");
         let count = rows(&sheet["rows"]).len();
         if count > 0 {
             let label = if scene.expanded {
@@ -293,7 +291,7 @@ impl Plugins {
             } else {
                 "Show list"
             };
-            group = group.child(
+            actions = actions.child(
                 button(
                     &self.kit,
                     "toggle-list".into(),
@@ -305,9 +303,12 @@ impl Plugins {
                     cx.notify();
                 })),
             );
-            if scene.expanded {
-                group = group.child(buttons("rows"));
-            }
+        }
+        group = group
+            .child(actions)
+            .child(self.note(text(&sheet["detail"]).to_owned(), false));
+        if let Some(note) = sheet["details"][&scene.form].as_str() {
+            group = group.child(self.note(note.to_owned(), false));
         }
         let mut tabs = div().flex().flex_wrap().gap_1();
         for (j, item) in items(panel).iter().enumerate() {
@@ -334,7 +335,11 @@ impl Plugins {
                 })),
             );
         }
-        Some(group.child(tabs))
+        Some(
+            group
+                .child(tabs)
+                .when(count > 0 && scene.expanded, |g| g.child(buttons("rows"))),
+        )
     }
 }
 
