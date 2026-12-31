@@ -73,8 +73,6 @@ pub struct Hit {
 pub fn obstruction(walk: &Walk, stage: &Pose) -> Option<Hit> {
     for (tick, pair) in walk.windows(2).enumerate() {
         for (a, b) in pair[0].iter().zip(&pair[1]) {
-            let lo = a.at.min(b.at) - a.half;
-            let hi = a.at.max(b.at) + a.half;
             for block in stage {
                 let floor = matches!(block.role.as_str(), "Mud" | "Lagoon");
                 let pad = if floor && a.role.ends_with(" Toe") {
@@ -83,7 +81,8 @@ pub fn obstruction(walk: &Walk, stage: &Pose) -> Option<Hit> {
                     0.001
                 };
                 let extent = block.half + Vec3::splat(pad);
-                if lo.cmple(block.at + extent).all() && hi.cmpge(block.at - extent).all() {
+                if blockloom_core::creature_kit::swept_overlap(a.at, b.at, a.half, block.at, extent)
+                {
                     return Some(Hit {
                         tick: tick + 1,
                         role: a.role.clone(),

@@ -21,23 +21,23 @@ fn actor(p: &Part) -> Actor {
     a
 }
 
-fn body(v: Vec<K>) -> Body {
+pub(super) fn body(v: Vec<K>) -> Body {
     v.into_iter().map(Instruction::new).collect()
 }
-fn strand(a: &mut Actor, v: Vec<K>) {
+pub(super) fn strand(a: &mut Actor, v: Vec<K>) {
     a.graph.push_strand(Strand::with_instructions(
         460 * a.graph.strands.len() as i32,
         0,
         body(v),
     ));
 }
-fn n(v: impl Into<f64>) -> Value {
+pub(super) fn n(v: impl Into<f64>) -> Value {
     Value::number(v.into())
 }
-fn op(o: Op, a: Value, b: Value) -> Value {
+pub(super) fn op(o: Op, a: Value, b: Value) -> Value {
     Value::op(o, vec![a, b])
 }
-fn sensor(name: &str, args: Vec<Value>) -> Value {
+pub(super) fn sensor(name: &str, args: Vec<Value>) -> Value {
     Value::op(Op::from_name(name), args)
 }
 fn key(k: &str) -> Value {
@@ -59,7 +59,7 @@ fn test() -> K {
         name: "Marsh crossing".into(),
     }
 }
-fn near(actual: Value, expected: Value, why: &str) -> K {
+pub(super) fn near(actual: Value, expected: Value, why: &str) -> K {
     K::Verb {
         verb: "expect".into(),
         args: vec![
@@ -166,7 +166,7 @@ fn animate(a: &mut Actor, walk: &Walk, i: usize, gate: Option<(&str, usize)>) {
     );
 }
 
-fn install(project: &mut Project, a: Actor, moving: bool) -> Result<(), String> {
+pub(super) fn install(project: &mut Project, a: Actor, moving: bool) -> Result<(), String> {
     let library = project.physics.materials.clone();
     let scene = project.active_scene_mut();
     let id = scene.add_actor(a);
@@ -260,4 +260,45 @@ pub fn project(walks: &[(Plan, Walk)], stage: &Pose, blocked: bool) -> Result<Pr
         return Err(issue.message.clone());
     }
     Ok(project)
+}
+
+pub fn bindings(project: &Project) -> Result<Vec<blockloom_core::creature_kit::Rig>, String> {
+    use blockloom_core::creature_kit::{Function::*, Profile, Rig};
+    let mut rigs = vec![];
+    for plan in [Plan::Crawler, Plan::Wader] {
+        let mut rig = Rig {
+            family: plan.name().into(),
+            profile: Profile::Blocks,
+            motion: "gait.v1".into(),
+            behavior: "crossing.v1".into(),
+            roles: Default::default(),
+        };
+        for a in &project.active_scene().actors {
+            let Some(role) = a.name.strip_prefix(&format!("{} ", plan.name())) else {
+                continue;
+            };
+            let class = if role.starts_with("Mark") {
+                Mark
+            } else if role.ends_with("Toe") {
+                Support
+            } else if role.contains("Shin") || role.contains("Upper") {
+                Limb
+            } else if role.starts_with("Eye") {
+                Eye
+            } else {
+                Body
+            };
+            let socket = match class {
+                Mark if plan == Plan::Crawler => Some("Crown"),
+                Mark if role.contains("Near") => Some("Wing 1"),
+                Mark => Some("Wing 0"),
+                _ if role == "Hull" => None,
+                _ => Some("Hull"),
+            };
+            rig.bind(role, class, socket, a.id.clone())?;
+        }
+        rig.verify(project, &[("Hull", Body)])?;
+        rigs.push(rig);
+    }
+    Ok(rigs)
 }

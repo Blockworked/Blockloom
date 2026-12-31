@@ -1,17 +1,23 @@
-//! Tide pools. See README.md for the authoring and Play workflow.
+//! Offline creature authoring. See README.md for the authoring and Play workflow.
+mod encounter;
+mod keywing;
 mod marsh;
 mod play;
 mod recipe;
 mod rig;
-use blockloom_core::{pack::GamePack, project};
+mod studio;
+use blockloom_core::{
+    creature_kit::history::{self, Base, accept},
+    pack::GamePack,
+};
 use recipe::Pair;
 use rig::Plan::*;
-use sha2::{Digest, Sha256};
+
 use std::{error::Error, fs, path::Path, process::Command, time::Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-fn review(out: &Path, pair: &Pair, blocked: bool) -> Result<String> {
+fn review(out: &Path, pair: &Pair, blocked: bool, base: Option<Base>) -> Result<String> {
     fs::create_dir(out)?;
     let source = serde_json::to_string_pretty(pair)?;
     println!("{source}");
@@ -40,42 +46,11 @@ fn review(out: &Path, pair: &Pair, blocked: bool) -> Result<String> {
     }
     let path = out.join("game.pack");
     GamePack::new(play::project(&walks, &stage, blocked)?).write(&path)?;
-    let digest = stamp(&source, &fs::read_to_string(path)?);
-    println!(
-        "Preview {} then accept {} {digest} NEW_FOLDER",
-        out.join("game.pack").display(),
-        out.display()
-    );
-    Ok(digest)
-}
-
-fn stamp(source: &str, pack: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(source);
-    h.update([0]);
-    h.update(pack);
-    format!("{:x}", h.finalize())
-}
-
-fn accept(dir: &Path, digest: &str, out: &Path) -> Result<()> {
-    let source = fs::read_to_string(dir.join("recipe.json"))?;
-    let pack = fs::read_to_string(dir.join("game.pack"))?;
-    if stamp(&source, &pack) != digest {
-        return Err("Draft changed: review it again".into());
-    }
-    let game = GamePack::from_json(&pack, "reviewed draft")?;
-    fs::create_dir(out)?;
-    let stage = tempfile::tempdir_in(out)?;
-    let folder = project::create_project(&game.project, stage.path())?;
-    fs::write(folder.join("recipe.json"), source)?;
-    let loaded = project::read_project_dir(&folder)?;
-    if loaded.scenes != game.project.scenes || loaded.physics != game.project.physics {
-        return Err("Reopen mismatch: inspect the saved project".into());
-    }
-    let destination = out.join(project::folder_name(&loaded.name));
-    fs::rename(folder, &destination)?;
-    println!("Open {}", project::project_file(&destination).display());
-    Ok(())
+    history::seal(
+        out,
+        base,
+        &serde_json::to_string_pretty(&play::bindings(&GamePack::read(&path)?.project)?)?,
+    )
 }
 
 // Apply explicit edits before the draw. A typed value pins the role even
@@ -129,16 +104,45 @@ fn propose(args: &[String]) -> Result<Pair> {
 fn main() -> Result<()> {
     blockloom_core::init();
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let usage = "Choose review, dam, bird, compare, undo, accept, reject, reimport, export or sweep: see examples/creature_kit/README.md";
     match args.as_slice() {
-        [cmd,dir,digest,out] if cmd=="accept"=>accept(dir.as_ref(),digest,out.as_ref()),
-        [cmd,count,player] if cmd=="sweep"=>sweep(count.parse()?,player),
-        [cmd,out,rest @ ..] if cmd=="review"||cmd=="dam"=>{
-            review(out.as_ref(),&propose(rest)?,cmd=="dam")?;
+        [cmd, dir, out] if cmd == "reimport" => studio::reimport(dir.as_ref(), out.as_ref()),
+        [cmd, rest @ ..] if cmd == "bird" => studio::run(rest),
+        [cmd, a, b] if cmd == "compare" => history::compare(a.as_ref(), b.as_ref()),
+        [cmd, dir, out] if cmd == "undo" => history::undo(dir.as_ref(), out.as_ref()),
+        [cmd, dir] if cmd == "reject" => history::reject(dir.as_ref()),
+        [cmd, dir, digest, out] if cmd == "accept" => accept(dir.as_ref(), digest, out.as_ref()),
+        [cmd, dir, player, out] if cmd == "export" => {
+            studio::export(dir.as_ref(), player.as_ref(), out.as_ref())
+        }
+        [cmd, count, player] if cmd == "sweep" => sweep(count.parse()?, player),
+        [cmd, out, rest @ ..] if cmd == "review" || cmd == "dam" => {
+            let base = rest
+                .get(1)
+                .filter(|p| *p != "-")
+                .map(|p| Base::read(p.as_ref()))
+                .transpose()?;
+            review(out.as_ref(), &propose(rest)?, cmd == "dam", base)?;
             Ok(())
-        },
-        _=>Err(concat!("Use review|dam NEW_DIRECTORY [SEED|- [recipe.json|- [family.trait=value|lock|unlock ...]]], ",
-            "accept DRAFT DIGEST NEW_DIRECTORY or sweep COUNT RUNTIME").into())
+        }
+        _ => Err(usage.into()),
     }
+}
+
+fn native_test(player: &str, path: &Path, test: &str) -> Result<(bool, u128)> {
+    let start = Instant::now();
+    let run = Command::new(player).arg("--test").arg(path).output()?;
+    let elapsed = start.elapsed().as_millis();
+    let log = String::from_utf8_lossy(&run.stdout);
+    let passed = run.status.success()
+        && log.lines().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .is_ok_and(|r| r["name"] == test && r["passed"] == true)
+        });
+    if !passed {
+        eprintln!("{log}{}", String::from_utf8_lossy(&run.stderr));
+    }
+    Ok((passed, elapsed))
 }
 
 fn sweep(count: u32, player: &str) -> Result<()> {
@@ -146,7 +150,7 @@ fn sweep(count: u32, player: &str) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("game.pack");
     let mut failures = 0;
-    println!("sample,plan,generation_us,clearance_us,rejection,play");
+    println!("sample,plan,generation_us,clearance_us,rejection,play,native_ms");
     for seed in std::iter::once(None).chain((0..count).map(Some)) {
         for plan in [Crawler, Wader] {
             let label = seed.map_or("control".into(), |v| v.to_string());
@@ -168,7 +172,7 @@ fn sweep(count: u32, player: &str) -> Result<()> {
             let walk = match walk {
                 Ok(walk) => walk,
                 Err(reason) => {
-                    println!("{label},{plan:?},{generation},0,{reason},unplayed");
+                    println!("{label},{plan:?},{generation},0,{reason},unplayed,");
                     if seed.is_none() {
                         failures += 1;
                     }
@@ -181,25 +185,19 @@ fn sweep(count: u32, player: &str) -> Result<()> {
                 start.elapsed().as_micros()
             );
             if let Err(reason) = result {
-                println!("{reason},unplayed");
+                println!("{reason},unplayed,");
                 if seed.is_none() {
                     failures += 1;
                 }
                 continue;
             }
             GamePack::new(play::project(&[(plan, walk)], &stage, false)?).write(&path)?;
-            let run = Command::new(player).arg("--test").arg(&path).output()?;
-            let log = String::from_utf8_lossy(&run.stdout);
-            let passed = log.lines().any(|line| {
-                serde_json::from_str::<serde_json::Value>(line)
-                    .is_ok_and(|r| r["name"] == "Marsh crossing" && r["passed"] == true)
-            });
-            if run.status.success() && passed {
-                println!(",arrived")
+            let (passed, ms) = native_test(player, &path, "Marsh crossing")?;
+            if passed {
+                println!(",arrived,{ms}")
             } else {
                 failures += 1;
-                eprintln!("{log}{}", String::from_utf8_lossy(&run.stderr));
-                println!(",failed");
+                println!(",failed,{ms}")
             }
         }
     }
