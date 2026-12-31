@@ -91,3 +91,15 @@ they change. LAN guests don't get them. The inspector's While playing card is
 `sidebar/inspector/live.rs`.
 
 Tests: `cargo test -p blockloom-core ai`, `cargo test -p blockloom-runtime ai::`.
+
+## Optional Skill Lab
+
+The native editor example in `blockloom-core/examples/skill_lab` generates
+ordinary 2D workshop projects. Only the four mark and phase rows choose a
+routine. The single helper strand is the only job requester, uses a nonempty
+claim, waits on Approach and checks its captured ticket before release.
+A separate station strand receives the board's directed finish message and
+moves one parcel by changing its single global custody slot. This uses the
+ordinary VM variable store, independent of living-world stock and fluid cells.
+A fresh headless Play test observes both parties. It uses the diagnostic text
+of the test verdict to return data. An error or missing trace invalidates the run.

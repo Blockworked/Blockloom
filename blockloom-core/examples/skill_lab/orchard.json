@@ -1,0 +1,19 @@
+{
+  "version": 1, "authority": "single-host",
+  "helper": "Pip", "parcel": "Pear-spindle",
+  "left": {"station":"Press","job":"repair-press","speed":240,"switch_at":null},
+  "right": {"station":"Mill","job":"repair-mill","speed":240,"switch_at":null},
+  "observe_mark": true, "observe_phase": true,
+  "permitted": [true,true], "budget": 160, "reverse_recipe": false,
+  "fallback": "Wait", "manual": ["Left","Right","Right","Left"],
+  "practice": [
+    {"lineage":"nursery","distance":140,"radius":6,"walls":[],"window":100},
+    {"lineage":"hedge","distance":160,"radius":7,"walls":[[80,0,18,68]],"window":110}
+  ],
+  "evaluation": [
+    {"lineage":"terrace","distance":195,"radius":9,"walls":[[-90,20,24,130],[90,-30,24,130]],"window":125},
+    {"lineage":"store","distance":220,"radius":10,"walls":[[100,0,36,180]],"window":135}
+  ],
+  "play":{"lineage":"barn","distance":210,"radius":8,"walls":[[-120,0,32,96]],"window":145},
+  "signal": 0
+}
