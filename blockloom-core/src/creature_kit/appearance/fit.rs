@@ -68,9 +68,10 @@ impl Edition {
             }
             (Some(_), Some(side)) if reflected => (&side.mm, &side.visual),
             (Some(_), None) if reflected => {
-                return Err(format!(
+                return Err(
                     "No right side was made: turn it on in Creature surfaces, then use that look"
-                ));
+                        .into(),
+                );
             }
             (Some(mm), _) => (mm, &slot.visual),
         };
@@ -79,9 +80,7 @@ impl Edition {
         for i in 0..3 {
             let span = high[i] - low[i];
             if span <= 0 || (low[i] + high[i]).abs() > 1 {
-                return Err(format!(
-                    "The look is off centre: set its size in Creature surfaces"
-                ));
+                return Err("The look is off centre: set its size in Creature surfaces".into());
             }
             if size[i].abs_diff(span) <= 1 && size[i] > 0 {
                 continue;

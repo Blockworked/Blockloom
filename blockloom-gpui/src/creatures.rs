@@ -236,8 +236,7 @@ impl CreaturesPanel {
     /// one they were made from.
     pub(super) fn has_variants_for(&self, state: &Value) -> bool {
         let families = &state["project"]["living"]["creatures"]["families"];
-        !self.offers.is_empty()
-            && (families.as_array()).is_some_and(|all| all.iter().any(|f| *f == self.seen))
+        !self.offers.is_empty() && (families.as_array()).is_some_and(|all| all.contains(&self.seen))
     }
 
     // ── What the project says ───────────────────────────────────────────

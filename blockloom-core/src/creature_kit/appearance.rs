@@ -276,10 +276,7 @@ impl Edition {
             Ok(mut out) => std::io::Write::write_all(&mut out, &bytes).map_err(|_| invalid())?,
             Err(e)
                 if e.kind() == std::io::ErrorKind::AlreadyExists
-                    && read(&file, bytes.len() as u64).as_ref() == Some(&bytes) =>
-            {
-                ()
-            }
+                    && read(&file, bytes.len() as u64).as_ref() == Some(&bytes) => {}
             Err(_) => return Err(invalid()),
         }
         fs::write(dir.join("looks.json"), encode(&self.key)?).map_err(|_| invalid())
