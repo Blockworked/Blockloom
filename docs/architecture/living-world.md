@@ -283,3 +283,16 @@ frames, and `blockloom-core/benches/living.rs` the world alone.
 A whole copy of the world is taken on the main thread, then packed and
 written off it. That is under 1 ms for 2,000 people and 4 to 10 ms for 20,000,
 every two minutes or 4,000 journal lines.
+
+## Frozen supply room
+
+The native checkpoint player admits one bounded Living recipe. The mill
+sends two crates and the farm three at tick 0. Each copy owns the complete
+Living save, including both journeys, their receipts, the ledger, rules,
+event keys and clock. Opening compares the entire state to a replay of at
+most six ticks. There is no elapsed time credit. An explicit advance runs
+one tick with a two-poll budget. The depot receives its crates at ticks 3
+and 6. Retirement refuses an outstanding delivery.
+
+Only this recipe qualifies. Each Living payload is limited to 16 KiB.
+Its stock is local to the branch. No plugins or paired fields participate.

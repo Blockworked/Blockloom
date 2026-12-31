@@ -2,6 +2,7 @@
 //! Each head and checkpoint owns a complete value. One atomic publication also selects it.
 
 mod disk;
+pub mod living;
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +19,11 @@ pub trait Snapshot: Serialize + DeserializeOwned + Eq {
 
     /// Reject inconsistent or incomplete state, including pending work.
     fn validate(&self, at: Point, inherited: Option<&Self>) -> Result<()>;
+    /// Refuse retirement while the room still owes work.
+    fn can_retire(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Operates on a private copy. No external effects or mutable handles.
     fn advance(&mut self, action: Self::Action, at: Point) -> Result<()>;
 }
@@ -268,7 +274,7 @@ impl<S: Snapshot> Book<S> {
                 if self.selected == id {
                     return Err("Active branch: switch away before deleting it".into());
                 }
-                self.live(id)?;
+                self.live(id)?.state.can_retire()?;
                 let pinned: std::collections::BTreeSet<_> = self
                     .branches
                     .iter()
