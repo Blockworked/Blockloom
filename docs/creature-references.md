@@ -53,5 +53,7 @@ held item or an active engine world with the result of this offline helper.
 The [native fixture](../blockloom-core/tests/creature_parts.rs) supplies the
 availability bit from a test, saves and reopens both realizations and runs
 the same encounter against each. This is the 530 side of the boundary.
-A joint test needs 515 to supply its own accepted event and persist it across
-an unload. That event must identify the original slot and individual.
+For a real 515 event, see the separate
+[consumer fixture](../blockloom-core/examples/creature_kit/interop/README.md).
+The [integration guide](creature-515-handoff.md) distinguishes a stable
+slot from each path and number that wears it.
