@@ -170,6 +170,8 @@ pub struct Space {
     pub hints: bool,
     pub selected: String,
     pub revision: u64,
+    #[serde(default)]
+    pub generation: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -186,6 +188,10 @@ pub struct Leaf<'a> {
 }
 
 impl Space {
+    pub fn stamp(&self) -> String {
+        format!("{}:{}", self.revision, self.generation)
+    }
+
     pub fn find(&self, id: &str) -> Result<usize> {
         let id = if id.is_empty() { &self.selected } else { id };
         self.nodes
@@ -196,6 +202,12 @@ impl Space {
 
     // Resolve the whole tree before returning even one leaf.
     pub fn leaves(&self) -> Result<Vec<Leaf<'_>>> {
+        if !self.generation.is_empty()
+            && (self.generation.len() != 32
+                || !self.generation.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err("Invalid scene generation: restore the last saved edit".into());
+        }
         if self.nodes.len() > MAX_NODES || !self.slice.is_finite() || self.slice.abs() > LIMIT {
             return Err("Scene limit: use up to 128 objects and a slice within 100000 cm".into());
         }

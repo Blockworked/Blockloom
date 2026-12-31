@@ -3,6 +3,8 @@ use crate::space::{LIMIT, Leaf, Pose, Result, Role, Shape, Solid, Space, Turn};
 use glam::{DMat3, DMat4, DVec3, DVec4};
 use std::fmt;
 
+mod whole;
+
 const GUARD: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,19 +133,44 @@ impl Solid {
         }
     }
 
-    pub fn contains(self, p: DVec4) -> bool {
-        let local = self.pose.inverse().point(p);
+    /// A straight point path, with its own time separate from W.
+    pub fn segment(self, start: DVec4, delta: DVec4) -> Result<Sweep> {
+        for p in [start, start + delta] {
+            Pose {
+                at: p,
+                ..Pose::IDENTITY
+            }
+            .check()?;
+        }
+        self.pose.check()?;
+        self.shape.check()?;
+        let exact = [start, delta, self.pose.at].into_iter().all(integral);
         match self.shape {
-            Shape::Box { half } => local.abs().cmple(half).all(),
-            Shape::Ball { radius } => local.length_squared() <= radius * radius,
+            Shape::Box { half } => {
+                let point = Solid {
+                    pose: Pose {
+                        at: start,
+                        ..Pose::IDENTITY
+                    },
+                    shape: Shape::Box { half: DVec4::ZERO },
+                };
+                Ok(boxes(point, self, delta, DVec4::ZERO, half, 4, exact))
+            }
+            Shape::Ball { radius } => Ok(round(
+                start - self.pose.at,
+                delta,
+                DVec4::ZERO,
+                radius,
+                exact,
+            )),
         }
     }
 }
 
-fn boxes(a: Solid, b: Solid, delta: DVec4, ea: DVec4, eb: DVec4, n: usize) -> Sweep {
+fn boxes(a: Solid, b: Solid, delta: DVec4, ea: DVec4, eb: DVec4, n: usize, exact: bool) -> Sweep {
     let gap = b.pose.at - a.pose.at;
     let (u, v) = (a.pose.basis, b.pose.basis);
-    if cardinal(u) && cardinal(v) && [gap, delta, ea, eb].into_iter().all(integral) {
+    if exact && cardinal(u) && cardinal(v) && [gap, delta, ea, eb].into_iter().all(integral) {
         return slabs(gap, delta, (u * ea).abs() + (v * eb).abs(), n);
     }
     if n == 3 {
@@ -178,7 +205,10 @@ fn boxes(a: Solid, b: Solid, delta: DVec4, ea: DVec4, eb: DVec4, n: usize) -> Sw
 
 // Squared distance from a segment to a box is quadratic between face
 // crossings. Zero half extents give the ball vs ball case.
-fn round(p: DVec4, d: DVec4, half: DVec4, radius: f64) -> Sweep {
+fn round(p: DVec4, d: DVec4, half: DVec4, radius: f64, exact: bool) -> Sweep {
+    if exact && radius.fract() == 0. && [p, d, half].into_iter().all(integral) {
+        return whole::rounded(p, d, half, radius);
+    }
     let mut cuts = vec![0., 1.];
     for i in 0..4 {
         if d[i] != 0. {
@@ -233,12 +263,19 @@ pub fn sweep(a: Solid, da: DVec4, b: Solid, db: DVec4) -> Sweep {
     }
     let d = da - db;
     let p = a.pose.at - b.pose.at;
+    let exact = [a.pose.at, b.pose.at, da, db].into_iter().all(integral);
     match (a.shape, b.shape) {
-        (Shape::Box { half: ea }, Shape::Box { half: eb }) => boxes(a, b, d, ea, eb, 4),
-        (Shape::Ball { radius: r }, Shape::Ball { radius: s }) => round(p, d, DVec4::ZERO, r + s),
+        (Shape::Box { half: ea }, Shape::Box { half: eb }) => boxes(a, b, d, ea, eb, 4, exact),
+        (Shape::Ball { radius: r }, Shape::Ball { radius: s }) => round(
+            p,
+            d,
+            DVec4::ZERO,
+            r + s,
+            exact && r.fract() == 0. && s.fract() == 0.,
+        ),
         (Shape::Ball { radius }, Shape::Box { half }) => {
             let m = b.pose.basis.transpose();
-            round(m * p, m * d, half, radius)
+            round(m * p, m * d, half, radius, exact && cardinal(m))
         }
         _ => sweep(b, db, a, da),
     }
@@ -334,6 +371,16 @@ fn rotating(a: Leaf<'_>, ma: Motion, b: Leaf<'_>, mb: Motion, budget: &mut usize
     Sweep::Clear
 }
 
+pub(crate) fn comparison(a: Solid, b: Solid, relative:DVec4) -> Sweep {
+    let (Shape::Box {half:ha},Shape::Box{half:hb}) = (a.shape,b.shape) else {
+        return Sweep::Unknown;
+    };
+    if [a,b].iter().any(|s|s.pose.at.w.abs()>s.support(DVec4::W)) {
+        return Sweep::Clear;
+    }
+    boxes(a,b,relative,ha,hb,3,true)
+}
+
 impl Space {
     pub fn check_comparison(&self) -> Result<()> {
         for leaf in self.leaves()? {
@@ -387,6 +434,13 @@ impl Space {
         let mut budget = 4096;
         for (i, &a) in leaves.iter().enumerate() {
             let Some(ma) = motion(a) else { continue };
+            if ma.turn.is_some() {
+                let root=a.root.local.at;
+                let farthest=root.abs().max((root+ma.shift).abs()).max_element();
+                if farthest + root.distance(a.solid.pose.at) > LIMIT {
+                    return Err("Child may leave the chart: move the root closer to the origin".into());
+                }
+            }
             for (j, &b) in leaves.iter().enumerate() {
                 if a.root.id == b.root.id
                     || b.root.role == Role::Sensor
@@ -396,16 +450,7 @@ impl Space {
                 }
                 let mb = motion(b).unwrap_or(Motion::slide(DVec4::ZERO));
                 let kind = if flat {
-                    let (Shape::Box { half: ha }, Shape::Box { half: hb }) =
-                        (a.solid.shape, b.solid.shape)
-                    else {
-                        return Err("3D comparison: use axis aligned boxes".into());
-                    };
-                    let section = |s: Solid| s.pose.at.w.abs() <= s.support(DVec4::W);
-                    if !section(b.solid) {
-                        continue;
-                    }
-                    boxes(a.solid, b.solid, ma.shift - mb.shift, ha, hb, 3)
+                    comparison(a.solid,b.solid,ma.shift - mb.shift)
                 } else if ma.turn.is_some() || mb.turn.is_some() {
                     rotating(a, ma, b, mb, &mut budget)
                 } else {

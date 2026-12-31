@@ -1,4 +1,5 @@
 """Stage the host library and generate the editor and block schemas from one catalog."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -47,26 +48,33 @@ def schema():
             commands.append(dict(name=name, summary=title, args=args,
                                  action={"do": "edit_scene_component", "component": "Space", "op": "edit."+name}))
             if panel:
-                items.append(dict(kind="command", command=name, label=title))
+                items.append(dict(kind="command", command=name, label={"place":"Position","size":"Dimensions","turn":"Turn","duplicate":"Duplicate",
+                    "parent":"Parent","focus":"Reveal","remove":"Remove","select":"Select","view":"Slice"}.get(name,title)))
         if editor_only:
             return
         op = ("read." if returns else "run.") + name
         commands.append(dict(name="game_"+name, summary=title, args=args,
                              action={"do": "module", "op": op}))
-        label = title + "".join(" "+f["name"]+" {"+f["name"]+"}" for f in args)
+        short = {"turn":"Turn","view":"Set W slice"}.get(name,title)
+        label = short + "".join(" "+f["name"]+" {"+f["name"]+"}" for f in args)
         block = dict(type_id=name, kind="reporter" if returns else "statement",
                      label=label, category="Four space", slots=args, command="game_"+name)
         if returns:
             block["returns"] = {"type": returns}
         blocks.append(block)
 
+    commands.append(dict(name="attach", summary="Choose an empty actor at the origin in a 3D scene.",
+                         args=[dict(name="actor",type="actor",default="")],
+                         action={"do":"add_component","component":"Space"}))
+    items.append(dict(kind="command",command="attach",label="Create 4D scene"))
     command("inspect", "List objects and W ranges", [], True, editor_only=True)
-    command("view", "Set W slice", [field("slice", 0), field("hints", True)], True)
+    command("view", "Set W slice in centimetres", [field("slice", 0), field("hints", True)], True)
     command("select", "Select by ID", obj, True)
     command("focus", "Center slice on object", obj, True)
-    command("place", "Set local position", obj+xyz, True)
-    command("turn", "Rotate in degrees", obj+angle, True)
+    command("place", "Set local XYZW in centimetres", obj+xyz, True)
+    command("turn", "Rotate in degrees. For a double rotation choose two disjoint planes.", obj+angle, True)
     command("size", "Set half sizes or ball radius (hx)", obj+half, True)
+    command("paint", "Color", obj+[field("color","#58B8DA")], True)
     command("duplicate", "Copy primitive with offset", obj+[field("copy", "Twin")]+xyz, True)
     command("parent", "Change parent and keep world pose", obj+[parent], True)
     command("box4", "Add box", [field("id", "Box")]+xyz+half+props, True)
@@ -75,13 +83,16 @@ def schema():
     hit = ["object", "owner", "revision", "ray"]
     command("pick", "Pick section", [field(k) for k in hit], editor_only=True)
     command("slide", "Move by", obj+xyz)
+    command("arc", "Move and turn together", obj+xyz+angle)
     command("pair", "Move together", pair)
     command("reset", "Restore scene", [])
     command("compare", "Restart in other dimension", [])
     command("test_slide", "Sweep by", obj+xyz, returns="text")
     command("test_pair", "Sweep together", pair, returns="text")
     command("test_turn", "Sweep turn", obj+angle, returns="text")
+    command("test_arc", "Sweep move and turn", obj+xyz+angle, returns="text")
     command("last", "Last motion", [], returns="text")
+    command("dimensions", "Active dimensions", [], returns="number")
     command("coordinate", "World position", obj+[axis], returns="number")
     command("basis", "World basis", obj+[field("from","X",options=axes),axis], returns="number")
     command("extent", "World half extent", obj+[axis], returns="number")
@@ -90,6 +101,7 @@ def schema():
     command("visible", "Has section", obj, returns="bool")
     command("contact", "Physical contact", obj+[field("other")], returns="text")
     command("contains", "Contains point", obj+xyz, returns="bool")
+    command("segment", "Point path from", obj+xyz+[field("d"+k,0) for k in "xyzw"], returns="text")
     command("ray", "Pick section (metres)", xyz[:3]+[field("dx",0),field("dy",0),field("dz",-1),
                                                    field("reach",64)], returns="text")
     return dict(components=[component], commands=commands, blocks=blocks,
@@ -113,8 +125,15 @@ def package():
         (stage / "schemas").mkdir()
         (stage / "native").mkdir()
         shutil.copy2(TARGET / "release" / lib, stage / "native" / lib)
+        catalog = json.dumps(schema(), indent=2)
+        # Local packages are immutable, including after a rebuild in the same checkout.
+        content = hashlib.sha256((stage / "native" / lib).read_bytes())
+        content.update(catalog.encode())
+        content.update(json.dumps(manifest).encode())
+        if "--local" in sys.argv:
+            manifest["version"] += "-local.g" + content.hexdigest()[:16]
         (stage / "plugin.json").write_text(json.dumps(manifest, indent=2))
-        (stage / "schemas/space.json").write_text(json.dumps(schema(), indent=2))
+        (stage / "schemas/space.json").write_text(catalog)
         subprocess.run([SHELL, "--no-state", "--eval", "plugin-seal path="+json.dumps(str(stage))], check=True)
         if PACKAGE.exists():
             shutil.rmtree(PACKAGE)

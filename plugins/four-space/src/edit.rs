@@ -51,22 +51,29 @@ pub fn decode(source: &Value) -> Result<Space> {
 
 impl Space {
     pub fn inspect(&self) -> Result<Value> {
-        let rows: Vec<_> = self
-            .leaves()?
-            .into_iter()
+        let leaves = self.leaves()?;
+        let rows: Vec<_> = leaves
+            .iter()
             .map(|l| {
                 let p = l.solid.pose;
                 let r = l.solid.support(DVec4::W);
                 json!({"id":l.node.id,"root":l.root.id,"world":p,"shape":l.node.shape,
+                "parent":l.node.parent,"local":l.node.local,"role":l.node.role,"color":l.node.color,
                 "range":[p.at.w-r,p.at.w+r],"visible":l.solid.cut(self.slice).visible()})
             })
             .collect();
-        Ok(json!({"slice":self.slice,"selected":self.selected,"objects":rows}))
+        let sheet = crate::sheet::sheet(self, &leaves, &rows);
+        Ok(
+            json!({"slice":self.slice,"selected":self.selected,"objects":rows,"sheet":sheet,"revision":self.stamp()}),
+        )
     }
 
     pub fn edited(&self, op: &str, a: &Value) -> Result<Self> {
         let mut next = self.clone();
         next.change(op, a)?;
+        if let Some(id) = a["$source"]["next_generation"].as_str() {
+            next.generation = id.into();
+        }
         next.revision = next
             .revision
             .checked_add(1)
@@ -123,6 +130,10 @@ impl Space {
                 let i = find()?;
                 self.nodes[i].local.at = vector(a, "")?;
             }
+            "paint" => {
+                let i = find()?;
+                self.nodes[i].color = text(a, "color")?.into();
+            }
             "size" => {
                 let i = find()?;
                 self.nodes[i].shape = match self.nodes[i].shape {
@@ -175,7 +186,7 @@ impl Space {
                     .map_err(|_| "Invalid pick: click the slice again")?;
                 let id = text(a, "object")?;
                 if text(a, "owner")? != a["$source"]["actor"]
-                    || text(a, "revision")? != self.revision.to_string()
+                    || text(a, "revision")? != self.stamp()
                     || self.pick(ray)?.as_deref() != Some(id)
                 {
                     return Err("Stale pick: click the current slice again".into());

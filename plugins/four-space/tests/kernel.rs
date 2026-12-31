@@ -194,6 +194,8 @@ fn balls_and_boxes_have_rounded_corners_and_unknown_guard() {
     );
     let mut b = ball;
     b.pose.at = 6. * V::Z;
+    assert_eq!(sweep(ball, V::ZERO, b, V::ZERO), Sweep::Touch);
+    b.pose.at += 1e-8 * V::Z;
     assert_eq!(sweep(ball, V::ZERO, b, V::ZERO), Sweep::Unknown);
     b.pose.at += 0.1 * V::Z;
     assert_eq!(sweep(ball, V::ZERO, b, V::ZERO), Sweep::Clear);
@@ -237,4 +239,108 @@ fn endpoints_do_not_certify_a_turn_in_a_narrow_mouth() {
     }
     s.nodes[1].local.at = 26. * V::W;
     assert_eq!(s.attempt(&test(360.), false, true).unwrap(), None);
+}
+
+#[test]
+fn a_mixed_axis_separates_when_all_eight_own_normals_overlap() {
+    let mut a = cube(V::ZERO);
+    a.shape = Shape::Box {
+        half: V::new(1., 3., 2., 6.),
+    };
+    let mut b = cube(V::new(0., 4., 1., 10.));
+    b.shape = Shape::Box {
+        half: V::new(3., 1., 5., 1.),
+    };
+    b.pose.basis = DMat4::from_cols(
+        V::ONE,
+        V::new(1., -1., 1., -1.),
+        V::new(1., 1., -1., -1.),
+        V::new(1., -1., -1., 1.),
+    ) * 0.5;
+    b.pose.check().unwrap();
+    let gap = |n: V| b.pose.at.dot(n).abs() - a.support(n) - b.support(n);
+    for i in 0..4 {
+        assert!(gap(V::AXES[i]) < 0. && gap(b.pose.basis.col(i)) < 0.);
+    }
+    assert_eq!(gap(V::Y + V::W), 1.);
+    assert_eq!(sweep(a, V::ZERO, b, V::ZERO), Sweep::Clear);
+    assert_eq!(sweep(a, b.pose.at * 2., b, V::ZERO), Sweep::Interior);
+    assert_eq!(sweep(a, V::W, b, V::ZERO), Sweep::Unknown);
+}
+
+#[test]
+fn straight_point_paths_and_exact_rounded_grazes() {
+    let mut ball = cube(V::ZERO);
+    ball.shape = Shape::Ball { radius: 5. };
+    let corner = cube(V::new(0., 5., 0., 6.));
+    assert_eq!(sweep(ball, V::ZERO, corner, V::ZERO), Sweep::Touch);
+    assert_eq!(sweep(ball, V::W, corner, V::ZERO), Sweep::Interior);
+    for (offset, expected) in [
+        (4., Sweep::Interior),
+        (5., Sweep::Touch),
+        (6., Sweep::Clear),
+    ] {
+        let start = -100_000. * V::W + offset * V::X;
+        let delta = 200_000. * V::W;
+        assert_eq!(ball.segment(start, delta).unwrap(), expected);
+        let mut other = ball;
+        other.pose.at = start + 5. * V::X;
+        assert_eq!(sweep(other, delta, ball, V::ZERO), expected);
+    }
+    let b = cube(V::ZERO);
+    assert_eq!(b.segment(2. * V::X, V::W).unwrap(), Sweep::Touch);
+    assert_eq!(
+        b.segment(10. * V::X, -10. * V::X + 10. * V::W).unwrap(),
+        Sweep::Clear
+    );
+    assert!(b.segment(V::W, 100_000. * V::W).is_err());
+    assert!(b.segment(V::NAN, V::ZERO).is_err());
+    assert_eq!(sweep(b, V::NAN, b, V::ZERO), Sweep::Unknown);
+}
+
+#[test]
+fn relative_ball_sweeps_match_geometric_closest_point() {
+    let mut a = cube(V::ZERO);
+    let mut b = a;
+    a.shape = Shape::Ball { radius: 3. };
+    b.shape = Shape::Ball { radius: 2. };
+    let mut next = 328821_u64;
+    let mut vector = || {
+        V::from_array(std::array::from_fn(|_| {
+            next = next.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((next >> 32) % 17) as f64 - 8.
+        }))
+    };
+    for _ in 0..8000 {
+        let (start, da, db) = (vector(), vector(), vector());
+        a.pose.at = start;
+        let d = da - db;
+        let t = (-start.dot(d) / d.length_squared().max(1.)).clamp(0., 1.);
+        let dist = (start + t * d).length_squared();
+        let expected = if (dist - 25.).abs() < 1e-10 {
+            Sweep::Touch
+        } else if dist > 25. {
+            Sweep::Clear
+        } else {
+            Sweep::Interior
+        };
+        assert_eq!(sweep(a, da, b, db), expected);
+        assert_eq!(sweep(b, db, a, da), expected);
+    }
+}
+
+#[test]
+fn selected_alias_cannot_bypass_a_sweep() {
+    let mut s = Space {
+        nodes: vec![body("A", V::ZERO), body("B", 20. * V::W)],
+        selected: "B".into(),
+        ..Space::default()
+    };
+    let initial = s.clone();
+    let hit = s
+        .attempt(&[(String::new(), Motion::slide(-40. * V::W))], false, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.kind, Sweep::Interior);
+    assert_eq!(s, initial);
 }

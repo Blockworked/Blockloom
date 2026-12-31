@@ -1,6 +1,7 @@
 //! One opt-in scene owner. Stock meshes carry only the current observation.
 pub mod contact;
 pub mod edit;
+mod sheet;
 pub mod space;
 pub mod view;
 
@@ -32,7 +33,10 @@ fn ready(args: &Value) -> Result<Space> {
     if args["mode"] != "ThreeD" {
         return Err("Four space needs a section viewport: use a 3D scene".into());
     }
-    if let Some(p) = args.get("placement") {
+    if let Some(p) = args
+        .get("placement")
+        .or_else(|| args.get("position").map(|_| args))
+    {
         for (name, expected) in [
             ("position", json!([0., 0., 0.])),
             ("rotation", json!([0., 0., 0.])),
@@ -93,6 +97,9 @@ impl Domain {
         let mut source = record.clone();
         source["mode"] = a["mode"].clone();
         self.source = ready(&source)?;
+        if a["preview"] != true {
+            check_clear(&self.source)?;
+        }
         self.owner = text(record, "actor")?.into();
         self.scene = self.source.clone();
         self.meshes(true)
@@ -102,10 +109,10 @@ impl Domain {
         let i = self.scene.find(text(a, "object")?)?;
         let n = &self.scene.nodes[i];
         let m = match op {
-            "turn" => {
+            "turn" | "arc" => {
                 let (t, local) = turn(a)?;
                 Motion {
-                    shift: DVec4::ZERO,
+                    shift: if op=="arc" {vector(a,"")?} else { DVec4::ZERO },
                     turn: Some(t),
                     local,
                 }
@@ -114,7 +121,7 @@ impl Domain {
             _ => Motion::slide(vector(a, "")?),
         };
         let mut moves = vec![(n.id.clone(), m)];
-        if op == "pair" || op == "test_pair" {
+        if op == "pair" {
             moves.push((text(a, "other")?.into(), Motion::slide(vector(a, "d")?)));
         }
         Ok(moves)
@@ -125,10 +132,11 @@ impl Domain {
         let find = || s.find(text(a, "object")?);
         match op {
             "last" => Ok(json!(self.last)),
+            "dimensions" => Ok(json!(if self.comparison {3} else {4})),
             "selected" => Ok(json!(s.selected)),
             "slice" => Ok(json!(s.slice)),
-            "test_slide" | "test_pair" | "test_turn" => {
-                let moves = self.movement(if op == "test_turn" { "turn" } else { op }, a)?;
+            "test_slide" | "test_pair" | "test_turn" | "test_arc" => {
+                let moves = self.movement(&op[5..], a)?;
                 let hit = self.scene.attempt(&moves, self.comparison, false)?;
                 Ok(json!(
                     hit.map_or_else(|| "Clear".to_string(), |h| h.to_string())
@@ -140,6 +148,10 @@ impl Domain {
                 let l = leaves[find()?];
                 let piece = l.solid;
                 let at = piece.pose.at;
+                if self.comparison && matches!(op,"contains" | "segment") &&
+                    (number(a,"w")? != 0. || (op=="segment" && number(a,"dw")? != 0.)) {
+                    return Err("3D comparison: keep the point on W=0".into());
+                }
                 Ok(match op {
                     "coordinate" => json!(at[axis(text(a, "axis")?)?]),
                     "basis" => json!(
@@ -147,12 +159,17 @@ impl Domain {
                     ),
                     "extent" => json!(piece.support(DVec4::AXES[axis(text(a, "axis")?)?])),
                     "visible" => json!(piece.cut(s.slice).visible()),
-                    "contains" => json!(piece.contains(vector(a, "")?)),
+                    "contains" => match piece.segment(vector(a, "")?,DVec4::ZERO)? {
+                        contact::Sweep::Unknown => return Err("Point on an uncertain boundary: use the segment reporter or move off the edge".into()),
+                        hit => json!(hit!=contact::Sweep::Clear),
+                    },
+                    "segment" => json!(format!("{:?}",piece.segment(vector(a,"")?,vector(a,"d")?)?)),
                     "contact" => {
                         let other = leaves[s.find(text(a, "other")?)?].solid;
                         json!(format!(
                             "{:?}",
-                            sweep(piece, DVec4::ZERO, other, DVec4::ZERO)
+                            if self.comparison { contact::comparison(piece,other,DVec4::ZERO) }
+                            else { sweep(piece, DVec4::ZERO, other, DVec4::ZERO) }
                         ))
                     }
                     _ => {
@@ -181,7 +198,7 @@ impl Domain {
                     self.scene.hints = false;
                 }
             }
-            "slide" | "turn" | "place" | "pair" => {
+            "slide" | "turn" | "place" | "pair" | "arc" => {
                 let moves = self.movement(op, a)?;
                 let hit = self.scene.attempt(&moves, self.comparison, true)?;
                 self.last = hit
@@ -210,7 +227,7 @@ impl Domain {
                     return Err("3D comparison: switch back to edit four-space".into());
                 }
                 let next = self.scene.edited(op, a)?;
-                if !matches!(op, "view" | "focus") {
+                if !matches!(op, "view" | "focus" | "paint") {
                     check_clear(&next)?;
                 }
                 self.scene = next;
@@ -235,7 +252,7 @@ impl Domain {
                 let id = self.scene.pick(r)?;
                 Ok(
                     json!({"hit":id.is_some(),"object":id,"ray":serde_json::to_string(&r).unwrap(),
-                    "owner":self.owner,"revision":self.scene.revision.to_string()}),
+                    "owner":self.owner,"revision":self.scene.stamp()}),
                 )
             }
             _ if op.starts_with("edit.") => {
