@@ -748,3 +748,33 @@ The display image is an independent Bevy asset with a maximum of 640 by
 360 RGBA pixels. Rendering never holds a borrow into the compute buffers.
 In 2D it draws at the origin behind actors at Z -1. In 3D it is an unlit
 6.4 by 3.6 metre plane facing positive Z, with no shadows or collider.
+
+## Direct color finishes
+
+See [the finish gallery](../finish-gallery.md). When present, a surface
+can opt into `finish::Coated`, an extended StandardMaterial. Ordinary
+instancing keeps the same layout. Coated meshes are separate draws and
+replace the instance table binding with a 64 byte uniform for three linear
+RGB stops, controls and local axis. They share the surface state bindings.
+For models, `model::on_ready` resolves a material name on the spawned
+primitives, copies the loaded opaque base and leaves unrelated handles
+alone. The actor's box never receives the model finish.
+
+The forward specialization of instanced_pbr prepares a projected local XY
+axis and estimates variation from shading normal, view and position
+derivatives. The pbr_functions patch multiplies each point, spot and sun
+contribution once, with its own visibility and before exposure. Half
+direction means normalized V+L. A smooth fade removes the effect near
+opposition and for large estimated variation. Squared projection needs
+no normalized azimuth at a pole. This is a low frequency tint on the whole
+direct RGB contribution. It neither changes the BRDF lobe nor adds light.
+Ambient, environment, lightmaps, area lamps and emission pass through.
+No per-pixel history, lookup allocation or asynchronous bake is involved.
+
+The estimate cannot reconstruct mixed normals, texture coverage and
+subpixel occlusion. Use broad palettes. Alpha blend, cutout and transmissive
+model materials keep their original shaders. The authored scene uses base
+appearance for SSR, ray tracing, automatic exposure, scripts, systems or
+the SceneLuminance reporter. This check runs when creating the scene
+document. Dynamic render mode changes and native plugin meter reads are
+outside this contract. No change to the camera meter or simulation.

@@ -292,6 +292,11 @@ fn on_ready(
     cameras: Query<(), With<Camera>>,
     mut players: Query<&mut AnimationPlayer>,
     names: Query<&Name>,
+    document: Option<Res<crate::engine::SceneDocument>>,
+    slots: Query<(
+        Option<&bevy::gltf::GltfMaterialName>,
+        &MeshMaterial3d<StandardMaterial>,
+    )>,
     parents: Query<&ChildOf>,
     targets: Query<&bevy::animation::AnimationTargetId>,
     transforms: Query<&Transform>,
@@ -313,7 +318,31 @@ fn on_ready(
             crate::batching::InstanceSlot,
         )>();
     }
+    let surface = engine
+        .actor(&scene.id)
+        .and_then(|a| a.components.material())
+        .filter(|m| !m.finishes.is_empty() && document.as_ref().is_some_and(|d| d.allow_finishes));
+    let mut unique = HashMap::new();
+    if surface.is_some() {
+        for e in children.iter_descendants(ready.entity) {
+            if let Ok((Some(name), h)) = slots.get(e) {
+                let first = unique.entry(name.0.as_str()).or_insert(Some(h.0.id()));
+                if *first != Some(h.0.id()) {
+                    *first = None;
+                }
+            }
+        }
+    }
     for entity in children.iter_descendants(ready.entity) {
+        if let Some(m) = surface
+            && let Ok((slot, _)) = slots.get(entity)
+            && let Some(f) = m.finish_for(slot.map_or("", |s| s.0.as_str())).cloned()
+        {
+            if !f.slot.is_empty() && !unique.get(f.slot.as_str()).is_some_and(Option::is_some) {
+                continue;
+            }
+            commands.queue(move |world: &mut World| crate::finish::model_slot(world, entity, f));
+        }
         if cameras.contains(entity) {
             commands.entity(entity).despawn();
         }
