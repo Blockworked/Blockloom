@@ -1498,3 +1498,21 @@ from `blockloom_plugin_api::generation::lattice`. Baked 2D layout sites
 use the same rotated value field. The plugin still owns the biome, column,
 graph and terrain implementations. No plugin is installed or started to
 sample this field, and there is no change to the guest ABI.
+
+## Editing a scene component
+
+A command with `{"do":"edit_scene_component","component":"Space","op":"edit.box"}`
+edits the one actor carrying that plugin component in the active scene.
+The editor adds `$source` with the owner actor ID, schema version and payload.
+The module returns a replacement `payload` or omits it for inspection.
+The editor validates the replacement, checks that the stopped scene, owner,
+source data and plugin package still match, then records one undo step.
+The module must also answer `editor.validate` with `{"valid":true}` for each
+scene using the component before Play and Build. It receives `type_id`,
+`schema_version`, `mode`, `placement` and `payload`. Either operation may
+return `{"error":"reason and fix"}` to refuse. Use ordinary module ops
+for runtime statements and reporters. Older editors cannot read this command.
+
+The editor can refresh a panel's argument-free `edit.inspect` command when
+its source changes. This operation is read-only. Returning a replacement
+from it fails before recording an edit.
