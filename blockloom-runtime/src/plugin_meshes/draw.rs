@@ -11,9 +11,42 @@ use std::{collections::HashMap, ops::Range, path::Path};
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Textures<'w> {
     server: Option<Res<'w, AssetServer>>,
-    pub(super) arrays: Option<ResMut<'w, TextureArrays>>,
+    arrays: Option<ResMut<'w, TextureArrays>>,
     materials: Option<ResMut<'w, Assets<ArrayMaterial>>>,
     images: Option<ResMut<'w, Assets<Image>>>,
+}
+
+impl Textures<'_> {
+    pub(super) fn image(
+        &mut self,
+        dir: Option<&Path>,
+        cache: &mut Materials,
+        path: &str,
+        tile: bool,
+    ) -> Option<Handle<Image>> {
+        let server = self.server.as_deref()?;
+        let source = cache
+            .textures
+            .entry(path.to_owned())
+            .or_insert_with(|| server.load(crate::world::asset_path(dir, path)))
+            .clone();
+        if tile && let (Some(arrays), Some(pool)) = (self.arrays.as_mut(), self.images.as_ref()) {
+            Some(arrays.tile(source, pool))
+        } else {
+            Some(source)
+        }
+    }
+
+    pub(super) fn clear(&mut self, preview: bool) {
+        let Some(arrays) = self.arrays.as_mut() else {
+            return;
+        };
+        if preview && let Some(pool) = self.images.as_deref() {
+            arrays.restart_preview(pool);
+        } else {
+            arrays.clear();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -25,6 +58,7 @@ pub(crate) struct Materials {
 
 pub(crate) enum Material {
     Standard(Handle<StandardMaterial>),
+    Guide(Handle<StandardMaterial>),
     Array(Handle<ArrayMaterial>),
 }
 
@@ -39,6 +73,9 @@ impl Surface {
         match &self.material {
             Material::Standard(handle) => {
                 entity.insert(MeshMaterial3d(handle.clone()));
+            }
+            Material::Guide(handle) => {
+                entity.insert((MeshMaterial3d(handle.clone()), bevy::light::NotShadowCaster));
             }
             Material::Array(handle) => {
                 entity.insert(MeshMaterial3d(handle.clone()));
@@ -166,6 +203,7 @@ impl Draw<'_> {
             perceptual_roughness: self.data.roughness.clamp(0.05, 1.0),
             emissive: LinearRgba::rgb(r, g, b),
             alpha_mode: alpha_mode(self.blend),
+            unlit: self.blend == MeshBlend::Guide,
             ..default()
         };
         if self.array
@@ -197,34 +235,22 @@ impl Draw<'_> {
         }
         let texture = self
             .texture
-            .zip(textures.server.as_deref())
-            .map(|(path, server)| {
-                let source = cache
-                    .textures
-                    .entry(path.to_owned())
-                    .or_insert_with(|| server.load(crate::world::asset_path(dir, path)))
-                    .clone();
-                if self.tile
-                    && let (Some(arrays), Some(pool)) =
-                        (textures.arrays.as_mut(), textures.images.as_ref())
-                {
-                    arrays.tile(source, pool)
-                } else {
-                    source
-                }
-            });
+            .and_then(|path| textures.image(dir, cache, path, self.tile));
         let key = (bits, texture.as_ref().map(Handle::id), self.blend);
-        Material::Standard(
-            cache
-                .standard
-                .entry(key)
-                .or_insert_with(|| {
-                    materials.add(StandardMaterial {
-                        base_color_texture: texture,
-                        ..base()
-                    })
+        let handle = cache
+            .standard
+            .entry(key)
+            .or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color_texture: texture,
+                    ..base()
                 })
-                .clone(),
-        )
+            })
+            .clone();
+        if self.blend == MeshBlend::Guide {
+            Material::Guide(handle)
+        } else {
+            Material::Standard(handle)
+        }
     }
 }

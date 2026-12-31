@@ -1,0 +1,16 @@
+[package]
+name = "blockloom-four-space"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Optional bounded Euclidean 4D scenes, sections and kinematic queries"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk" }
+blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
+glam = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true

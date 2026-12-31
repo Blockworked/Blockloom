@@ -1,0 +1,21 @@
+[
+  ["ball", {"id": "Globe", "x": -280, "y": 0, "z": 0, "w": 0, "radius": 103, "color": "#25C8BB", "role": "Fixed", "parent": ""}],
+  ["box4", {"id": "Tesseract", "x": 0, "y": 0, "z": 0, "w": 0, "hx": 76, "hy": 76, "hz": 76, "hw": 76, "color": "#FFA530", "role": "Fixed", "parent": ""}],
+  ["turn", {"object": "Tesseract", "frame": "World", "plane": "XW", "angle": 37, "second": "YZ", "degrees": -12}],
+  ["turn", {"object": "Tesseract", "frame": "World", "plane": "YW", "angle": 33, "second": "XZ", "degrees": -22}],
+  ["turn", {"object": "Tesseract", "frame": "World", "plane": "ZW", "angle": 27, "second": "XY", "degrees": 10}],
+  ["material", {"object": "Tesseract", "plane": "Faces", "image": "assets/weave.png", "period": 55, "roughness": 55}],
+  ["box4", {"id": "Violet", "x": 280, "y": 0, "z": 0, "w": -72, "hx": 75, "hy": 75, "hz": 75, "hw": 38, "color": "#8B62F5", "role": "Fixed", "parent": ""}],
+  ["duplicate", {"object": "Violet", "copy": "Coral", "x": 0, "y": 0, "z": 0, "w": 144}],
+  ["paint", {"object": "Coral", "color": "#FF6542"}],
+  ["box4", {"id": "Plinth", "x": 0, "y": -161, "z": -15, "w": 0, "hx": 430, "hy": 8, "hz": 166, "hw": 390, "color": "#28415A", "role": "Fixed", "parent": ""}],
+  ["box4", {"id": "Marker", "x": 208, "y": -91, "z": 104, "w": 0, "hx": 6, "hy": 62, "hz": 6, "hw": 390, "color": "#73A6C9", "role": "Fixed", "parent": ""}],
+  ["box4", {"id": "LightBar", "x": 208, "y": -18, "z": 104, "w": 0, "hx": 6, "hy": 11, "hz": 6, "hw": 390, "color": "#F4FEFF", "role": "Fixed", "parent": ""}],
+  ["box4", {"id": "Strip", "x": -280, "y": -161, "z": 152, "w": 0, "hx": 105, "hy": 3, "hz": 1, "hw": 390, "color": "#25C8BB", "role": "Fixed", "parent": ""}],
+  ["duplicate", {"object": "Strip", "copy": "CenterStrip", "x": 280, "y": 0, "z": 0, "w": 0}],
+  ["paint", {"object": "CenterStrip", "color": "#FFA530"}],
+  ["duplicate", {"object": "Strip", "copy": "RightStrip", "x": 560, "y": 0, "z": 0, "w": 0}],
+  ["paint", {"object": "RightStrip", "color": "#D0CEF2"}],
+  ["select", {"object": "LightBar"}],
+  ["view", {"slice": -72, "hints": false}]
+]
