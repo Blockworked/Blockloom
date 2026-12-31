@@ -39,16 +39,16 @@ impl Solid {
     pub fn cut(self, w: f64) -> Cut {
         let offset = w - self.pose.at.w;
         let center = self.pose.at.truncate();
-        if offset.abs() > self.support(DVec4::W) {
+        if offset.abs() > self.support(DVec4::W) + EPS {
             return Cut::Empty;
         }
         let half = match self.shape {
             Shape::Ball { radius } => {
-                let r = ((radius - offset.abs()) * (radius + offset.abs())).sqrt();
-                return if r <= EPS {
+                let gap = radius - offset.abs();
+                return if gap <= EPS {
                     Cut::Tip
                 } else {
-                    Cut::Sphere(center, r)
+                    Cut::Sphere(center, (gap * (radius + offset.abs())).sqrt())
                 };
             }
             Shape::Box { half } => half,
@@ -112,6 +112,10 @@ impl Solid {
                 continue;
             }
             if points.len() == vertices.len() {
+                // A whole side can round into the plane at a closed cap.
+                if source.truncate().length() <= EPS {
+                    continue;
+                }
                 return Cut::Tip;
             }
             if let Some((_, f)) = faces.iter_mut().find(|(other, _)| *other == mask) {

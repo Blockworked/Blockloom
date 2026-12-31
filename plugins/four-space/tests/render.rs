@@ -87,7 +87,7 @@ fn volume(m: &MeshSubmission, s: Solid, w: f64) -> f64 {
             )
         })
         .collect();
-    for triangle in m.indices.chunks_exact(3) {
+    for triangle in m.indices.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|j| points[triangle[j] as usize]);
         let normal = (b.0 - a.0).cross(c.0 - a.0);
         for v in [a, b, c] {
@@ -235,6 +235,48 @@ fn sphere_sweep_shrinks_to_zero_shares_poles_and_lifts_picks() {
 }
 
 #[test]
+fn a_full_turn_keeps_a_distant_pivot_on_the_same_closed_cap() {
+    let center = V::new(16_000., 0., 0., 2500.);
+    let mut s = Space {
+        nodes: vec![object(
+            "Anchor",
+            Shape::Box {
+                half: V::splat(25.),
+            },
+            center,
+        )],
+        slice: 2525.,
+        ..Default::default()
+    };
+    let turn =
+        json!({"pivot":"Anchor","plane":"XW","angle":3,"second":"YZ","degrees":-6,"frame":"World"});
+    let ray = [160., 0., 1., 0., 0., -1., 2.];
+    for step in 1..=3600 {
+        s = s.edited("tilt", &turn).unwrap();
+        let at = s.in_view(s.leaves().unwrap()[0].solid);
+        assert!(
+            center.abs_diff_eq(at.pose.at, 1e-8),
+            "pivot drift at step {step}"
+        );
+        if step % 120 == 0 {
+            let Cut::Polyhedron(faces) = at.cut(s.slice) else {
+                panic!("lost cap on turn {}", step / 120)
+            };
+            assert_eq!(faces.len(), 6);
+            let hit = s.probe(ray).unwrap().unwrap();
+            assert!(hit.point.abs_diff_eq(center + 25. * (V::Z + V::W), 1e-8));
+            assert!(
+                ((volume(&submit(at, s.slice), at, s.slice) - 125_000.) / 125_000.).abs() < 1e-4
+            );
+        }
+    }
+    let before = s.frame;
+    let identity =
+        json!({"pivot":"Anchor","plane":"XW","angle":0,"second":"YZ","degrees":0,"frame":"World"});
+    assert_eq!(s.edited("tilt", &identity).unwrap().frame, before);
+}
+
+#[test]
 fn changing_frame_keeps_pivot_geometry_and_source_coordinates() {
     let at = V::new(50., 70., 20., 40.);
     let mut s = Space {
@@ -250,7 +292,10 @@ fn changing_frame_keeps_pivot_geometry_and_source_coordinates() {
     };
     let original = s.nodes.clone();
     for _ in 0..72 {
-        s=s.edited("tilt",&json!({"pivot":"Pivot","plane":"ZW","angle":5,"second":"XY","degrees":10,"frame":"World"})).unwrap();
+        let turn = json!({
+            "pivot":"Pivot", "plane":"ZW", "angle":5, "second":"XY", "degrees":10, "frame":"World"
+        });
+        s = s.edited("tilt", &turn).unwrap();
         let q = s.in_view(s.leaves().unwrap()[0].solid);
         assert!(q.pose.at.abs_diff_eq(at, 1e-9));
         assert_eq!(s.nodes, original);
@@ -487,8 +532,10 @@ fn unchanged_geometry_is_reused_but_uv_projection_and_membership_update() {
     assert_eq!(cache["Room0"].positions, old.positions);
     for (here, there) in cache["Room0"]
         .uvs
-        .chunks_exact(2)
-        .zip(old.uvs.chunks_exact(2))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(old.uvs.as_chunks::<2>().0)
     {
         assert_eq!(here[0], there[0]);
         assert!((here[1] - there[1] + 0.2).abs() < 1e-5);

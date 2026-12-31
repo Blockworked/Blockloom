@@ -345,3 +345,46 @@ fn selected_alias_cannot_bypass_a_sweep() {
     assert_eq!(hit.kind, Sweep::Interior);
     assert_eq!(s, initial);
 }
+
+#[test]
+fn invalid_endpoints_and_exhausted_rotation_budget_cannot_authorize_motion() {
+    let a = cube((LIMIT - 1.) * V::X);
+    let b = cube(V::ZERO);
+    assert_eq!(sweep(a, 2. * V::X, b, V::ZERO), Sweep::Unknown);
+    assert_eq!(sweep(a, V::ZERO, b, V::splat(f64::NAN)), Sweep::Unknown);
+    let mut s = Space::default();
+    for i in 0..64 {
+        let mut part = body(&format!("Part{i}"), V::Y * (i * 10) as f64);
+        if i > 0 {
+            part.parent = "Part0".into();
+        }
+        let mut block = body(&format!("Block{i}"), part.local.at + 5. * V::X);
+        block.role = Role::Fixed;
+        s.nodes.extend([part, block]);
+    }
+    let before = s.clone();
+    // The X gap stays open. The general bound needs more than 4096
+    // intervals to certify all 64 by 64 leaf pairs, so fail closed.
+    let turn = Motion {
+        shift: V::ZERO,
+        turn: Some(Turn::new("YW", 90., "XZ", 0.).unwrap()),
+        local: false,
+    };
+    let hit = s
+        .attempt(&[("Part0".into(), turn)], false, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.kind, Sweep::Unknown);
+    assert_eq!(s, before);
+    let result = s
+        .attempt(&[("Part0".into(), Motion::slide(V::W))], false, true)
+        .unwrap();
+    assert_eq!(result, None);
+    assert!(
+        s.leaves()
+            .unwrap()
+            .iter()
+            .filter(|l| l.root.id == "Part0")
+            .all(|l| l.solid.pose.at.w == 1.)
+    );
+}

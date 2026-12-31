@@ -8,6 +8,12 @@ pub const MAX_NODES: usize = 128;
 pub const PLANES: [&str; 6] = ["XY", "XZ", "XW", "YZ", "YW", "ZW"];
 pub type Result<T> = std::result::Result<T, String>;
 
+// One polar iteration after multiplying already validated rotations.
+// Never use this to admit a stored basis with shear or reflection.
+pub(crate) fn rotation_product(m: DMat4) -> DMat4 {
+    m + m * (DMat4::IDENTITY - m.transpose() * m) * 0.5
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pose {
@@ -218,6 +224,7 @@ pub struct Solid {
 pub struct Leaf<'a> {
     pub node: &'a Node,
     pub root: &'a Node,
+    pub(crate) relative: Pose,
     pub solid: Solid,
 }
 
@@ -310,6 +317,7 @@ impl Space {
             .map(|node| {
                 let mut root = node;
                 let mut pose = node.local;
+                let mut relative = Pose::IDENTITY;
                 let mut depth = 0;
                 while !root.parent.is_empty() {
                     depth += 1;
@@ -322,12 +330,15 @@ impl Space {
                     if root.role != node.role {
                         return Err("Mixed compound: use the parent's role for every part".into());
                     }
-                    pose = root.local.compose(pose);
+                    // Keep the authored path to the root for samples within a turn.
+                    relative = pose;
+                    pose = root.local.compose(relative);
                 }
                 pose.check()?;
                 Ok(Leaf {
                     node,
                     root,
+                    relative,
                     solid: Solid {
                         pose,
                         shape: node.shape,

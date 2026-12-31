@@ -151,7 +151,6 @@ impl Domain {
 
     fn read(&mut self, op: &str, a: &Value) -> Result<Value> {
         let s = &self.scene;
-        let find = || s.find(text(a, "object")?);
         match op {
             "last" => Ok(json!(self.last)),
             "held" => Ok(json!(self.grip.as_ref().map_or("", |g| &g.part))),
@@ -201,51 +200,71 @@ impl Domain {
                 Err(e) => e,
             })),
             "ray" => Ok(json!(s.pick(ray(a)?)?.unwrap_or_default())),
-            _ => {
-                let leaves = s.leaves()?;
-                let l = leaves[find()?];
-                let piece = l.solid;
-                let at = piece.pose.at;
-                if self.comparison
-                    && matches!(op, "contains" | "segment")
-                    && (number(a, "w")? != 0. || (op == "segment" && number(a, "dw")? != 0.))
-                {
-                    return Err("3D comparison: keep the point on W=0".into());
-                }
-                Ok(match op {
-                    "coordinate" => json!(at[axis(text(a, "axis")?)?]),
-                    "basis" => json!(
-                        piece.pose.basis.col(axis(text(a, "from")?)?)[axis(text(a, "axis")?)?]
-                    ),
-                    "extent" => json!(piece.support(DVec4::AXES[axis(text(a, "axis")?)?])),
-                    "visible" => json!(s.in_view(piece).cut(s.slice).visible()),
-                    "contains" => match piece.segment(vector(a, "")?,DVec4::ZERO)? {
-                        contact::Sweep::Unknown => return Err("Point on an uncertain boundary: use the segment reporter or move off the edge".into()),
-                        hit => json!(hit!=contact::Sweep::Clear),
-                    },
-                    "segment" => json!(format!("{:?}",piece.segment(vector(a,"")?,vector(a,"d")?)?)),
-                    "root" => json!(l.root.id),
-                    "contact" | "sweep" => {
-                        let other = leaves[s.find(text(a, "other")?)?].solid;
-                        let (da,db)=if op=="sweep" {(vector(a,"")?,vector(a,"d")?)} else {(DVec4::ZERO,DVec4::ZERO)};
-                        for (solid,shift) in [(piece,da),(other,db)] {
-                            space::Pose{at:solid.pose.at+shift,..solid.pose}.check()?;
-                            if self.comparison && (shift.w!=0. || shift.round()!=shift) {
-                                return Err("3D comparison: use whole cm along XYZ".into());
-                            }
-                        }
-                        let result=if self.comparison { contact::comparison(piece,other,da-db) }
-                            else { sweep(piece, da, other, db) };
-                        json!(format!("{result:?}"))
-                    }
-                    _ => {
-                        return Err(format!(
-                            "Unknown reporter {op}: check the installed version"
-                        ));
-                    }
-                })
-            }
+            _ => self.read_part(op, a),
         }
+    }
+
+    fn read_part(&self, op: &str, a: &Value) -> Result<Value> {
+        let s = &self.scene;
+        let leaves = s.leaves()?;
+        let part = &leaves[s.find(text(a, "object")?)?];
+        let piece = part.solid;
+        if self.comparison
+            && matches!(op, "contains" | "segment")
+            && (number(a, "w")? != 0. || (op == "segment" && number(a, "dw")? != 0.))
+        {
+            return Err("3D comparison: keep the point on W=0".into());
+        }
+        Ok(match op {
+            "coordinate" => json!(piece.pose.at[axis(text(a, "axis")?)?]),
+            "basis" => {
+                json!(piece.pose.basis.col(axis(text(a, "from")?)?)[axis(text(a, "axis")?)?])
+            }
+            "extent" => json!(piece.support(DVec4::AXES[axis(text(a, "axis")?)?])),
+            "visible" => json!(s.in_view(piece).cut(s.slice).visible()),
+            "contains" => match piece.segment(vector(a, "")?, DVec4::ZERO)? {
+                contact::Sweep::Unknown => {
+                    return Err(
+                        "Uncertain boundary: use the segment reporter or move off the edge".into(),
+                    );
+                }
+                hit => json!(hit != contact::Sweep::Clear),
+            },
+            "segment" => {
+                let result = piece.segment(vector(a, "")?, vector(a, "d")?)?;
+                json!(format!("{result:?}"))
+            }
+            "root" => json!(part.root.id),
+            "contact" | "sweep" => {
+                let other = leaves[s.find(text(a, "other")?)?].solid;
+                let (da, db) = if op == "sweep" {
+                    (vector(a, "")?, vector(a, "d")?)
+                } else {
+                    (DVec4::ZERO, DVec4::ZERO)
+                };
+                for (solid, shift) in [(piece, da), (other, db)] {
+                    space::Pose {
+                        at: solid.pose.at + shift,
+                        ..solid.pose
+                    }
+                    .check()?;
+                    if self.comparison && (shift.w != 0. || shift.round() != shift) {
+                        return Err("3D comparison: use whole cm along XYZ".into());
+                    }
+                }
+                let result = if self.comparison {
+                    contact::comparison(piece, other, da - db)
+                } else {
+                    sweep(piece, da, other, db)
+                };
+                json!(format!("{result:?}"))
+            }
+            _ => {
+                return Err(format!(
+                    "Unknown reporter {op}: check the installed version"
+                ));
+            }
+        })
     }
 
     fn action(&mut self, op: &str, a: &Value) -> Result<Value> {

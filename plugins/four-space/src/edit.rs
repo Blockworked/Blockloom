@@ -1,5 +1,5 @@
-use crate::space::{Node, Pose, Result, Role, Shape, Space, Surface, Turn};
-use glam::DVec4;
+use crate::space::{Node, Pose, Result, Role, Shape, Space, Surface, Turn, rotation_product};
+use glam::{DMat4, DVec4};
 use serde_json::{Value, json};
 
 pub fn text<'a>(a: &'a Value, key: &str) -> Result<&'a str> {
@@ -81,6 +81,9 @@ impl Space {
     }
 
     pub fn edited(&self, op: &str, a: &Value) -> Result<Self> {
+        if matches!(op, "tilt" | "turn") {
+            self.leaves()?;
+        }
         let mut next = self.clone();
         next.picked = None;
         next.change(op, a)?;
@@ -197,17 +200,20 @@ impl Space {
                 let i = find()?;
                 let (t, local) = turn(a)?;
                 let r = t.at(1.);
+                if r == DMat4::IDENTITY {
+                    return Ok(());
+                }
                 let p = &self.nodes[i];
                 let parent = if p.parent.is_empty() {
                     Pose::IDENTITY
                 } else {
                     self.leaves()?[self.find(&p.parent)?].solid.pose
                 };
-                self.nodes[i].local.basis = if local {
+                self.nodes[i].local.basis = rotation_product(if local {
                     p.local.basis * r
                 } else {
                     parent.basis.transpose() * r * parent.basis * p.local.basis
-                };
+                });
             }
             "view" => {
                 self.slice = number(a, "slice")?;
@@ -222,12 +228,17 @@ impl Space {
                 };
                 let (t, local) = turn(a)?;
                 let r = t.at(1.);
-                let q = self.frame.inverse().point(pivot);
-                let basis = if local {
+                if r == DMat4::IDENTITY {
+                    return Ok(());
+                }
+                // A transpose feeds the small basis error back into the
+                // next pivot. Solve for this frame's pivot only once.
+                let q = self.frame.basis.inverse() * (pivot - self.frame.at);
+                let basis = rotation_product(if local {
                     self.frame.basis * r
                 } else {
                     r * self.frame.basis
-                };
+                });
                 self.frame = Pose {
                     basis,
                     at: pivot - basis * q,

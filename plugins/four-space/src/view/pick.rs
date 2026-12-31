@@ -48,7 +48,7 @@ impl Solid {
                 let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
                 for i in 0..4 {
                     if d[i].abs() < 1e-12 {
-                        if p[i].abs() > half[i] {
+                        if p[i].abs() > half[i] + EPS {
                             return None;
                         }
                     } else {

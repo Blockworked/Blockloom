@@ -1,5 +1,5 @@
 // Closed contact, positive-volume overlap and unresolved proximity have distinct outcomes.
-use crate::space::{LIMIT, Leaf, Pose, Result, Role, Shape, Solid, Space, Turn};
+use crate::space::{LIMIT, Leaf, Pose, Result, Role, Shape, Solid, Space, Turn, rotation_product};
 use glam::{DMat3, DMat4, DVec3, DVec4};
 use std::fmt;
 
@@ -256,7 +256,7 @@ pub fn sweep(a: Solid, da: DVec4, b: Solid, db: DVec4) -> Sweep {
         if body.pose.check().is_err()
             || body.shape.check().is_err()
             || !shift.is_finite()
-            || shift.abs().max_element() > 2. * LIMIT
+            || (body.pose.at + shift).abs().max_element() > LIMIT
         {
             return Sweep::Unknown;
         }
@@ -323,24 +323,25 @@ impl Motion {
         let rotation = self.turn.map_or(DMat4::IDENTITY, |turn| turn.at(t));
         Pose {
             at: root.at + self.shift * t,
-            basis: if self.local {
-                root.basis * rotation
+            basis: if rotation == DMat4::IDENTITY {
+                root.basis
+            } else if self.local {
+                rotation_product(root.basis * rotation)
             } else {
-                rotation * root.basis
+                rotation_product(rotation * root.basis)
             },
         }
     }
 
     fn speed(self, leaf: Leaf<'_>) -> f64 {
-        let reach = leaf.solid.pose.at.distance(leaf.root.local.at) + leaf.solid.shape.radius();
-        self.shift.length() + self.turn.map_or(0., Turn::radians) * reach
+        let reach = leaf.relative.at.length() + leaf.solid.shape.radius();
+        // Allow for the admitted roundoff in each ancestor's basis.
+        self.shift.length() + self.turn.map_or(0., Turn::radians) * reach * (1. + 1e-9)
     }
 
     fn sample(self, leaf: Leaf<'_>, t: f64) -> Solid {
-        let root = leaf.root.local;
-        let relative = root.inverse().compose(leaf.solid.pose);
         Solid {
-            pose: self.pose(root, t).compose(relative),
+            pose: self.pose(leaf.root.local, t).compose(leaf.relative),
             ..leaf.solid
         }
     }

@@ -159,3 +159,53 @@ fn sensor_crossing_is_queryable_without_blocking_motion() {
     assert_eq!(d.call("read.sweep", &args).unwrap()["value"], "Interior");
     assert_eq!(d.call("read.contact", &args).unwrap()["value"], "Clear");
 }
+
+#[test]
+fn a_finite_crossing_table_matches_the_frozen_room_and_can_be_rebaked() {
+    use blockloom_four_space::contact::Motion;
+    use glam::DVec4 as V;
+    // This control covers a fixed straight crossing on the center line.
+    // All offsets have to clear even the 24 cm grip at some instant.
+    let bake = |peg_w: i32, half_w: i32| {
+        (-120_i32..=120)
+            .map(|w| (w - peg_w).abs() >= half_w + 24)
+            .collect::<Vec<_>>()
+    };
+    let exercise = |room: &Space| {
+        let commands = [("Shaft".to_owned(), Motion::slide(V::X * 620.))];
+        (-120..=120)
+            .map(|w| {
+                let mut s = room
+                    .edited(
+                        "place",
+                        &json!({"object":"Shaft","x":-320,"y":0,"z":0,"w":w}),
+                    )
+                    .unwrap();
+                s.attempt(&commands, false, false)
+                    .unwrap()
+                    .is_none_or(|h| !h.kind.blocks())
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = level(false).scene;
+    let edited = initial
+        .edited(
+            "size",
+            &json!({"object":"Peg","hx":25,"hy":41,"hz":40,"hw":58}),
+        )
+        .unwrap()
+        .edited("place", &json!({"object":"Peg","x":0,"y":0,"z":0,"w":10}))
+        .unwrap();
+    let baseline = bake(0, 45);
+    assert_eq!(exercise(&initial), baseline);
+    let answers = exercise(&edited);
+    assert_eq!(answers, bake(10, 58));
+    assert_eq!(
+        baseline
+            .iter()
+            .zip(&answers)
+            .filter(|(a, b)| a != b)
+            .count(),
+        26
+    );
+}
