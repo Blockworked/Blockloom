@@ -522,6 +522,11 @@ impl Actor {
         self.verb("checkpoint_decision", &[PluginArg::from(fact), PluginArg::from(yes), PluginArg::from(no)]);
     }
 
+    /// Offers a dialogue choice if an imported observation shows this actor in the chosen state. The key selects the reply without changing the actor.
+    pub fn checkpoint_reply(&self, state: &str, choice: &str, answer: &str) {
+        self.verb("checkpoint_reply", &[PluginArg::from(state), PluginArg::from(choice), PluginArg::from(answer)]);
+    }
+
     /// Writes the living world down as it is now. Only needed when the project saves it on request.
     pub fn living_save(&self) {
         self.verb("living_save", &[]);

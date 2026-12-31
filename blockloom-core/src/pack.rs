@@ -384,6 +384,9 @@ impl GamePack {
                 spec.archive = false;
                 spec.import = false;
             }
+            if spec.scenario == crate::checkpoint_room::Scenario::Scene && !spec.import {
+                crate::checkpoint_room::scene::conceal(&mut project);
+            }
         }
         if project.systems.iter().any(|s| s.enabled) {
             pack = pack.max(PACK_SYSTEMS);
@@ -441,6 +444,16 @@ impl GamePack {
         }
         if let Some(spec) = &self.project.checkpoint {
             validate_native_physics(&self.project)?;
+            if self.project.actors.is_empty() {
+                return Err("Empty scene: add a square or ball and rebuild the game".into());
+            }
+            if spec.scenario == crate::checkpoint_room::Scenario::Scene && !spec.import {
+                let mut guarded = self.project.clone();
+                crate::checkpoint_room::scene::conceal(&mut guarded);
+                if guarded != self.project {
+                    return Err("Unprotected dialogue: rebuild the offline game".into());
+                }
+            }
             if !self.project.systems.is_empty()
                 || !self.plugins.is_empty()
                 || self.multiplayer_content.is_some()

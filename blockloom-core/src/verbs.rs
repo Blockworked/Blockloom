@@ -1844,6 +1844,32 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "checkpoint_reply",
+        label: "if recorded {state} offer {choice} reply {answer}",
+        category: "world",
+        section: "Checkpoint room",
+        purpose: "Offers a dialogue choice if an imported observation shows this actor in the chosen state. The key selects the reply without changing the actor.",
+        icon: "message-square",
+        args: &[
+            VerbArg {
+                name: "state",
+                ty: ArgType::Choice(&["visible", "hidden"]),
+                default: "visible",
+            },
+            VerbArg {
+                name: "choice",
+                ty: ArgType::Text,
+                default: "I saw it",
+            },
+            VerbArg {
+                name: "answer",
+                ty: ArgType::Text,
+                default: "I believe you.",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "living_save",
         label: "save the living world",
         category: "world",

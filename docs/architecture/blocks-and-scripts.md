@@ -80,7 +80,7 @@ read is about 0.5 us against 25 ns for `my x position` (release,
 
 ## Checkpoint commands
 
-A checkpoint project has one Controls actor. Each strand contains
+The bridge and supply starters have one Controls actor. Each strand contains
 `WhenKeyPressed` followed by a `checkpoint_command` or
 `checkpoint_decision` verb with literal choices. Q, W and E start as save, fork and switch. The native keys C, D, F,
 H, I, N, P, S, T and X stay reserved. One optional Rust system can add
@@ -122,6 +122,24 @@ other code and executable state. No guest runs at the cut. A command requests
 the same checked action as the keyboard and cannot grant permission, choose
 a receipt, bypass travel or issue a second payout. Ordinary games do not
 expose the checkpoint palette.
+
+### Checkpoint shapes and dialogue
+
+The scene opt-in supports up to 64 2D square and ball actors. A shape can
+be static or handle a letter followed by one literal action. **Show myself**,
+**hide myself** and **set color** edit the actor. Distinct actors can use
+the same letter to change their looks in one turn. **Say** sets the current
+line. A **checkpoint room** block can choose a history or evidence command.
+The same reserved letters apply. Use one handler per letter on each actor.
+Only shape edits may share a letter across actors.
+
+On a shape, **if recorded visible offer ... reply ...** offers a choice
+when the imported recording shows that particular actor. Choose **hidden**
+for the opposite test. Selecting the key checks permission and the pinned
+fact again. The turn stores the key for the line. It never copies the
+recorded shape into the present. Replies can contain up to 72 characters
+and choices up to 32. Scripts and other block sequences are unsupported
+in this mode. See the [lighthouse walkthrough](../checkpoint-forks.md#build-a-lighthouse-from-empty-2d).
 
 ## Playmode tests
 

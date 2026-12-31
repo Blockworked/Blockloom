@@ -2,7 +2,7 @@ use super::*;
 use blockloom_core::save;
 use std::fs;
 
-fn scratch() -> std::path::PathBuf {
+pub(super) fn scratch() -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("bridge-{}", blockloom_core::sync::new_session()));
     fs::create_dir(&path).unwrap();
     path

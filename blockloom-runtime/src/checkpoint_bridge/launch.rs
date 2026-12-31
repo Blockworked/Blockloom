@@ -61,14 +61,20 @@ impl Source {
 }
 
 // Recheck before admission, then again before projecting any historical data.
-pub(super) fn fence(
+pub(super) fn fence<S: Stage>(
     source: Option<Res<Source>>,
-    mut game: ResMut<Game>,
+    mut game: ResMut<Game<S>>,
     mut exit: MessageWriter<AppExit>,
     mut cameras: Query<&mut Camera>,
     mut controls: Query<&mut Control>,
     mut ghosts: Query<(&art::Ghost, &mut Transform, &mut Visibility), Without<ActorId>>,
-    mut crates: Query<&mut Visibility, (With<art::Cargo>, Without<art::Ghost>)>,
+    mut crates: Query<
+        &mut Visibility,
+        (
+            Or<(With<art::Cargo>, With<scene::Layer>)>,
+            Without<art::Ghost>,
+        ),
+    >,
     mut labels: Query<&mut Text2d>,
 ) {
     let Some(source) = source else { return };
@@ -206,9 +212,52 @@ pub(crate) fn sample(args: &[String], supply: bool) -> Result<(), String> {
 }
 
 fn start(args: &[String], key: &str, project: Project, source: Source) -> Result<(), String> {
+    let dir = project::data_dir().join("checkpoints").join(key);
     let bindings = checkpoint_room::bindings(&project)?;
     let spec = project.checkpoint.as_ref().unwrap();
-    let dir = project::data_dir().join("checkpoints").join(key);
+    if spec.scenario == Scenario::Scene {
+        let version = checkpoint_room::scene::version(&project)?;
+        let initial = scene::State::start(&project, &version)?;
+        return run(
+            args,
+            &dir.join(version),
+            &project,
+            source,
+            "Start",
+            initial.clone(),
+            |cut| cut.matches(&initial, &bindings),
+            |app, session| scene::install(app, session, &project),
+        );
+    }
+    let supply = spec.scenario == Scenario::Supply;
+    let mut room = Room::start();
+    room.project = project.id.clone();
+    if supply {
+        room.supply = Some(LivingRoom::new()?);
+    }
+    run(
+        args,
+        &dir,
+        &project,
+        source,
+        "Crossing",
+        room,
+        |cut| cut.project == project.id && cut.supply.is_some() == supply,
+        install,
+    )
+}
+
+fn run<S: Stage>(
+    args: &[String],
+    dir: &Path,
+    project: &Project,
+    source: Source,
+    name: &str,
+    initial: S,
+    matches: impl Fn(&S) -> bool,
+    mount: impl FnOnce(&mut App, Session<S>),
+) -> Result<(), String> {
+    let spec = project.checkpoint.as_ref().unwrap();
     let explicit = args.first().is_some_and(|s| s == "--new");
     let args = &args[usize::from(explicit)..];
     if !args.is_empty() && args[0] != "--batch" {
@@ -223,20 +272,13 @@ fn start(args: &[String], key: &str, project: Project, source: Source) -> Result
         return Err("Room permission changed: restart from the current project".into());
     }
     let mut session = if create {
-        let mut room = Room::start();
-        room.project = project.id.clone();
-        if spec.scenario == Scenario::Supply {
-            room.supply = Some(LivingRoom::new()?);
-        }
-        Session::create_if(&dir, "Crossing", room, || source.current(true))?
+        Session::create_if(dir, name, initial, || source.current(true))?
     } else {
-        Session::open(&dir).map_err(|e| format!("{e}. For a new profile use --new"))?
+        Session::open(dir).map_err(|e| format!("{e}. For a new profile use --new"))?
     };
     for b in session.branches() {
         for cut in b.checkpoints.iter().chain(b.head()) {
-            if cut.state.project != project.id
-                || cut.state.supply.is_some() != (spec.scenario == Scenario::Supply)
-            {
+            if !matches(&cut.state) {
                 return Err("Save belongs to another room: restore its matching profile".into());
             }
         }
@@ -258,17 +300,17 @@ fn start(args: &[String], key: &str, project: Project, source: Source) -> Result
     }
     let mut app = App::new();
     if args.is_empty() {
-        view::install(&mut app, &project.name);
+        view::install::<S>(&mut app, &project.name);
     }
     app.insert_resource(source);
-    install(&mut app, session);
-    app.world_mut().resource_mut::<Game>().bindings = bindings;
+    mount(&mut app, session);
+    app.world_mut().resource_mut::<Game<S>>().bindings = checkpoint_room::bindings(project)?;
     if args.is_empty() {
         if !app.run().is_success() {
             return Err("Room stopped: check the display and GPU".into());
         }
     } else {
-        batch(&mut app, &args[1..])?;
+        batch::<S>(&mut app, &args[1..])?;
     }
     Ok(())
 }

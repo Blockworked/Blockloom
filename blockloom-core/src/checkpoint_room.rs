@@ -1,6 +1,7 @@
 //! The authored room and its permissions. A project never carries a player history.
 
 mod rules;
+pub mod scene;
 pub use rules::*;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ pub enum Scenario {
     #[default]
     Bridge,
     Supply,
+    Scene,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

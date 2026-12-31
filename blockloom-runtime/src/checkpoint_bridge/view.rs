@@ -4,7 +4,7 @@ use bevy::{
 };
 
 #[derive(Resource, Default)]
-enum Prompt {
+pub(super) enum Prompt {
     #[default]
     Play,
     Fork(String),
@@ -13,7 +13,7 @@ enum Prompt {
     Bind,
 }
 
-pub(super) fn install(app: &mut App, name: &str) {
+pub(super) fn install<S: Stage>(app: &mut App, name: &str) {
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -29,11 +29,16 @@ pub(super) fn install(app: &mut App, name: &str) {
     .insert_resource(ClearColor(Color::srgb_u8(29, 30, 32)))
     .init_resource::<Prompt>()
     .add_systems(Startup, open)
-    .add_systems(Update, (keys.before(launch::fence), hud.after(turn)));
+    .add_systems(Update, keys::<S>.before(launch::fence::<S>));
+    if S::SCENE {
+        app.add_systems(Update, scene::hud.after(scene::turn));
+    } else {
+        app.add_systems(Update, hud.after(turn));
+    }
 }
 
 #[derive(Component)]
-enum Label {
+pub(super) enum Label {
     Title,
     Origin,
     Turn,
@@ -92,7 +97,7 @@ fn open(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     }
 }
 
-fn suggestion(game: &Game) -> String {
+pub(super) fn suggestion<S: Stage>(game: &Game<S>) -> String {
     let n = game.session.branches().len();
     if n <= 26 {
         char::from(b'A' + n as u8 - 1).to_string()
@@ -101,16 +106,16 @@ fn suggestion(game: &Game) -> String {
     }
 }
 
-fn confirm_binding(game: &mut Game, prompt: &mut Prompt) {
+fn confirm_binding<S: Stage>(game: &mut Game<S>, prompt: &mut Prompt) {
     match game.session.check_bind() {
         Ok(()) => *prompt = Prompt::Bind,
         Err(e) => game.error = Some(e),
     }
 }
 
-fn keys(
+fn keys<S: Stage>(
     mut events: MessageReader<KeyboardInput>,
-    mut game: ResMut<Game>,
+    mut game: ResMut<Game<S>>,
     mut prompt: ResMut<Prompt>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -194,7 +199,11 @@ fn keys(
                     .cloned()
                 {
                     changed_view = true;
-                    if cmd.command() == Some("bind") && game.archive.is_none() {
+                    if let Some(command) = cmd.command()
+                        && let Err(error) = game.allow_input(command)
+                    {
+                        game.error = Some(error);
+                    } else if cmd.command() == Some("bind") && game.archive.is_none() {
                         confirm_binding(&mut game, &mut prompt);
                     } else if cmd.command() == Some("delete") && game.archive.is_none() {
                         if let Some(next) = game.other(game.session.active().id) {
@@ -203,7 +212,7 @@ fn keys(
                             game.error = Some("Only one branch: save and fork first".into());
                         }
                     } else {
-                        match game.bound(cmd) {
+                        match game.bound(event.text.as_deref().unwrap_or_default(), cmd) {
                             Ok(change) => game.command = change,
                             Err(message) => game.error = Some(message),
                         }
@@ -223,6 +232,12 @@ fn keys(
                 }
                 let active = game.session.active();
                 match key {
+                    KeyF | Tab | KeyD if game.session.custody().bound() => {
+                        game.error = game
+                            .allow_input(if key == KeyF { "fork" } else { "switch" })
+                            .err();
+                    }
+                    KeyN | KeyC | KeyP | KeyT | KeyX | ArrowLeft | ArrowRight if S::SCENE => {}
                     KeyH => {
                         changed_view = true;
                         game.queue("archive");
@@ -363,7 +378,7 @@ fn hud(game: Res<Game>, prompt: Res<Prompt>, mut labels: Query<(&Label, &mut Tex
             describe(*id)
         ),
         Prompt::Bind => {
-            "This permanently ends forking, switching and deletion. Enter binds, Esc cancels."
+            "Binding permanently disables forks, switching and deletion. Enter binds, Esc cancels."
                 .into()
         }
         Prompt::Travel(id) => format!(

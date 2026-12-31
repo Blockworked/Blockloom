@@ -19,6 +19,7 @@ pub const ACTIONS: &[&str] = &["left", "right", "cut", "advance"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Binding {
     Command(String),
+    Scene(super::scene::Input),
     Decision {
         fact: String,
         yes: String,
@@ -30,7 +31,7 @@ impl Binding {
     pub fn command(&self) -> Option<&str> {
         match self {
             Self::Command(cmd) => Some(cmd),
-            Self::Decision { .. } => None,
+            Self::Decision { .. } | Self::Scene(_) => None,
         }
     }
 }
@@ -60,6 +61,9 @@ pub const COMMANDS: &[&str] = &[
 ];
 
 pub fn create(name: &str, spec: Spec) -> Result<Project, String> {
+    if spec.scenario == Scenario::Scene {
+        return Err("Authored scene: enable checkpoints on an existing 2D project".into());
+    }
     let mut project = Project::starter(name, Mode::TwoD);
     let mut actor = Actor::blank("Controls", Mode::TwoD);
     for (key, command) in [("q", "save"), ("w", "fork"), ("e", "switch")] {
@@ -139,6 +143,9 @@ pub fn bindings(project: &Project) -> Result<BTreeMap<String, Binding>, String> 
         || !project.global_dicts.is_empty()
     {
         return Err("Unsupported room state: use one stock 2D scene without physics, variables, plugins or other simulations".into());
+    }
+    if spec.scenario == Scenario::Scene {
+        return super::scene::bindings(project, spec);
     }
     if let [system] = project.systems.as_slice() {
         if !system.enabled
@@ -253,6 +260,9 @@ pub fn bindings(project: &Project) -> Result<BTreeMap<String, Binding>, String> 
 /// The one supported system is a straight-line Rust input binding. Reject residual code.
 pub fn prepare(project: &Project, dir: &Path) -> Result<Project, String> {
     validate(project)?;
+    if project.actors.is_empty() {
+        return Err("Empty scene: add a square or ball before Play or Build".into());
+    }
     let mut prepared = project.clone();
     if let Some(system) = prepared.systems.pop() {
         let path = dir.join(system.path);

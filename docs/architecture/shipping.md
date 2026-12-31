@@ -159,6 +159,14 @@ and assets built into the player. No player history or loose project files
 are copied. Archive reading and observation import stay off in the build
 unless the creator separately allows the archive in builds.
 
+An authored 2D scene with observation import disabled replaces the three
+recorded-reply arguments with their fingerprint. The reader rejects a
+denied pack that still contains a full reply. The fingerprint keeps the
+same family address across permission changes. A newly restricted build
+can reopen a head that selected a reply earlier without displaying the
+choice, answer or source. An already distributed offline player keeps
+its own grants.
+
 The editor pins the checked controls, grants, PID, project revision and
 editor session when queuing a build. A missing or replaced editor lock
 invalidates the request. A standalone build needs an unowned project.

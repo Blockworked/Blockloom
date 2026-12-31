@@ -1,7 +1,7 @@
 use super::*;
 
-impl Game {
-    pub(super) fn staged(&self) -> Option<&Room> {
+impl<S: Stage> Game<S> {
+    pub(super) fn staged(&self) -> Option<&S> {
         let to = self.session.custody().destination()?;
         if !self.session.ready() {
             return None;
@@ -13,7 +13,7 @@ impl Game {
         )
     }
 
-    pub(super) fn display(&self) -> &Room {
+    pub(super) fn display(&self) -> &S {
         self.archive
             .and_then(|r| self.session.inspect(r).ok())
             .unwrap_or(&self.session.head().state)
@@ -44,12 +44,32 @@ impl Game {
         if self.archive.is_some() && !matches!(cmd, "archive" | "close" | "import" | "key") {
             return Err("Read-only recording: close the archive to play".into());
         }
+        if self.session.custody().bound() && matches!(cmd, "fork" | "switch" | "delete") {
+            if cmd != "fork" && !self.session.custody().controlled() {
+                return Err("Input suspended: finish transit and acknowledge the landing".into());
+            }
+            return Err(BOUND.into());
+        }
+        if S::SCENE
+            && !matches!(cmd, "open" | "key" | "point" | "dialogue")
+            && !blockloom_core::checkpoint_room::scene::COMMANDS.contains(&cmd)
+        {
+            return Err("Unavailable command: use a scene key or history control".into());
+        }
         Ok(())
     }
 
-    pub(super) fn bound(&mut self, input: Binding) -> Result<Option<Change<Action>>, String> {
+    pub(super) fn bound(
+        &mut self,
+        key: &str,
+        input: Binding,
+    ) -> Result<Option<Change<Action>>, String> {
         match input {
             Binding::Command(cmd) => self.intent(&cmd),
+            Binding::Scene(input) => {
+                self.allow_input("dialogue")?;
+                scene::choose(self, key, input).map(Some)
+            }
             Binding::Decision { fact, yes, no } => {
                 self.allow_input("decision")?;
                 let note = self

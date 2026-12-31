@@ -1,8 +1,9 @@
-//! A stopped, turn-based native room. Only Room is authoritative. No Play world runs alongside it.
+//! Stopped native rooms. Only the selected head runs, with no second Play world.
 
 mod art;
 mod controls;
 pub(crate) mod launch;
+mod scene;
 use blockloom_core::checkpoint::{
     Access, Event as Accepted, Record,
     custody::{Phase, Transfer},
@@ -44,6 +45,7 @@ enum Action {
     Right,
     Break,
     Advance,
+    Scene(scene::Action),
 }
 
 impl Room {
@@ -194,6 +196,7 @@ impl Snapshot for Room {
 
     fn advance(&mut self, action: Action, at: Accepted) -> Result<(), String> {
         match action {
+            Action::Scene(_) => return Err("Invalid action: use the bridge controls".into()),
             Action::Advance => self
                 .supply
                 .as_mut()
@@ -238,10 +241,25 @@ impl Snapshot for Room {
 #[derive(Component, Default)]
 struct Control(Option<(BranchId, u64)>);
 
+trait Stage: Snapshot<Action = Action> + Send + Sync + Sized + 'static {
+    const SCENE: bool;
+    fn report(&self, game: &Game<Self>) -> serde_json::Value;
+}
+
+impl Stage for Room {
+    const SCENE: bool = false;
+
+    fn report(&self, _: &Game<Self>) -> serde_json::Value {
+        serde_json::json!(self)
+    }
+}
+
+const BOUND: &str = "Courier permanently bound: no forks, switching or deletion. Use T to travel.";
+
 #[derive(Resource)]
-struct Game {
+struct Game<S: Stage = Room> {
     revoked: bool,
-    session: Session<Room>,
+    session: Session<S>,
     command: Option<Change<Action>>,
     error: Option<String>,
     bookmark: Option<u64>,
@@ -249,8 +267,8 @@ struct Game {
     bindings: std::collections::BTreeMap<String, Binding>,
 }
 
-impl Game {
-    fn new(session: Session<Room>) -> Self {
+impl<S: Stage> Game<S> {
+    fn new(session: Session<S>) -> Self {
         let bookmark = session.active().checkpoints.last().map(|c| c.turn);
         Self {
             revoked: false,
@@ -280,6 +298,9 @@ impl Game {
     }
 
     fn fork(&self, name: String) -> Result<Change<Action>, String> {
+        if self.session.custody().bound() {
+            return Err(BOUND.into());
+        }
         let turn = self
             .bookmark
             .ok_or("No checkpoint: press S to save one first")?;
@@ -406,13 +427,13 @@ fn install(app: &mut App, session: Session<Room>) {
     app.insert_resource(Game::new(session))
         .init_resource::<PendingEffects>()
         .add_systems(Startup, spawn)
-        .add_systems(Update, (launch::fence, turn, art::stock).chain())
-        .add_systems(Last, launch::fence);
+        .add_systems(Update, (launch::fence::<Room>, turn, art::stock).chain())
+        .add_systems(Last, launch::fence::<Room>);
 }
 
-fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
+fn batch<S: Stage>(app: &mut App, steps: &[String]) -> Result<(), String> {
     for step in std::iter::once("open").chain(steps.iter().map(String::as_str)) {
-        let mut game = app.world_mut().resource_mut::<Game>();
+        let mut game = app.world_mut().resource_mut::<Game<S>>();
         game.error = None;
         game.allow_input(step.split('=').next().unwrap())?;
         let branch = |n: &str| {
@@ -427,7 +448,7 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
             ("open", "") => None,
             ("key", key) => {
                 let command = game.bindings.get(key).ok_or("Unknown input: use an authored key")?.clone();
-                game.bound(command)?
+                game.bound(key, command)?
             }
             ("depart", n) if !n.is_empty() => Some(game.depart(branch(n)?)?),
             ("left", "") => Some(Change::Play(Action::Left)),
@@ -465,7 +486,7 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
             .iter(world)
             .filter(|c| c.0.is_some())
             .count();
-        let game = world.resource::<Game>();
+        let game = world.resource::<Game<S>>();
         if let Some(error) = &game.error {
             return Err(error.clone());
         }
@@ -476,8 +497,8 @@ fn batch(app: &mut App, steps: &[String]) -> Result<(), String> {
             serde_json::json!({
                 "step":step, "branch":active.id, "name":active.name, "origin":active.origin,
                 "turn":game.session.head().turn, "checkpoint":game.bookmark,
-                "room":game.session.head().state, "actors":actors,
-                "archive":game.archive, "display":game.display(), "observation":game.session.observation(),
+                "room":game.session.head().state.report(game), "actors":actors,
+                "archive":game.archive, "display":game.display().report(game), "observation":game.session.observation(),
                 "phase":custody.phase(), "controlled":game.grant().is_some(), "controls":controls, "holder":custody.holder(),
                 "spendable":game.archive.is_none() && game.session.spendable(), "spent":custody.spent_at(),
                 "ready":game.session.ready(),
