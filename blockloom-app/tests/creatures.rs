@@ -76,7 +76,7 @@ fn a_family_is_made_varied_and_kept() {
     assert!(before["living"]["creatures"].is_null());
     let made = editor.run(
         "create_creature_family",
-        json!({"kit": "crawler", "name": "Moss"}),
+        json!({"starter": "crawler", "name": "Moss"}),
     );
     assert_eq!(made["family"], "moss");
     let living = editor.project()["living"].clone();
@@ -84,7 +84,7 @@ fn a_family_is_made_varied_and_kept() {
     assert_eq!(living["regions"].as_array().unwrap().len(), 1);
     assert!(
         editor
-            .refuse("create_creature_family", json!({"kit": "whale"}))
+            .refuse("create_creature_family", json!({"starter": "whale"}))
             .contains("Crawler")
     );
 
@@ -229,4 +229,51 @@ fn a_family_is_made_varied_and_kept() {
             .all(|r| r["each"].as_str().is_none_or(str::is_empty)),
         "{left:?}"
     );
+    a_family_names_its_kit_and_is_told_what_stays_plain(&editor);
+}
+
+/// No kit can be read here yet, so these say what the editor asks and tells,
+/// not what a kit looks like.
+fn a_family_names_its_kit_and_is_told_what_stays_plain(editor: &Editor) {
+    editor.run("create_creature_family", json!({"name": "Fen"}));
+    let bare = editor.run("check_creature_family", json!({"id": "fen"}));
+    let fen = || {
+        let mut all = editor.families().into_iter();
+        all.find(|f| f["id"] == "fen").unwrap()
+    };
+    let first = fen();
+    let foot = first["recipe"]["parts"].as_array().unwrap();
+    let foot = foot.iter().position(|p| p["id"] == "foot").unwrap();
+    let edit = |family: &Value| json!({"id": "fen", "family": family});
+    let mut family = first.clone();
+    family["recipe"]["parts"][foot]["wears"] = json!({"slot": "part/1", "function": "Support"});
+    let why = editor.refuse("edit_creature_family", edit(&family));
+    assert!(why.contains("the family has none"), "{why}");
+    family["recipe"]["kit"] =
+        json!({"family": "marsh", "profile": "Planar", "digest": "a".repeat(64)});
+    let why = editor.refuse("edit_creature_family", edit(&family));
+    assert!(why.contains("Smooth or Cubic"), "{why}");
+    family["recipe"]["kit"]["profile"] = json!("Smooth");
+    editor.run("edit_creature_family", edit(&family));
+    assert_eq!(fen(), family, "it is saved as written");
+
+    let check = editor.run("check_creature_family", json!({"id": "fen"}));
+    assert_eq!(check["ok"], true, "{check}");
+    assert_ne!(check["digest"], bare["digest"]);
+    assert_eq!(check["parts"], bare["parts"], "the body is the same");
+    let told = |list: &Value| -> Vec<String> {
+        let list = list.as_array().unwrap().iter().map(|w| w.to_string());
+        list.filter(|w| w.contains("creature kits")).collect()
+    };
+    assert_eq!(told(&check["warnings"]).len(), 1, "{check}");
+    assert_eq!(told(&bare["warnings"]), Vec::<String>::new());
+    let problems = editor.run("problems", json!({}));
+    assert_eq!(told(&problems).len(), 1, "{problems}");
+    let placed = editor.run("place_creature", json!({"id": "fen"}));
+    assert_eq!(told(&placed["warnings"]).len(), 1, "{placed}");
+
+    // Taken off again it is the recipe it was.
+    editor.run("edit_creature_family", edit(&first));
+    let check = editor.run("check_creature_family", json!({"id": "fen"}));
+    assert_eq!(check["digest"], bare["digest"]);
 }

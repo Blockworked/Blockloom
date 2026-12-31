@@ -674,7 +674,6 @@ pub(crate) fn spawn_together(
     );
     for actor in new {
         if done.is_ok() {
-            engine.arrived.insert(actor.id.clone());
             engine.spawned.insert(actor.id.clone(), actor);
         } else {
             forget_actor(commands, engine, &actor.id);

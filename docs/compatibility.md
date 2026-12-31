@@ -158,6 +158,11 @@ finite materials, and holds the recipe of everybody who was born, so editing a
 family never changes who is alive. A project without creatures is saved, sent
 and packed as before.
 
+The same protocol tells a guest the solid of every part besides its look. A family
+that wears a creature kit names the one edition inside its recipe, so a player from
+before there were kits refuses a save of one, and would show the family plain in a
+project. A family without a kit is named and saved as it was.
+
 The graph has no required gameplay mode. A player without compute can run
 the CPU visual or hide the effect, as selected on the graph. With a graph
 attached, gameplay reads zero for scene luminance and the manual post

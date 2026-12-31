@@ -2,13 +2,13 @@
 //! there yet (its kind, what it eats, a region, and rules to live by) comes
 //! with it. All of that is ordinary, and nothing that is there is changed.
 
-use super::kits::{Kit, Stuff};
 use super::recipe::{CreatureSpec, Family, Founders, is_name};
+use super::starters::{Starter, Stuff};
 use crate::living::id::Id;
 use crate::living::spec::{Datum, KindSpec, LivingSpec, RegionSpec, ResourceSpec, RuleSpec};
 use serde_json::json;
 
-/// What minds of the kits tell their region when they get to their food.
+/// What minds of the starters tell their region when they get to their food.
 const FEED: &str = "feed";
 
 /// An id out of a name somebody typed.
@@ -56,11 +56,11 @@ fn same(a: &str, b: &str) -> bool {
     }
 }
 
-/// Adds a family made from a kit and answers its id. It starts in `region`,
+/// Adds a family made from a starter and answers its id. It starts in `region`,
 /// or in the first there is.
 pub fn settle(
     spec: &mut LivingSpec,
-    kit: Kit,
+    starter: Starter,
     name: &str,
     stuff: &Stuff,
     region: Option<&str>,
@@ -110,7 +110,7 @@ pub fn settle(
             home.room.entry(resource.clone()).or_insert(room);
         }
     }
-    let mut family = kit.family(&id, &id, stuff);
+    let mut family = starter.family(&id, &id, stuff);
     let parents = family.recipe.breeding.parents;
     for rule in rules(spec, &id, stuff, &home, parents) {
         spec.rules.push(rule);
@@ -133,7 +133,7 @@ pub fn settle(
     Ok(id)
 }
 
-/// Rules a kit's family lives by: it eats, pays for its size, grows, mends,
+/// Rules a starter's family lives by: it eats, pays for its size, grows, mends,
 /// has young and gets old, and a new one turns up when too few are left. The
 /// ones about a place come only once.
 fn rules(spec: &LivingSpec, id: &str, stuff: &Stuff, home: &str, parents: u32) -> Vec<RuleSpec> {

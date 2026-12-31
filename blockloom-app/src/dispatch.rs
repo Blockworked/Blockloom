@@ -1050,7 +1050,7 @@ impl Backend {
             "create_creature_family" => to_json(commands::creatures::create_family(
                 state,
                 app,
-                arg(&args, "kit")?,
+                arg(&args, "starter")?,
                 arg(&args, "name")?,
                 arg(&args, "region")?,
                 arg(&args, "stuff")?,

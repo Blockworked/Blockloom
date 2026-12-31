@@ -45,7 +45,7 @@ side and dark on the other.
   and **Never changes** locks it.
 - **Moods** are what it does: rest, wander, go to something, get away from it,
   gather or go home, and what makes it change its mind. **Signals its region**
-  tells the living world, whose rules decide what comes of it. The kits signal
+  tells the living world, whose rules decide what comes of it. The starters signal
   `feed` when they get to an actor called Feeder.
 
 `speed` under **Gives** is how fast it walks, in millimetres a second, added up
@@ -53,6 +53,26 @@ over the parts it has. One that loses its feet slows down.
 
 **Looks like** dresses a part in the look of any actor of the scene. Physics
 keeps the plain solid.
+
+### Looks from a creature kit
+
+A family can name one edition of a creature kit, and its parts can wear slots of
+it. Copy a reference in the kit's editor and paste it into **Wears the kit** on
+the family, or into **Or wears the kit's** on a part, which fills in the slot and
+the function too.
+
+The edition is part of the recipe. Whoever was born with it keeps it, also when
+the kit is painted anew, and their young do too. Give the family the new edition
+for newcomers, and use the **remodel** step to bring somebody over.
+
+A look never changes how big a part is, what bumps into it or what it weighs. The
+kit is told the size and either has something that fits or doesn't. Where it
+doesn't, that part shows its plain solid and the game goes on. The check says so
+beforehand, and **While playing** says why. An edition whose files are gone is
+never replaced by a newer one.
+
+This version can name kits but can't read their files yet, so every part of a
+kit is still plain.
 
 ## Edits and who is alive
 

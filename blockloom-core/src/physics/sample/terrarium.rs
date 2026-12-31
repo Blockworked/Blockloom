@@ -2,16 +2,16 @@
 //! by segments, stilts on long legs, and lantern reeds that only grow tall
 //! in the light. One half of the box is bright and the other is not, so the
 //! same genes come out as different bodies. All of it is made with the same
-//! kits, rules and blocks the Creatures panel makes.
+//! starters, rules and blocks the Creatures panel makes.
 
 use super::super::genres::{body, finish, num, op, strand};
 use super::living::{act, join, key, label, read, write};
 use super::ways::{begin, solid};
 use crate::blocks::InstructionKind as K;
 use crate::components::ActorComponent;
-use crate::creature::kits::{Kit, Stuff};
 use crate::creature::recipe::{BodyNeed, Founders};
 use crate::creature::settle::settle;
+use crate::creature::starters::{Starter, Stuff};
 use crate::living::LivingSpec;
 use crate::living::spec::{Datum, RegionSpec};
 use crate::project::Project;
@@ -48,12 +48,12 @@ fn ecology() -> Result<LivingSpec, String> {
         spec.clock.seed,
     ) = (250, 240, 21);
     let stuff = Stuff::default();
-    for (kit, name) in [
-        (Kit::Crawler, "Mossback"),
-        (Kit::Strider, "Stilt"),
-        (Kit::Reed, "Lantern reed"),
+    for (starter, name) in [
+        (Starter::Crawler, "Mossback"),
+        (Starter::Strider, "Stilt"),
+        (Starter::Reed, "Lantern reed"),
     ] {
-        settle(&mut spec, kit, name, &stuff, None)?;
+        settle(&mut spec, starter, name, &stuff, None)?;
     }
     for family in &mut spec.creatures.as_mut().ok_or("no families")?.families {
         // The same line on the dark side, where it comes out differently.

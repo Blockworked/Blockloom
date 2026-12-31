@@ -21,7 +21,7 @@ use crate::vr_player::HeldPairs;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::components::ActorComponent;
-use blockloom_core::creature::body::{self, JOINT, Making};
+use blockloom_core::creature::body::{self, JOINT, Making, Wardrobe};
 use blockloom_core::creature::mind::{Does, Seen};
 use blockloom_core::creature::plan::Pose;
 use blockloom_core::creature::recipe::{HoldKind, Recipe, Role};
@@ -41,7 +41,7 @@ use blockloom_core::physics::spec::{BodyType, ColliderShape, ColliderSpec, Rigid
 use blockloom_core::project::Actor;
 use blockloom_core::scene::{Mode, Placement, Visual};
 use blockloom_core::vm::Effect;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// Bodies put together in one step.
@@ -96,11 +96,15 @@ struct Mind {
 /// A creature's body on screen.
 struct Stand {
     family: String,
+    /// The digest of its recipe.
+    version: String,
     owner: u64,
     revision: u64,
     plan: Arc<Plan>,
     recipe: Arc<Recipe>,
     pieces: BTreeMap<String, Piece>,
+    /// Why some of its parts wear their plain solids, by their paths.
+    plain: BTreeMap<String, String>,
     sound: Sound,
     /// Looks in a row that found something wrong, and why a part it has
     /// can't be shown.
@@ -126,6 +130,7 @@ enum Of {
     Part {
         who: u32,
         path: String,
+        plain: Option<String>,
     },
     /// A part that lifts the rest, so the whole body is put together anew
     /// with it.
@@ -167,6 +172,8 @@ pub(crate) struct Bodies {
     stood: BTreeMap<u32, Stood>,
     /// Whom minds look out for, by the name they use.
     sought: HashMap<String, Vec<String>>,
+    /// The editions and slots it was already told of that they can't be worn.
+    told: BTreeSet<(String, String)>,
 }
 
 /// One creature on screen, for the editor and tests.
@@ -265,6 +272,24 @@ impl Bodies {
                 line.sound = shown.sound;
             }
         }
+        for family in &mut report.families {
+            let stands = self.all.values().filter(|s| s.family == family.id);
+            let all: BTreeMap<_, _> = stands.flat_map(Stand::plainly).collect();
+            family.plain = (all.into_iter())
+                .map(|((_, slot), why)| format!("{slot}: {why}"))
+                .collect();
+        }
+        for up_close in (report.person.iter_mut()).filter_map(|p| p.creature.as_mut()) {
+            let stand = self.all.iter().find(|(who, _)| {
+                world.state().entities[**who as usize].id.short() == up_close.line.id
+            });
+            let Some((_, stand)) = stand else { continue };
+            for part in &mut up_close.parts {
+                if let Some(why) = stand.plain.get(&part.path) {
+                    part.plain.clone_from(why);
+                }
+            }
+        }
     }
 
     /// The scene went and took its actors along.
@@ -289,11 +314,34 @@ impl Bodies {
     }
 }
 
+impl Stand {
+    /// What it can't wear: the edition, the slot, and why.
+    fn plainly(&self) -> impl Iterator<Item = ((&str, &str), &String)> {
+        self.plain.iter().filter_map(|(path, why)| {
+            let part = &self.plan.parts[self.plan.find(path)?];
+            let wears = self.recipe.parts[part.part].wears.as_ref()?;
+            Some(((&*self.recipe.kit.as_ref()?.digest, &*wears.slot), why))
+        })
+    }
+}
+
+/// Whose body is built, and by which version of its recipe.
+#[derive(Clone, Copy)]
+struct Whose<'a> {
+    family: &'a str,
+    name: &'a str,
+    version: &'a str,
+    recipe: &'a Arc<Recipe>,
+    /// Nobody, while it isn't born yet.
+    id: Option<(&'a str, u64)>,
+}
+
 /// What building one body needs from the running game.
 struct Site<'a, 'w, 's> {
     engine: &'a mut Engine,
     commands: &'a mut Commands<'w, 's>,
     service: &'a dyn QueryService,
+    wardrobe: &'a dyn Wardrobe,
     ours: std::collections::HashSet<String>,
     /// What fell off and lies about. It gives way.
     debris: Vec<String>,
@@ -311,15 +359,20 @@ impl Site<'_, '_, '_> {
     }
 
     /// Puts parts into the run together, here and in the worlds that follow.
-    fn put(&mut self, new: Vec<Actor>, others: &[Actor]) -> Result<(), String> {
-        let news = new.iter().filter_map(|actor| {
-            let look = actor.visual()?.clone();
-            let place = actor.placement();
-            let made = shown_to_others(&actor.id, &actor.name, look, place).into();
-            Some(Effect::Arrive { made })
-        });
-        let news: Vec<Effect> = news.collect();
-        crate::world::spawn_together(self.commands, self.engine, Mode::ThreeD, new, others)?;
+    fn put(&mut self, new: Vec<Limb>, others: &[Actor]) -> Result<(), String> {
+        let (mut actors, mut solids, mut news) = (Vec::new(), Vec::new(), Vec::new());
+        for limb in new {
+            let actor = limb.actor;
+            if let Some(look) = actor.visual().cloned() {
+                let (solid, place) = (limb.solid.clone(), actor.placement());
+                let made = shown_to_others(&actor.id, &actor.name, look, solid, place).into();
+                news.push(Effect::Arrive { made });
+            }
+            solids.push((actor.id.clone(), limb.solid));
+            actors.push(actor);
+        }
+        crate::world::spawn_together(self.commands, self.engine, Mode::ThreeD, actors, others)?;
+        self.engine.arrived.extend(solids);
         self.news.extend(news);
         Ok(())
     }
@@ -402,33 +455,28 @@ impl Site<'_, '_, '_> {
     }
 }
 
-/// A part as a world sees it that only follows: its look and something to
-/// bump into. What moves it and holds it together stays with the host.
-pub(crate) fn shown_to_others(id: &str, name: &str, look: Visual, place: Placement) -> Actor {
-    let shape = match &look {
-        Visual::Cuboid { size, .. } => Some(ColliderShape::Box { size: *size }),
-        Visual::Sphere { radius, .. } => Some(ColliderShape::Sphere { radius: *radius }),
-        Visual::Capsule { radius, height, .. } => Some(ColliderShape::Capsule {
-            radius: *radius,
-            height: *height,
-            axis: blockloom_core::physics::spec::Axis::Y,
-        }),
-        _ => None,
-    };
+/// A part as a world sees it that only follows: its look, and the solid it
+/// is to bump into, whatever it looks like. What moves it and holds it
+/// together stays with the host.
+pub(crate) fn shown_to_others(
+    id: &str,
+    name: &str,
+    look: Visual,
+    solid: ColliderShape,
+    place: Placement,
+) -> Actor {
     let mut actor = Actor::new(name, look);
     actor.id = id.to_string();
     actor.components.set_placement(place);
-    if let Some(shape) = shape {
-        actor.components.insert(ActorComponent::Rigidbody {
-            rigidbody: RigidbodySpec {
-                body_type: BodyType::Kinematic,
-                ..Default::default()
-            },
-        });
-        actor.components.insert(ActorComponent::Collider {
-            collider: ColliderSpec::new(shape),
-        });
-    }
+    actor.components.insert(ActorComponent::Rigidbody {
+        rigidbody: RigidbodySpec {
+            body_type: BodyType::Kinematic,
+            ..Default::default()
+        },
+    });
+    actor.components.insert(ActorComponent::Collider {
+        collider: ColliderSpec::new(solid),
+    });
     actor
 }
 
@@ -449,13 +497,11 @@ fn has(creature: &Creature) -> Vec<(usize, u64)> {
         .collect()
 }
 
-/// Puts a whole body together where its feet are to stand.
-#[allow(clippy::too_many_arguments)]
+/// Puts a whole body together where its feet are to stand. A part's number is
+/// 0 while it is on trial.
 fn build(
     site: &mut Site,
-    family: &str,
-    name: &str,
-    recipe: &Arc<Recipe>,
+    whose: Whose,
     plan: &Arc<Plan>,
     parts: &[(usize, u64)],
     feet: Vec3,
@@ -466,11 +512,15 @@ fn build(
     let limbs = {
         let looks = looks(site.engine);
         Making {
-            recipe,
+            recipe: whose.recipe,
             plan,
-            family,
-            name,
+            family: whose.family,
+            name: whose.name,
             looks: &looks,
+            wardrobe: site.wardrobe,
+            version: whose.version,
+            who: whose.id,
+            numbers: parts,
         }
         .whole(&places, feet.to_array().into(), core_turn(turn))
     };
@@ -478,25 +528,30 @@ fn build(
         return Err(why);
     }
     let stance = body::stance(plan, &places);
-    let mut pieces = BTreeMap::new();
+    let (mut pieces, mut plain) = (BTreeMap::new(), BTreeMap::new());
     for (limb, (_, number)) in limbs.iter().zip(parts) {
+        let path = &plan.parts[limb.at].path;
+        if let Some(why) = &limb.plain {
+            plain.insert(path.clone(), why.clone());
+        }
         pieces.insert(
-            plan.parts[limb.at].path.clone(),
+            path.clone(),
             Piece {
                 actor: limb.actor.id.clone(),
                 number: *number,
             },
         );
     }
-    let actors = limbs.into_iter().map(|l| l.actor).collect();
-    site.put(actors, &[])?;
+    site.put(limbs, &[])?;
     Ok(Stand {
-        family: family.to_string(),
+        family: whose.family.to_string(),
+        version: whose.version.to_string(),
         owner: 0,
-        revision: 0,
+        revision: whose.id.map_or(0, |(_, revision)| revision),
         plan: plan.clone(),
-        recipe: recipe.clone(),
+        recipe: whose.recipe.clone(),
         pieces,
+        plain,
         sound: Sound::New(now),
         bad: 0,
         short: None,
@@ -509,14 +564,15 @@ fn build(
     })
 }
 
-/// Grows parts onto a body that stands. A part's holder has to stand first.
+/// Grows a part onto a body that stands and answers its actor, and why it is
+/// plain if it is. Its holder has to stand first. Its number is 0 on trial.
 fn attach(
     site: &mut Site,
     stand: &Stand,
-    name: &str,
-    at: usize,
+    whose: Whose,
+    (at, number): (usize, u64),
     places: &Query<&Transform, With<ActorId>>,
-) -> Result<Actor, String> {
+) -> Result<(String, Option<String>), String> {
     let plan = &stand.plan;
     let holder = plan.parts[at].parent.expect("a body never loses its first");
     let on = &stand
@@ -535,9 +591,13 @@ fn attach(
         Making {
             recipe: &stand.recipe,
             plan,
-            family: &stand.family,
-            name,
+            family: whose.family,
+            name: whose.name,
             looks: &looks,
+            wardrobe: site.wardrobe,
+            version: whose.version,
+            who: whose.id,
+            numbers: &[(at, number)],
         }
         .limb(at, on, pose(live))
     };
@@ -555,9 +615,9 @@ fn attach(
         .cloned()
         .ok_or("What it grows on has no body")?;
     body::stand(&mut other, pose(live));
-    let actor = limb.actor.clone();
-    site.put(vec![limb.actor], &[other])?;
-    Ok(actor)
+    let made = (limb.actor.id.clone(), limb.plain.clone());
+    site.put(vec![limb], &[other])?;
+    Ok(made)
 }
 
 /// Brings what is on screen up to what the world says, builds what waits to
@@ -613,6 +673,7 @@ pub(super) fn stage(
         engine: &mut engine,
         commands: &mut commands,
         service: &service,
+        wardrobe: &*open.wardrobe,
         news: Vec::new(),
     };
     site.remove(std::mem::take(&mut bodies.refused));
@@ -627,10 +688,22 @@ pub(super) fn stage(
         held.1 = bodies.groups();
     }
     effects.0.append(&mut site.news);
+    bodies.warn();
     bodies.publish(&world);
 }
 
 impl Bodies {
+    /// Tells of every look that can't be worn, once for its edition and slot.
+    fn warn(&mut self) {
+        for stand in self.all.values() {
+            for ((edition, slot), why) in stand.plainly() {
+                if self.told.insert((edition.to_string(), slot.to_string())) {
+                    tracing::warn!("{} wears plain solids for {slot}: {why}", stand.family);
+                }
+            }
+        }
+    }
+
     fn groups(&self) -> HashMap<String, Arc<Vec<String>>> {
         let mut out = HashMap::new();
         let mut group = |actors: Vec<String>| {
@@ -775,8 +848,13 @@ impl Bodies {
                 }
                 self.drop_stand(who, site);
             }
-            let name = &entity.name;
-            let family = &all.lines[creature.family as usize].id;
+            let whose = Whose {
+                family: &all.lines[creature.family as usize].id,
+                name: &entity.name,
+                version: &version.digest,
+                recipe: &version.recipe,
+                id: Some((entity.id.short(), creature.revision)),
+            };
             if let Some(stand) = self.all.get(&who) {
                 let changed = stand.revision != creature.revision
                     || !Arc::ptr_eq(&stand.recipe, &version.recipe)
@@ -786,7 +864,7 @@ impl Bodies {
                     stand.owner = entity.owner;
                     continue;
                 }
-                self.change(who, name, &creature, &version.recipe, site, places);
+                self.change(who, whose, &creature, site, places);
                 if self.all.contains_key(&who) {
                     self.all.get_mut(&who).expect("just read").owner = entity.owner;
                     continue;
@@ -815,9 +893,7 @@ impl Bodies {
                 };
                 match build(
                     site,
-                    family,
-                    name,
-                    &version.recipe,
+                    whose,
                     &creature.plan,
                     &has(&creature),
                     ground,
@@ -834,7 +910,6 @@ impl Bodies {
             match made {
                 Some(mut stand) => {
                     stand.owner = entity.owner;
-                    stand.revision = creature.revision;
                     stand.mind.losses = losses(&creature);
                     if let Some(stood) = stood {
                         (stand.mind, stand.walked) = (stood.mind, stood.walked);
@@ -890,9 +965,8 @@ impl Bodies {
     fn change(
         &mut self,
         who: u32,
-        name: &str,
+        whose: Whose,
         creature: &Creature,
-        recipe: &Arc<Recipe>,
         site: &mut Site,
         places: &Query<&Transform, With<ActorId>>,
     ) {
@@ -907,13 +981,16 @@ impl Bodies {
             .collect();
         let gone: BTreeMap<String, Piece> = gone
             .into_iter()
-            .filter_map(|path| stand.pieces.remove_entry(&path))
+            .filter_map(|path| {
+                stand.plain.remove(&path);
+                stand.pieces.remove_entry(&path)
+            })
             .collect();
         self.fall(who, &stand, gone, site);
         let now = has(creature);
         let at: Vec<usize> = now.iter().map(|(at, _)| *at).collect();
         let stance = body::stance(&creature.plan, &at);
-        let same = Arc::ptr_eq(&stand.recipe, recipe) && *stand.plan == *creature.plan;
+        let same = Arc::ptr_eq(&stand.recipe, whose.recipe) && *stand.plan == *creature.plan;
         let root = stand
             .pieces
             .get("")
@@ -929,15 +1006,10 @@ impl Bodies {
                 if stand.pieces.contains_key(path) {
                     continue;
                 }
-                match attach(site, &stand, name, at, places) {
-                    Ok(actor) => {
-                        stand.pieces.insert(
-                            path.clone(),
-                            Piece {
-                                actor: actor.id,
-                                number,
-                            },
-                        );
+                match attach(site, &stand, whose, (at, number), places) {
+                    Ok((actor, plain)) => {
+                        (stand.pieces).insert(path.clone(), Piece { actor, number });
+                        stand.plain.extend(plain.map(|why| (path.clone(), why)));
                         stand.sound = Sound::New(self.steps);
                     }
                     // It has the part all the same. There is no room to show
@@ -955,23 +1027,11 @@ impl Bodies {
         let turn = Quat::from_rotation_y(root.rotation.to_euler(EulerRot::YXZ).0);
         let old: Vec<String> = stand.pieces.values().map(|p| p.actor.clone()).collect();
         let ground = site.ground(feet, 0.5).unwrap_or(feet);
-        let family = stand.family.clone();
         let was = (stand.mind.clone(), stand.walked, stand.owner);
         site.remove(old);
-        match build(
-            site,
-            &family,
-            name,
-            recipe,
-            &creature.plan,
-            &now,
-            ground,
-            turn,
-            self.steps,
-        ) {
+        match build(site, whose, &creature.plan, &now, ground, turn, self.steps) {
             Ok(mut next) => {
                 (next.mind, next.walked, next.owner) = was;
-                next.revision = creature.revision;
                 self.all.insert(who, next);
             }
             Err(why) => {
@@ -1014,7 +1074,8 @@ impl Bodies {
                     revision,
                     path,
                 } => {
-                    let name = world.state().entities[*who as usize].name.clone();
+                    let entity = &world.state().entities[*who as usize];
+                    let (name, id) = (entity.name.clone(), entity.id.short().to_string());
                     let ready = self
                         .all
                         .get(who)
@@ -1023,6 +1084,13 @@ impl Bodies {
                     let Some(stand) = ready else { continue };
                     let Some(place) = stand.plan.find(path) else {
                         continue;
+                    };
+                    let whose = Whose {
+                        family: &stand.family,
+                        name: &name,
+                        version: &stand.version,
+                        recipe: &stand.recipe,
+                        id: Some((&id, *revision)),
                     };
                     let creature = &world.creatures().expect("still there").all[who];
                     let mut with = has(creature);
@@ -1034,42 +1102,45 @@ impl Bodies {
                         let Some(stood) = site.stood(stand, places) else {
                             continue;
                         };
-                        let (family, recipe, plan) = (
-                            stand.family.clone(),
-                            stand.recipe.clone(),
-                            stand.plan.clone(),
-                        );
-                        let owner = stand.owner;
+                        let plan = stand.plan.clone();
+                        let (family, version) = (stand.family.clone(), stand.version.clone());
+                        let (recipe, owner) = (stand.recipe.clone(), stand.owner);
+                        let whose = Whose {
+                            family: &family,
+                            version: &version,
+                            recipe: &recipe,
+                            name: &name,
+                            id: Some((&id, *revision)),
+                        };
                         // Its old body makes room. If the new one fails, it
                         // is put back as it was where it stood.
                         self.drop_stand(*who, site);
                         self.stood.insert(*who, stood.clone());
                         let feet = site.ground(stood.feet, 0.5).unwrap_or(stood.feet);
-                        build(
-                            site, &family, &name, &recipe, &plan, &with, feet, stood.turn,
-                            self.steps,
+                        build(site, whose, &plan, &with, feet, stood.turn, self.steps).map(
+                            |mut next| {
+                                (next.mind, next.walked, next.owner) =
+                                    (stood.mind, stood.walked, owner);
+                                Trial {
+                                    since: self.steps,
+                                    actors: next.pieces.values().map(|p| p.actor.clone()).collect(),
+                                    of: Of::Lift {
+                                        who: *who,
+                                        path: path.clone(),
+                                        stand: next.into(),
+                                    },
+                                }
+                            },
                         )
-                        .map(|mut next| {
-                            (next.mind, next.walked, next.owner) =
-                                (stood.mind, stood.walked, owner);
-                            Trial {
-                                since: self.steps,
-                                actors: next.pieces.values().map(|p| p.actor.clone()).collect(),
-                                of: Of::Lift {
-                                    who: *who,
-                                    path: path.clone(),
-                                    stand: next.into(),
-                                },
-                            }
-                        })
                     } else {
-                        attach(site, stand, &name, place, places).map(|actor| Trial {
+                        attach(site, stand, whose, (place, 0), places).map(|(actor, plain)| Trial {
                             since: self.steps,
                             of: Of::Part {
                                 who: *who,
                                 path: path.clone(),
+                                plain,
                             },
-                            actors: vec![actor.id],
+                            actors: vec![actor],
                         })
                     }
                 }
@@ -1077,14 +1148,20 @@ impl Bodies {
                     let all = world.creatures().expect("still there");
                     let version = all.at(born.family, born.version);
                     let family = all.lines[born.family as usize].id.clone();
-                    let recipe = version.recipe.clone();
+                    let whose = Whose {
+                        family: &family,
+                        name: &family,
+                        version: &version.digest,
+                        recipe: &version.recipe,
+                        id: None,
+                    };
                     let by = born.parents.first().and_then(|p| self.all.get(&p.who));
                     let by = by.and_then(|stand| {
                         let root = &stand.pieces.get("")?.actor;
                         let at = places.get(*site.engine.entities.get(root)?).ok()?;
                         Some(at.translation - Vec3::Y * stand.below)
                     });
-                    self.cradle(site, near, region, by, &family, &recipe, &born.genes, at)
+                    self.cradle(site, near, region, by, whose, &born.genes)
                 }
             };
             match made {
@@ -1099,20 +1176,17 @@ impl Bodies {
     }
 
     /// A first part by its parent, or where its region is.
-    #[allow(clippy::too_many_arguments)]
     fn cradle(
         &mut self,
         site: &mut Site,
         near: &Near,
         region: u32,
         by: Option<Vec3>,
-        family: &str,
-        recipe: &Arc<Recipe>,
+        whose: Whose,
         genes: &[i64],
-        want: u64,
     ) -> Result<Trial, String> {
-        let plan = Arc::new(Plan::grown(recipe, genes)?);
-        let (middle, turn) = near.stands(region, &Id::parse(family)?);
+        let plan = Arc::new(Plan::grown(whose.recipe, genes)?);
+        let (middle, turn) = near.stands(region, &Id::parse(whose.family)?);
         let mut why = "There is no ground to be born on".to_string();
         for nth in 0..8u8 {
             let round = Quat::from_rotation_y(f32::from(nth) * 2.4) * Vec3::X;
@@ -1121,19 +1195,8 @@ impl Bodies {
             let Some(ground) = site.ground(at, if by.is_some() { 1.0 } else { 4.0 }) else {
                 continue;
             };
-            match build(
-                site,
-                family,
-                family,
-                recipe,
-                &plan,
-                &[(0, 1)],
-                ground,
-                turn,
-                self.steps,
-            ) {
+            match build(site, whose, &plan, &[(0, 0)], ground, turn, self.steps) {
                 Ok(stand) => {
-                    let _ = want;
                     return Ok(Trial {
                         since: self.steps,
                         actors: stand.pieces.values().map(|p| p.actor.clone()).collect(),
@@ -1646,7 +1709,7 @@ pub(super) fn measure(
             };
             let held = match &trial.of {
                 Of::Birth(stand) | Of::Lift { stand, .. } => look.body(stand),
-                Of::Part { who, path } => match bodies.all.get(who) {
+                Of::Part { who, path, .. } => match bodies.all.get(who) {
                     None => Err("Its body is gone".to_string()),
                     Some(stand) => {
                         let place = stand.plan.find(path).expect("it was built from this");
@@ -1685,7 +1748,7 @@ pub(super) fn measure(
                 continue;
             }
             match trial.of {
-                Of::Part { who, path } => {
+                Of::Part { who, path, plain } => {
                     let Some((creature, _)) = world.recipe_of(who) else {
                         continue;
                     };
@@ -1700,6 +1763,7 @@ pub(super) fn measure(
                         actor: trial.actors[0].clone(),
                         number: part.number,
                     };
+                    stand.plain.extend(plain.map(|why| (path.clone(), why)));
                     stand.pieces.insert(path, piece);
                 }
                 Of::Lift {
@@ -1728,6 +1792,10 @@ pub(super) fn measure(
                     };
                     stand.revision = creature.revision;
                     stand.plan = creature.plan.clone();
+                    if let (Some(piece), Some(part)) = (stand.pieces.get_mut(""), creature.part(""))
+                    {
+                        piece.number = part.number;
+                    }
                     stand.owner = world.state().entities[next as usize].owner;
                     stand.sound = Sound::Yes;
                     bodies.all.insert(next, *stand);

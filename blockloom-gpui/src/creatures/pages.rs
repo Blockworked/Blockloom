@@ -1,8 +1,8 @@
 //! The panel drawn: its bar, its lists, its pictures and what each page
 //! shows.
 use super::*;
-use blockloom_core::creature::kits::Kit as Body;
 use blockloom_core::creature::propose::Measure;
+use blockloom_core::creature::starters::Starter as Body;
 
 /// What a button does.
 type Pressed = Box<dyn Fn(&mut CreaturesPanel, &mut Context<CreaturesPanel>)>;
@@ -221,7 +221,7 @@ impl CreaturesPanel {
         input.control.clone()
     }
 
-    fn kits() -> form::Options {
+    fn starters() -> form::Options {
         let mut out = vec![(String::new(), "New family".to_string())];
         out.extend(Body::ALL.map(|k| (k.name().to_string(), k.name().to_string())));
         out
@@ -261,11 +261,11 @@ impl CreaturesPanel {
                 }
             }
             "new" => {
-                if let Some(kit) = nth(&Self::kits()).filter(|k| !k.is_empty()) {
+                if let Some(starter) = nth(&Self::starters()).filter(|k| !k.is_empty()) {
                     self.finish_fields(cx);
                     self.ask(
                         "create_creature_family",
-                        json!({"kit": kit}),
+                        json!({"starter": starter}),
                         Some(Wait::Made),
                         cx,
                     );
@@ -391,7 +391,7 @@ impl CreaturesPanel {
             let open = self.open.clone().unwrap_or_default();
             self.combo("open", "Which family", &open, families, window, cx)
         });
-        let new = self.combo("new", "New family", "", Self::kits(), window, cx);
+        let new = self.combo("new", "New family", "", Self::starters(), window, cx);
         div()
             .flex()
             .flex_none()
@@ -962,6 +962,10 @@ impl CreaturesPanel {
                 words += &format!(", {} waiting for a real body", family.waiting);
             }
             left.push(self.line(words, "textDim").into_any_element());
+            for why in &family.plain {
+                let words = format!("Shows plain shapes for {why}");
+                left.push(self.line(words, "warning").into_any_element());
+            }
             for (n, member) in family.members.iter().enumerate() {
                 left.push(self.member(("creatures-one", n + 1000 * left.len()), member, cx));
             }
@@ -1106,6 +1110,10 @@ impl CreaturesPanel {
                 ),
             };
             out.push(self.line(words, tone).into_any_element());
+            if !part.plain.is_empty() {
+                let words = format!("It shows its plain shape. {}", part.plain);
+                out.push(self.line(words, "warning").into_any_element());
+            }
         }
         for (label, kin) in [
             ("Parents", &body.parents),

@@ -1,7 +1,9 @@
+mod dressed;
+
 use super::*;
 use crate::simulation::headless;
-use blockloom_core::creature::kits::{Kit, Stuff};
 use blockloom_core::creature::recipe::{BodyNeed, CreatureSpec, Family, Founders};
+use blockloom_core::creature::starters::{Starter, Stuff};
 use blockloom_core::living::spec::LivingSpec;
 use blockloom_core::project::Project;
 use blockloom_core::value::Evaluated;
@@ -33,8 +35,8 @@ fn slab(name: &str, lo: [f32; 3], hi: [f32; 3]) -> Actor {
     actor
 }
 
-fn family(kit: Kit, change: impl FnOnce(&mut Family)) -> Family {
-    let mut family = kit.family("mossback", "mossback", &Stuff::default());
+fn family(starter: Starter, change: impl FnOnce(&mut Family)) -> Family {
+    let mut family = starter.family("mossback", "mossback", &Stuff::default());
     family.starts = vec![Founders {
         id: "first".into(),
         region: "glade".into(),
@@ -149,12 +151,12 @@ fn sound(app: &App, one: &Shown) {
 }
 
 #[test]
-fn every_kit_stands_and_really_walks() {
-    for kit in Kit::ALL {
-        let mut app = game(meadow(family(kit, |_| {}), json!([])), None);
+fn every_starter_stands_and_really_walks() {
+    for starter in Starter::ALL {
+        let mut app = game(meadow(family(starter, |_| {}), json!([])), None);
         wait(&mut app, 1.0);
         let all = shown(&app);
-        assert_eq!(all.len(), 1, "{kit:?}");
+        assert_eq!(all.len(), 1, "{starter:?}");
         sound(&app, &all[0]);
         let root = actor_of(&all[0], "");
         let (mut far, mut was) = (0.0f32, at(&app, &root));
@@ -168,11 +170,11 @@ fn every_kit_stands_and_really_walks() {
                 let p = at(&app, actor);
                 assert!(
                     p.is_finite() && p.y > -0.5 && p.y < 4.0,
-                    "{kit:?} {path} is at {p}"
+                    "{starter:?} {path} is at {p}"
                 );
             }
         }
-        assert!(far > 1.5, "{kit:?} went {far} m");
+        assert!(far > 1.5, "{starter:?} went {far} m");
         let all = shown(&app);
         sound(&app, &all[0]);
         // What it says it walked is what it did.
@@ -186,7 +188,7 @@ fn every_kit_stands_and_really_walks() {
 
 #[test]
 fn a_leg_that_is_hit_falls_off_and_another_grows_back() {
-    let mut app = game(meadow(family(Kit::Crawler, |_| {}), json!([])), None);
+    let mut app = game(meadow(family(Starter::Crawler, |_| {}), json!([])), None);
     wait(&mut app, 1.0);
     let before = shown(&app).remove(0);
     let (leg, foot) = (
@@ -246,7 +248,7 @@ fn a_real_family_is_born_only_where_there_is_room() {
         f.recipe.breeding.rest = 0;
     };
     // Boxed in on every side, right at its own width.
-    let mut project = meadow(family(Kit::Reed, real), json!([]));
+    let mut project = meadow(family(Starter::Reed, real), json!([]));
     for (name, lo, hi) in [
         ("North", [-3.0, 0.0, -3.0], [3.0, 3.0, -0.8]),
         ("South", [-3.0, 0.0, 0.8], [3.0, 3.0, 3.0]),
@@ -280,7 +282,7 @@ fn a_real_family_is_born_only_where_there_is_room() {
     assert_eq!(count, 6 + shown(&app)[0].actors.len());
 
     // The same family in the open.
-    let mut app = game(meadow(family(Kit::Reed, real), json!([])), None);
+    let mut app = game(meadow(family(Starter::Reed, real), json!([])), None);
     wait(&mut app, 1.0);
     ask(&app, json!([{"do": "breed"}])).unwrap();
     assert_eq!(alive(&app), 1);
@@ -320,7 +322,7 @@ fn a_real_family_is_born_only_where_there_is_room() {
 fn a_saved_creature_comes_back_as_itself() {
     let dir = tempfile::tempdir().unwrap();
     let save = dir.path().join("slot.json");
-    let project = meadow(family(Kit::Strider, |_| {}), json!([]));
+    let project = meadow(family(Starter::Strider, |_| {}), json!([]));
     let mut app = game(project.clone(), Some(&save));
     wait(&mut app, 1.0);
     let whole = shown(&app)[0].actors.len();
@@ -345,7 +347,7 @@ fn a_saved_creature_comes_back_as_itself() {
 fn bodies_come_and_go_with_whoever_looks() {
     let mut app = game(
         meadow(
-            family(Kit::Crawler, |f| {
+            family(Starter::Crawler, |f| {
                 f.starts[0].count = 3;
             }),
             json!([]),
@@ -393,7 +395,7 @@ fn bodies_come_and_go_with_whoever_looks() {
 #[test]
 fn a_mind_goes_where_there_is_food_and_the_world_hears_of_it() {
     let mut project = meadow(
-        family(Kit::Strider, |f| {
+        family(Starter::Strider, |f| {
             f.starts[0].stock.insert("nectar".into(), 20);
             f.starts[0].stock.insert("shell".into(), 9);
             f.starts[0].grown = 99;
@@ -432,11 +434,11 @@ fn a_mind_goes_where_there_is_food_and_the_world_hears_of_it() {
 }
 
 #[test]
-fn every_kit_and_many_of_its_kin_hold_up_when_they_are_tried() {
-    for kit in Kit::ALL {
-        let family = family(kit, |_| {});
+fn every_starter_and_many_of_its_kin_hold_up_when_they_are_tried() {
+    for starter in Starter::ALL {
+        let family = family(starter, |_| {});
         let tried = trial::play(&family.recipe).unwrap();
-        assert!(tried.ok, "{kit:?}: {tried:?}");
+        assert!(tried.ok, "{starter:?}: {tried:?}");
         assert_eq!(tried.regrew, Some(true));
         let wish = blockloom_core::creature::propose::Wish {
             count: 3,
@@ -450,7 +452,7 @@ fn every_kit_and_many_of_its_kin_hold_up_when_they_are_tried() {
                 gene.value = *value;
             }
             let tried = trial::play(&recipe).unwrap();
-            assert!(tried.ok, "{kit:?} {:?}: {tried:?}", offer.genes);
+            assert!(tried.ok, "{starter:?} {:?}: {tried:?}", offer.genes);
         }
     }
 }

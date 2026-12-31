@@ -3,7 +3,7 @@
 use blockloom_core::creature::mind::{Cue, Does, Mood, Until};
 use blockloom_core::creature::propose::Measure;
 use blockloom_core::creature::recipe::{
-    Family, Founders, Gene, HoldKind, Num, PartSpec, Recipe, Role, Slot, Solid,
+    Family, Founders, Gene, HoldKind, KitRef, Num, PartSpec, Recipe, Role, Slot, Solid, Wears,
 };
 use serde_json::{Map, Value, json};
 
@@ -84,6 +84,11 @@ pub(super) enum Kind {
     /// `nectar 3, shell 1`.
     Amounts,
     Toggle,
+    /// The recipe's kit, as the reference that the kit's editor copies.
+    Kit,
+    /// A slot or a function of the kit. A reference that names a part says
+    /// both at once.
+    Worn,
     /// One of these: what is written, what is shown.
     Choice(Options),
 }
@@ -152,12 +157,76 @@ fn whole(label: &str, raw: &str) -> Result<i64, String> {
         .map_err(|_| format!("{label}: write a whole number"))
 }
 
+const REFERENCE: &str = "paste the reference that the kit's editor copies";
+
+/// A copied reference: `{"kit": {...}, "part": {"path", "function"}}`, or
+/// only what is in `kit`.
+fn reference(raw: &str) -> Result<(KitRef, Option<Wears>), String> {
+    let not = |_| format!("That is no reference to a kit: {REFERENCE}");
+    let value: Value = serde_json::from_str(raw).map_err(not)?;
+    let kit = value.get("kit").unwrap_or(&value).clone();
+    let kit: KitRef = serde_json::from_value(kit).map_err(not)?;
+    if kit.digest.is_empty() {
+        return Err(format!("That reference names no edition: {REFERENCE}"));
+    }
+    let word = |key: &str| Some(value.get("part")?.get(key)?.as_str()?.to_string());
+    let part = word("path").map(|slot| Wears {
+        slot,
+        function: word("function").unwrap_or_default(),
+    });
+    Ok((kit, part))
+}
+
+/// Sets something a recipe leaves out when it has none.
+fn set(doc: &mut Value, above: &str, key: &str, value: Option<Value>) -> Result<(), String> {
+    let above = doc.pointer_mut(above).and_then(Value::as_object_mut);
+    let above = above.ok_or("That is gone already")?;
+    match value {
+        Some(value) => above.insert(key.into(), value),
+        None => above.remove(key),
+    };
+    Ok(())
+}
+
+/// Writes what a part wears. Without a slot and a function it wears nothing.
+fn wear(doc: &mut Value, path: &str, raw: &str) -> Result<(), String> {
+    let (part, key) = path.rsplit_once("/wears/").ok_or("That field is nowhere")?;
+    let old = doc.pointer(&format!("{part}/wears")).cloned();
+    let mut wears = old.unwrap_or_else(|| json!(Wears::default()));
+    if raw.starts_with('{') {
+        let (kit, worn) = reference(raw)?;
+        let worn = worn.ok_or("That reference names no part: copy it with one picked")?;
+        match doc.pointer("/recipe/kit") {
+            Some(own) if *own != json!(kit) => {
+                return Err(
+                    "That part is of another kit or edition: give the whole family that one first"
+                        .into(),
+                );
+            }
+            _ => set(doc, "/recipe", "kit", Some(json!(kit)))?,
+        }
+        wears = json!(worn);
+    } else {
+        wears[key] = json!(raw);
+    }
+    let bare = wears == json!(Wears::default());
+    set(doc, part, "wears", (!bare).then_some(wears))
+}
+
 /// Writes what was typed or picked at a field's place.
 pub(super) fn write(doc: &mut Value, field: &Field, raw: &str) -> Result<(), String> {
     let (raw, label) = (raw.trim(), field.label);
     let split = || raw.split(',').map(str::trim).filter(|t| !t.is_empty());
     let num = |text: &str| json!(Num::parse(text));
     let value = match &field.kind {
+        Kind::Kit => {
+            let kit = match raw {
+                "" => None,
+                raw => Some(json!(reference(raw)?.0)),
+            };
+            return set(doc, "/recipe", "kit", kit);
+        }
+        Kind::Worn => return wear(doc, &field.path, raw),
         Kind::Text | Kind::Choice(_) => json!(raw),
         Kind::Toggle => json!(raw == "true"),
         Kind::Whole => json!(whole(label, raw)?),
@@ -536,6 +605,16 @@ pub(super) fn rows(
                     Kind::Choice(parts.collect()),
                     "",
                 ),
+                Row::Field(Field {
+                    path: "/recipe/kit".into(),
+                    label: "Wears the kit",
+                    kind: Kind::Kit,
+                    value: recipe
+                        .kit
+                        .as_ref()
+                        .map_or_else(String::new, |k| json!(k).to_string()),
+                    empty: "Paste a kit's reference",
+                }),
                 head("Having young"),
                 one(
                     "recipe/breeding/parents",
@@ -593,6 +672,8 @@ pub(super) fn rows(
             out.extend([
                 one("color", "Color", Kind::Text, "#RRGGBB"),
                 one("look", "Looks like", Kind::Choice(looks), ""),
+                one("wears/slot", "Or wears the kit's", Kind::Worn, "part/1"),
+                one("wears/function", "Which is its", Kind::Worn, "Support"),
                 one("density", "Kilograms a cubic metre", Kind::Whole, ""),
             ]);
             if part.id != recipe.root {
@@ -777,10 +858,10 @@ pub(super) fn measured(measures: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blockloom_core::creature::kits::{Kit, Stuff};
+    use blockloom_core::creature::starters::{Starter, Stuff};
 
     fn family() -> Family {
-        let mut family = Kit::Crawler.family("moss", "moss", &Stuff::default());
+        let mut family = Starter::Crawler.family("moss", "moss", &Stuff::default());
         family.starts = vec![Founders::default()];
         family
     }
@@ -799,8 +880,8 @@ mod tests {
 
     #[test]
     fn writing_what_a_field_says_changes_nothing() {
-        for kit in Kit::ALL {
-            let family = kit.family("one", "one", &Stuff::default());
+        for starter in Starter::ALL {
+            let family = starter.family("one", "one", &Stuff::default());
             let doc = open(&family);
             let found = all(&doc, &family);
             assert!(found.len() > 100, "{}", found.len());
@@ -848,6 +929,60 @@ mod tests {
             parse(&doc).unwrap().recipe.parts[leg].solid,
             Solid::Ball { .. }
         ));
+    }
+
+    #[test]
+    fn a_kit_is_pasted_worn_and_taken_off_again() {
+        let family = family();
+        let mut doc = open(&family);
+        let field = |doc: &Value, path: &str| {
+            let family = parse(doc).unwrap();
+            let found = all(doc, &family).into_iter().find(|f| f.path == path);
+            found.unwrap_or_else(|| panic!("no {path}"))
+        };
+        let foot = family.recipe.part("foot").unwrap();
+        let (kit, slot, function) = (
+            "/recipe/kit",
+            format!("/recipe/parts/{foot}/wears/slot"),
+            format!("/recipe/parts/{foot}/wears/function"),
+        );
+        let copied = |digit: &str| {
+            json!({
+                "kit": {"family": "marsh", "profile": "Smooth", "digest": digit.repeat(64)},
+                "part": {"family": "marsh", "path": "part/1", "function": "Support"},
+            })
+            .to_string()
+        };
+        // Pasted on a part it gives the family its kit as well.
+        let at = field(&doc, &slot);
+        write(&mut doc, &at, &copied("a")).unwrap();
+        let next = parse(&doc).unwrap().recipe;
+        assert_eq!(next.check(), []);
+        assert_eq!(next.kit.as_ref().unwrap().digest, "a".repeat(64));
+        let worn = next.parts[foot].wears.as_ref().unwrap();
+        assert_eq!((&*worn.slot, &*worn.function), ("part/1", "Support"));
+        for path in [kit, &*slot, &*function] {
+            let (at, mut same) = (field(&doc, path), doc.clone());
+            write(&mut same, &at, &at.value).unwrap();
+            assert_eq!(same, doc, "{path}");
+        }
+        // A part of another edition doesn't change the family's.
+        let refused = write(&mut doc, &at, &copied("b")).unwrap_err();
+        assert!(refused.contains("another kit or edition"), "{refused}");
+        let of = field(&doc, kit);
+        write(&mut doc, &of, &copied("b")).unwrap();
+        assert_eq!(
+            parse(&doc).unwrap().recipe.kit.unwrap().digest,
+            "b".repeat(64)
+        );
+        assert!(write(&mut doc, &of, "marsh").unwrap_err().contains("paste"));
+        // Taken off, the recipe is what it was.
+        for path in [&*slot, &*function, kit] {
+            let at = field(&doc, path);
+            write(&mut doc, &at, "").unwrap();
+        }
+        assert_eq!(doc, open(&family));
+        assert_eq!(parse(&doc).unwrap().recipe.digest(), family.recipe.digest());
     }
 
     #[test]

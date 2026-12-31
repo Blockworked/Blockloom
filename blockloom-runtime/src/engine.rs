@@ -8,6 +8,7 @@
 use crate::watched::{Dirt, Watched};
 use bevy::prelude::*;
 use blockloom_core::components::CameraAttach;
+use blockloom_core::physics::spec::ColliderShape;
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::save::SaveData;
 use blockloom_core::scene::Mode;
@@ -604,8 +605,8 @@ pub struct Engine {
     /// rest of the runtime asks one question to find any actor at all.
     pub spawned: Watched<Actor>,
     /// Those of them the host put together by itself, like the parts of a
-    /// creature.
-    pub arrived: HashSet<String>,
+    /// creature, and the solid each is to a world that follows this one.
+    pub arrived: HashMap<String, ColliderShape>,
     /// Authored actors as `set property` left them this run, looked up
     /// before the document. Cleared on every rebuild.
     live: Watched<Actor>,

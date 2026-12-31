@@ -23,6 +23,8 @@ pub struct FamilyLine {
     pub waiting: usize,
     /// Heaps of what fell off, lying about.
     pub remains: usize,
+    /// Slots of its kit that bodies on screen can't wear, and why.
+    pub plain: Vec<String>,
     pub members: Vec<MemberLine>,
 }
 
@@ -84,6 +86,8 @@ pub struct PartLine {
     pub left: u32,
     /// Why physics wouldn't have it.
     pub trouble: String,
+    /// Why it wears its plain solid, when it should wear its kit.
+    pub plain: String,
 }
 
 impl Words<'_> {
@@ -196,6 +200,7 @@ impl Words<'_> {
                             };
                             format!("{}{over}", b.why)
                         }),
+                        plain: String::new(),
                     }
                 })
                 .collect(),

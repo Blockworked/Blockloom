@@ -193,6 +193,36 @@ pub struct Recipe {
     pub genes: Vec<Gene>,
     pub breeding: Breeding,
     pub mind: MindSpec,
+    /// The one edition of a creature kit that its parts may wear. It is part
+    /// of the recipe, so another edition is another version and everybody
+    /// keeps the looks they were born with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kit: Option<KitRef>,
+}
+
+/// One edition of a kit of looks, named by what is in it. Nobody looks for a
+/// newer one: an edition that is gone leaves the plain solids.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KitRef {
+    /// The kit's own family. It has nothing to do with [`Family::id`].
+    pub family: String,
+    pub profile: String,
+    /// SHA-256 of the edition, in small hex digits.
+    pub digest: String,
+}
+
+/// The kinds of kit that have a volume, so a body can wear them.
+pub const PROFILES: [&str; 2] = ["Smooth", "Cubic"];
+
+/// What of its kit a part wears.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wears {
+    /// The kit's name for it, such as `part/1`.
+    pub slot: String,
+    /// The kit's word for what it does, such as `Support`.
+    pub function: String,
 }
 
 impl Default for Recipe {
@@ -204,6 +234,7 @@ impl Default for Recipe {
             genes: Vec::new(),
             breeding: Breeding::default(),
             mind: MindSpec::default(),
+            kit: None,
         }
     }
 }
@@ -394,6 +425,10 @@ pub struct PartSpec {
     /// The solid stays what physics sees.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub look: String,
+    /// The slot of the recipe's kit that is worn instead. Again the solid
+    /// stays what physics sees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wears: Option<Wears>,
     /// Kilograms a cubic metre.
     pub density: i64,
     pub hold: Hold,
@@ -421,6 +456,7 @@ impl Default for PartSpec {
             solid: Solid::default(),
             color: "#8FA36B".to_string(),
             look: String::new(),
+            wears: None,
             density: 200,
             hold: Hold::default(),
             cost: BTreeMap::new(),
@@ -644,6 +680,32 @@ impl Recipe {
                 "Its first part isn't one of its parts: pick which one it begins with".into(),
             );
         }
+        if let Some(kit) = &self.kit {
+            if kit.family.trim().is_empty() {
+                bad(
+                    "kit".into(),
+                    "It names no kit family: paste the reference that the kit's editor copies"
+                        .into(),
+                );
+            }
+            if !PROFILES.contains(&kit.profile.as_str()) {
+                bad(
+                    "kit".into(),
+                    format!(
+                        "A body can't wear the profile \"{}\": use an edition that is {}",
+                        kit.profile,
+                        PROFILES.join(" or ")
+                    ),
+                );
+            }
+            let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+            if kit.digest.len() != 64 || !kit.digest.bytes().all(hex) {
+                bad(
+                    "kit".into(),
+                    "Its digest isn't 64 small hex digits: paste the reference that the kit's editor copies".into(),
+                );
+            }
+        }
         let known = |num: &Num| match num {
             Num::Is(_) => true,
             Num::Gene(gene) => self.gene(gene).is_some(),
@@ -669,6 +731,28 @@ impl Recipe {
                             "A side of it may be {least} to {most} mm: keep it from 10 to {LONGEST}"
                         ),
                     );
+                }
+            }
+            if let Some(wears) = &part.wears {
+                if self.kit.is_none() {
+                    bad(
+                        place.clone(),
+                        "It wears a slot of a kit and the family has none: give the family its kit, or clear the slot".into(),
+                    );
+                }
+                if !part.look.trim().is_empty() {
+                    bad(
+                        place.clone(),
+                        "It wears a slot and looks like an actor too: clear one of them".into(),
+                    );
+                }
+                for (what, text) in [("slot", &wears.slot), ("function", &wears.function)] {
+                    if text.trim().is_empty() {
+                        bad(
+                            place.clone(),
+                            format!("What it wears has no {what}: write the kit's own word for it"),
+                        );
+                    }
                 }
             }
             if !(1..=20_000).contains(&part.density) {

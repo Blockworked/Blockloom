@@ -4,7 +4,7 @@ use super::mind::{Cue, Does, MindSpec, Mood, Until};
 use super::recipe::*;
 use std::collections::BTreeMap;
 
-/// What a kit's parts are made of, by resource.
+/// What a starter's parts are made of, by resource.
 #[derive(Debug, Clone)]
 pub struct Stuff {
     /// What it eats, and soft parts are made of.
@@ -26,7 +26,7 @@ impl Default for Stuff {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kit {
+pub enum Starter {
     /// A low body with more and more segments, each on two short legs.
     Crawler,
     /// A small body high on long legs, with a neck and eyes.
@@ -35,14 +35,14 @@ pub enum Kit {
     Reed,
 }
 
-impl Kit {
-    pub const ALL: [Kit; 3] = [Kit::Crawler, Kit::Strider, Kit::Reed];
+impl Starter {
+    pub const ALL: [Starter; 3] = [Starter::Crawler, Starter::Strider, Starter::Reed];
 
     pub fn name(self) -> &'static str {
         match self {
-            Kit::Crawler => "Crawler",
-            Kit::Strider => "Strider",
-            Kit::Reed => "Reed",
+            Starter::Crawler => "Crawler",
+            Starter::Strider => "Strider",
+            Starter::Reed => "Reed",
         }
     }
 
@@ -58,9 +58,9 @@ impl Kit {
             name: String::new(),
             kind: kind.to_string(),
             recipe: match self {
-                Kit::Crawler => crawler(stuff),
-                Kit::Strider => strider(stuff),
-                Kit::Reed => reed(stuff),
+                Starter::Crawler => crawler(stuff),
+                Starter::Strider => strider(stuff),
+                Starter::Reed => reed(stuff),
             },
             ..Default::default()
         }

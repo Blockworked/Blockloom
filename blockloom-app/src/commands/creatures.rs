@@ -6,18 +6,19 @@
 use super::{auto_save, emit, lock, project_dir, push_undo, set_living_world, sync_runtime};
 use crate::AppHandle;
 use crate::state::{AppState, SharedState};
-use blockloom_core::creature::body::Making;
+use blockloom_core::creature::body::{self, Making};
 use blockloom_core::creature::draw::outlines;
-use blockloom_core::creature::kits::{Kit, Stuff};
 use blockloom_core::creature::plan::{Plan, Quat, Vec3};
 use blockloom_core::creature::propose::{self, Finding, Is, Offer, Wish};
 use blockloom_core::creature::recipe::{Family, Recipe, is_name};
-use blockloom_core::creature::settle;
+use blockloom_core::creature::starters::{Starter, Stuff};
+use blockloom_core::creature::{settle, wardrobe};
 use blockloom_core::living::LivingSpec;
 use blockloom_core::project::Project;
 use blockloom_core::scene::Mode;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const NO_PROJECT: &str = "No project is open: open or create one on the Dashboard";
 const GONE: &str = "That variant is gone: ask for some again";
@@ -37,12 +38,17 @@ pub(crate) struct Nursery {
 
 /// What is wrong with the creatures of a project, for the Problems panel.
 /// The rest comes with the living world's own.
-pub(crate) fn troubles(project: &Project) -> Vec<(&'static str, String)> {
+pub(crate) fn troubles(project: &Project, dir: Option<&Path>) -> Vec<(&'static str, String)> {
     let Some(creatures) = &project.living.creatures else {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let wardrobe = wardrobe::open(dir);
     for family in &creatures.families {
+        for (part, why) in body::fitting(family, &*wardrobe) {
+            let line = format!("{}: {part} shows its plain shape. {why}", family.title());
+            out.push(("warning", line));
+        }
         for part in family.recipe.parts.iter().filter(|p| !p.look.is_empty()) {
             let look = part.look.trim();
             let worn = (project.scenes.iter())
@@ -97,25 +103,25 @@ fn edit<T>(
     Ok((out, check.warnings))
 }
 
-/// `create-creature-family`: a family from a kit, with whatever it needs to
+/// `create-creature-family`: a family from a starter, with whatever it needs to
 /// live that isn't there yet.
 pub(crate) fn create_family(
     state: &SharedState,
     app: &AppHandle,
-    kit: Option<String>,
+    starter: Option<String>,
     name: Option<String>,
     region: Option<String>,
     stuff: Option<[String; 3]>,
 ) -> Result<Value, String> {
-    let kit = match kit.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-        None => Kit::Crawler,
-        Some(text) => Kit::named(text).ok_or_else(|| {
-            let all: Vec<&str> = Kit::ALL.iter().map(|k| k.name()).collect();
-            format!("There is no kit \"{text}\": pick {}", all.join(", "))
+    let starter = match starter.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        None => Starter::Crawler,
+        Some(text) => Starter::named(text).ok_or_else(|| {
+            let all: Vec<&str> = Starter::ALL.iter().map(|k| k.name()).collect();
+            format!("There is no starter \"{text}\": pick {}", all.join(", "))
         })?,
     };
     let name = name.filter(|n| !n.trim().is_empty());
-    let name = name.unwrap_or_else(|| kit.name().to_string());
+    let name = name.unwrap_or_else(|| starter.name().to_string());
     let stuff = stuff.map_or_else(Stuff::default, |[food, hard, feeder]| Stuff {
         food,
         hard,
@@ -123,7 +129,7 @@ pub(crate) fn create_family(
     });
     let region = region.filter(|r| !r.trim().is_empty());
     let (id, warnings) = edit(state, app, |spec| {
-        settle::settle(spec, kit, &name, &stuff, region.as_deref())
+        settle::settle(spec, starter, &name, &stuff, region.as_deref())
     })?;
     Ok(json!({"family": id, "warnings": warnings}))
 }
@@ -230,6 +236,9 @@ pub(crate) fn check_family(state: &SharedState, id: String) -> Result<Value, Str
             list.push(problem.message);
         }
     }
+    let wardrobe = wardrobe::open(s.project_dir());
+    let plain = body::fitting(family, &*wardrobe).into_iter();
+    warnings.extend(plain.map(|(part, why)| format!("{part} shows its plain shape. {why}")));
     let genes = family.recipe.genes();
     let (measures, findings) = propose::look(&family.recipe, &genes, &[]);
     let (parts, outlines) = body(&family.recipe, &genes);
@@ -433,6 +442,7 @@ pub(crate) fn place(
     let title = family.title();
     let name = scene.unique_actor_name(name.as_deref().map_or(title.trim(), str::trim));
     let all: Vec<usize> = (0..plan.parts.len()).collect();
+    let (version, wardrobe) = (recipe.digest(), wardrobe::open(s.project_dir()));
     let limbs = {
         let looks = |look: &str| {
             let mut actors = scene.actors.iter();
@@ -445,6 +455,10 @@ pub(crate) fn place(
             family: &family.id,
             name: &name,
             looks: &looks,
+            wardrobe: &*wardrobe,
+            version: &version,
+            who: None,
+            numbers: &[],
         }
         .whole(
             &all,
@@ -452,6 +466,9 @@ pub(crate) fn place(
             Quat::from_rotation_y(turn.unwrap_or(0.0).to_radians()),
         )
     };
+    let mut plain: Vec<String> = limbs.iter().filter_map(|l| l.plain.clone()).collect();
+    plain.sort_unstable();
+    plain.dedup();
     let mut ids = Vec::new();
     for limb in limbs {
         let mut actor = limb.actor;
@@ -466,7 +483,7 @@ pub(crate) fn place(
     auto_save(&mut s);
     sync_runtime(&mut s);
     emit(app, &mut s);
-    Ok(json!({"actor": ids.first(), "actors": ids}))
+    Ok(json!({"actor": ids.first(), "actors": ids, "warnings": plain}))
 }
 
 fn pick(

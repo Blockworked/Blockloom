@@ -4,7 +4,7 @@
 //! of them is special afterwards, so one can be kept as a plain prefab.
 
 use super::plan::{Plan, Pose};
-use super::recipe::{HoldKind, PartSpec, Recipe, Solid};
+use super::recipe::{Family, HoldKind, KitRef, Recipe, Role, Solid};
 use crate::components::ActorComponent;
 use crate::nav::agent::PathfinderSpec;
 use crate::physics::controller::CharacterControllerSpec;
@@ -16,6 +16,7 @@ use crate::physics::spec::{
 use crate::project::Actor;
 use crate::scene::{Mode, Visual};
 use glam::{EulerRot, Quat, Vec3};
+use std::collections::BTreeSet;
 
 /// What the joint of every part is called.
 pub const JOINT: &str = "hold";
@@ -70,6 +71,47 @@ pub fn speed(plan: &Plan, recipe: &Recipe, has: &[usize]) -> f32 {
     (sum.get(SPEED).copied().unwrap_or(0) as f32 / 1000.0).clamp(0.0, 20.0)
 }
 
+// ─── Looks ──────────────────────────────────────────────────────────────────
+
+/// One part that wants a look from its family's kit.
+///
+/// `family`, `version`, `who`, `revision`, `path` and `number` are for
+/// messages. A body on trial has no owner yet and keeps its actors once it is
+/// born, so no answer may turn on them.
+#[derive(Debug, Clone)]
+pub struct Occasion<'a> {
+    pub kit: &'a KitRef,
+    /// The living world's family, not the kit's.
+    pub family: &'a str,
+    /// The digest of the recipe it is made by.
+    pub version: &'a str,
+    /// Its living id. None on trial for a birth, and when nobody is meant.
+    pub who: Option<&'a str>,
+    pub revision: Option<u64>,
+    /// Empty for the first part.
+    pub path: &'a str,
+    /// None for a part on trial. It is never `Some(0)`.
+    pub number: Option<u64>,
+    pub slot: &'a str,
+    pub function: &'a str,
+    pub role: Role,
+    /// Its own frame is a mirror image, see [`Plan::reflected`].
+    pub reflected: bool,
+    /// Millimetres of its solid from side to side in its own frame. The look
+    /// fits this or is refused. It never changes it.
+    pub size: [i64; 3],
+}
+
+/// Where the looks of a kit come from.
+///
+/// It answers in the step it is asked, and only `kit`, `slot`, `function`,
+/// `role`, `reflected` and `size` decide what. It hands out that very edition
+/// or refuses, and never another one. A refusal is a sentence with its fix,
+/// and costs that one picture: the part wears its plain solid.
+pub trait Wardrobe {
+    fn wear(&self, on: &Occasion) -> Result<Visual, String>;
+}
+
 /// One part as an actor.
 #[derive(Debug, Clone)]
 pub struct Limb {
@@ -78,6 +120,10 @@ pub struct Limb {
     pub actor: Actor,
     /// What it hangs on, by place in the plan. None for the first.
     pub holder: Option<usize>,
+    /// The solid it is, whatever it looks like.
+    pub solid: ColliderShape,
+    /// Why it wears its plain solid when it should wear its kit.
+    pub plain: Option<String>,
 }
 
 /// Everything besides the plan that a body is made from.
@@ -89,6 +135,13 @@ pub struct Making<'a> {
     pub name: &'a str,
     /// The look of an actor of the scene, for parts that wear one.
     pub looks: &'a dyn Fn(&str) -> Option<Visual>,
+    pub wardrobe: &'a dyn Wardrobe,
+    /// The recipe's digest.
+    pub version: &'a str,
+    /// Its living id and the revision of its body, once it is somebody's.
+    pub who: Option<(&'a str, u64)>,
+    /// The number of every part it has already, by place in the plan.
+    pub numbers: &'a [(usize, u64)],
 }
 
 /// The middle of a part, in the world, where its actor stands.
@@ -117,15 +170,30 @@ pub fn hangs_at(plan: &Plan, at: usize, holder: Pose) -> Pose {
 }
 
 impl Making<'_> {
-    fn dress(&self, part: &PartSpec, size: [i64; 3]) -> Visual {
-        let size = size.map(|n| n as f32 / 1000.0);
-        let color = part.color.clone();
-        if !part.look.is_empty()
-            && let Some(look) = (self.looks)(&part.look)
-        {
-            return look;
+    /// The solid a part is. Its joint, its mass and what bumps into it go by
+    /// this and never by what it wears.
+    pub fn solid(&self, at: usize) -> ColliderShape {
+        let part = &self.plan.parts[at];
+        let half = part.half();
+        match self.recipe.parts[part.part].solid {
+            Solid::Box { .. } => ColliderShape::Box {
+                size: (half * 2.0).to_array(),
+            },
+            Solid::Ball { .. } => ColliderShape::Sphere { radius: half.x },
+            Solid::Capsule { .. } => ColliderShape::Capsule {
+                radius: half.x,
+                height: half.y * 2.0,
+                axis: Axis::Y,
+            },
         }
-        match part.solid {
+    }
+
+    fn plain(&self, at: usize) -> Visual {
+        let part = &self.plan.parts[at];
+        let spec = &self.recipe.parts[part.part];
+        let size = part.size.map(|n| n as f32 / 1000.0);
+        let color = spec.color.clone();
+        match spec.solid {
             Solid::Box { .. } => Visual::Cuboid { color, size },
             Solid::Ball { .. } => Visual::Sphere {
                 color,
@@ -139,7 +207,42 @@ impl Making<'_> {
         }
     }
 
-    fn placed(&self, at: usize, pose: Pose) -> Actor {
+    /// What a part asks its kit for, if it wears one.
+    fn occasion(&self, at: usize) -> Option<Occasion<'_>> {
+        let part = &self.plan.parts[at];
+        let spec = &self.recipe.parts[part.part];
+        let wears = spec.wears.as_ref()?;
+        let number = self.numbers.iter().find(|(place, _)| *place == at);
+        Some(Occasion {
+            kit: self.recipe.kit.as_ref()?,
+            family: self.family,
+            version: self.version,
+            who: self.who.map(|(id, _)| id),
+            revision: self.who.map(|(_, revision)| revision),
+            path: &part.path,
+            number: number.map(|(_, number)| *number).filter(|n| *n > 0),
+            slot: &wears.slot,
+            function: &wears.function,
+            role: spec.role,
+            reflected: self.plan.reflected(at),
+            size: part.size,
+        })
+    }
+
+    /// What a part looks like, and why it is plain when it shouldn't be.
+    fn dress(&self, at: usize) -> (Visual, Option<String>) {
+        if let Some(on) = self.occasion(at) {
+            return match self.wardrobe.wear(&on) {
+                Ok(look) => (look, None),
+                Err(why) => (self.plain(at), Some(why)),
+            };
+        }
+        let look = &self.recipe.parts[self.plan.parts[at].part].look;
+        let worn = (!look.is_empty()).then(|| (self.looks)(look)).flatten();
+        (worn.unwrap_or_else(|| self.plain(at)), None)
+    }
+
+    fn placed(&self, at: usize, pose: Pose) -> (Actor, Option<String>) {
         let part = &self.plan.parts[at];
         let spec = &self.recipe.parts[part.part];
         let name = if at == 0 {
@@ -147,14 +250,15 @@ impl Making<'_> {
         } else {
             format!("{} {}", self.name, spec.title())
         };
-        let mut actor = Actor::new(name, self.dress(spec, part.size));
+        let (look, plain) = self.dress(at);
+        let mut actor = Actor::new(name, look);
         stand(&mut actor, pose);
-        actor
+        (actor, plain)
     }
 
     /// The first part, standing with its soles `below` under it.
     pub fn trunk(&self, has: &[usize], pose: Pose) -> Limb {
-        let mut actor = self.placed(0, pose);
+        let (mut actor, plain) = self.placed(0, pose);
         let stance = stance(self.plan, has);
         let speed = speed(self.plan, self.recipe, has);
         let skin = 0.02;
@@ -202,30 +306,22 @@ impl Making<'_> {
             at: 0,
             actor,
             holder: None,
+            solid: self.solid(0),
+            plain,
         }
     }
 
     /// Any other part, hanging on an actor that stands at `holder`.
     pub fn limb(&self, at: usize, on: &str, holder: Pose) -> Limb {
         let pose = hangs_at(self.plan, at, holder);
-        let mut actor = self.placed(at, pose);
+        let (mut actor, plain) = self.placed(at, pose);
         let part = &self.plan.parts[at];
         let spec = &self.recipe.parts[part.part];
         let half = part.half();
-        let shape = match spec.solid {
-            Solid::Box { .. } => ColliderShape::Box {
-                size: (half * 2.0).to_array(),
-            },
-            Solid::Ball { .. } => ColliderShape::Sphere { radius: half.x },
-            Solid::Capsule { .. } => ColliderShape::Capsule {
-                radius: half.x,
-                height: half.y * 2.0,
-                axis: Axis::Y,
-            },
-        };
+        let solid = self.solid(at);
         let mass = self.kilograms(at);
         actor.components.insert(ActorComponent::Collider {
-            collider: ColliderSpec::new(shape),
+            collider: ColliderSpec::new(solid.clone()),
         });
         actor.components.insert(ActorComponent::Rigidbody {
             rigidbody: RigidbodySpec {
@@ -281,6 +377,8 @@ impl Making<'_> {
             at,
             actor,
             holder: part.parent,
+            solid,
+            plain,
         }
     }
 
@@ -314,6 +412,72 @@ impl Making<'_> {
         }
         out
     }
+}
+
+/// Asks for every look a family may come to need, with nobody to wear it:
+/// as its recipe is, and at both ends of its genes. Answers which parts would
+/// be plain and why, each reason once.
+pub fn fitting(family: &Family, wardrobe: &dyn Wardrobe) -> Vec<(String, String)> {
+    let recipe = &family.recipe;
+    if recipe.kit.is_none() || recipe.parts.iter().all(|p| p.wears.is_none()) {
+        return Vec::new();
+    }
+    let own = recipe.genes();
+    let ends = |end: &dyn Fn(&super::recipe::Gene) -> i64| -> Vec<i64> {
+        let all = recipe.genes.iter();
+        all.map(|g| if g.locked { g.value } else { end(g) })
+            .collect()
+    };
+    let mut all = vec![own.clone(), ends(&|g| g.least), ends(&|g| g.most)];
+    // A gene that picks a part shows only two of them at its ends.
+    for slot in recipe.parts.iter().flat_map(|p| &p.slots) {
+        let Some(at) = recipe
+            .gene(&slot.pick)
+            .filter(|at| !recipe.genes[*at].locked)
+        else {
+            continue;
+        };
+        let gene = &recipe.genes[at];
+        for pick in (0..slot.grows.len() as i64).filter(|n| (gene.least..=gene.most).contains(n)) {
+            let mut genes = own.clone();
+            genes[at] = pick;
+            all.push(genes);
+        }
+    }
+    let version = recipe.digest();
+    let (mut asked, mut out) = (BTreeSet::new(), Vec::new());
+    for genes in all {
+        // Some child may be refused whole. That is said elsewhere.
+        let Ok(plan) = Plan::grown(recipe, &genes) else {
+            continue;
+        };
+        let making = Making {
+            recipe,
+            plan: &plan,
+            family: &family.id,
+            name: "",
+            looks: &|_| None,
+            wardrobe,
+            version: &version,
+            who: None,
+            numbers: &[],
+        };
+        for (at, part) in plan.parts.iter().enumerate() {
+            let Some(on) = making.occasion(at) else {
+                continue;
+            };
+            if !asked.insert((part.part, on.reflected, on.size)) {
+                continue;
+            }
+            if let Err(why) = wardrobe.wear(&on) {
+                let line = (recipe.parts[part.part].title().to_string(), why);
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Where an actor stands in its document.

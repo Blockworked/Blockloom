@@ -2,8 +2,8 @@
 
 Made-up organisms with inherited recipes, bodies that grow and regrow, and a
 line that is remembered. Study 515 is where the decisions come from, and study
-530 (making whole creatures with meshes, textures and rigs) is a later piece
-that plugs in where this page says. How to use them is in
+530 (making whole creatures with meshes, textures and rigs) is a piece of its own
+that plugs in where [Looks from a kit](#looks-from-a-kit) says. How to use them is in
 [Creatures](../creatures.md).
 
 One rule decides most of the design: **the living world is the only authority**
@@ -29,7 +29,7 @@ did before.
   A save made with another is refused rather than carried on differently.
 - `mind.rs` is a list of moods and cues. A cue answers yes, no or doesn't know, and
   not knowing never turns a mood.
-- `kits.rs` and `settle.rs` make a family and what it needs to live. `propose.rs`
+- `starters.rs` and `settle.rs` make a family and what it needs to live. `propose.rs`
   offers variants. `draw.rs` turns a body into flat shapes for the panel.
 
 ## Who somebody is
@@ -93,9 +93,11 @@ stock navigation. A limb that is lost has its joint broken and lies there until 
 is taken up.
 
 The world that draws the game is not the one that runs it, on one machine as on a
-LAN. `Effect::Arrive` brings it a part's look, its place and something to bump into
-(`shown_to_others`). Joints, motors and minds stay with the host. A guest that joins
-late gets the same out of the snapshot's roster. Guests send nothing about creatures.
+LAN. `Effect::Arrive` brings it a part's look, its place and the solid it is
+(`shown_to_others`). The solid comes from the plan and never from the look, since a
+model doesn't say how big it is. `Engine.arrived` keeps it for as long as the part is
+there, and the LAN snapshot carries it (`arrived`), so a guest that joins late bumps
+into the same. Joints, motors and minds stay with the host. Guests send nothing about creatures.
 
 At most 600 parts are on screen at once (`MOST_PIECES`), since a LAN snapshot holds
 1,024 actors. Whoever doesn't fit goes on without a body.
@@ -138,13 +140,39 @@ Inherited change was measured the same way: how many lines are still there after
 It makes no difference to survival that this can see. It makes them differ from
 each other, and that is what it is for. Don't promise more in a game's text.
 
-## Study 530 and other looks
+## Looks from a kit
 
 Everything goes by a part's **role** and **path**, never by a bone, a mesh or an
-actor's name. A part may wear the look of another actor (`PartSpec.look`) while
-physics keeps the plain solid. Whole made creatures would come in at the same
-seam: something that takes a family's recipe and a member's genes, and answers with
-looks by path. It would change what is drawn and nothing about who is alive.
+actor's name. A part may wear the look of another actor (`PartSpec.look`) or a slot
+of a creature kit (`PartSpec.wears`), never both. Either way physics keeps the plain
+solid: `Making::solid` is what a part's collider, joint, mass and guests go by.
+
+`Recipe.kit` names one edition by the SHA-256 of what is in it. It is inside the
+recipe, so another edition is another version, and everything about versions holds
+for looks: who is saved keeps theirs, a child has its first parent's, and `remodel`
+brings somebody over. Both fields are left out when empty, so a recipe without a kit
+has the digest it always had.
+
+`body.rs` asks a `Wardrobe` for each part that wears something, with an `Occasion`:
+
+- It is asked when an actor for that part is made and at no other time. A part that
+  grew back is asked for, and the ones beside it aren't. Whatever the answer, it is
+  used in that same step, so none can come late for a part that is gone.
+- Only the edition, slot, function, role, side and size may decide an answer. A body
+  on trial has no owner and a part on trial no number (they are None, never 0), and
+  the actor made then is the one that is kept.
+- `reflected` is an odd number of right sides up the chain. A foot is mirrored under
+  a right leg though its own `Side` is `One`.
+- An error is a sentence with its fix. That part shows its plain solid, and `Bodies`
+  tells of it once for an edition and slot, in the log and to the panel. Nothing
+  looks for another edition.
+
+The editor asks the same question with nobody, at both ends of every gene
+(`body::fitting`), for the check and the Problems panel.
+
+`creature/wardrobe.rs` is the one place that says which wardrobe a project has. Its
+`Bare` one can read no kit and says so. Study 530 replaces that. 515 keeps no
+answers, so the wardrobe should, by what may decide them and never by path or actor.
 
 ## The editor
 
@@ -160,7 +188,8 @@ no window and says how it went. Try it in the panel runs that.
 ## Not here yet
 
 - Bodies in 2D.
-- Skinned meshes and made textures (study 530).
+- Reading a kit's files, and so any look from one (study 530). Genes change a
+  part's size and never its paint.
 - Swimming and flying. Everybody walks on the stock motor, and legs swing in step
   with the ground that is covered. They don't carry the weight.
 - Creatures between regions are not on screen while they travel.

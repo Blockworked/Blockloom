@@ -1,8 +1,8 @@
 use super::heredity::{self, Birth};
-use super::kits::{Kit, Stuff};
 use super::plan::{MOST_GROWN, Plan, Side};
 use super::propose::{Bound, How, Is, Measure, Wish, propose};
 use super::recipe::*;
+use super::starters::{Starter, Stuff};
 use super::state::Wanted;
 use crate::living::creatures::BODIES;
 use crate::living::provider::Providers;
@@ -16,7 +16,7 @@ fn plan(recipe: &Recipe) -> Plan {
 }
 
 fn crawler() -> Recipe {
-    Kit::Crawler
+    Starter::Crawler
         .family("mossback", "mossback", &Stuff::default())
         .recipe
 }
@@ -36,7 +36,7 @@ fn glade(family: impl FnOnce(&mut Family), rules: serde_json::Value) -> LivingSp
         "rules": rules,
     }))
     .unwrap();
-    let mut one = Kit::Crawler.family("mossback", "mossback", &Stuff::default());
+    let mut one = Starter::Crawler.family("mossback", "mossback", &Stuff::default());
     one.starts = vec![Founders {
         id: "first".into(),
         region: "glade".into(),
@@ -112,20 +112,20 @@ fn field(world: &World, who: &str, name: &str) -> i64 {
 // ─── Recipes and plans ──────────────────────────────────────────────────────
 
 #[test]
-fn every_kit_is_a_sound_family_that_could_walk() {
-    for kit in Kit::ALL {
-        let family = kit.family("one", "one", &Stuff::default());
-        assert_eq!(family.recipe.check(), [], "{kit:?}");
-        super::plan::worst(&family.recipe).unwrap_or_else(|why| panic!("{kit:?}: {why}"));
+fn every_starter_is_a_sound_family_that_could_walk() {
+    for starter in Starter::ALL {
+        let family = starter.family("one", "one", &Stuff::default());
+        assert_eq!(family.recipe.check(), [], "{starter:?}");
+        super::plan::worst(&family.recipe).unwrap_or_else(|why| panic!("{starter:?}: {why}"));
         let (measures, findings) =
             super::propose::look(&family.recipe, &family.recipe.genes(), &[]);
         assert!(
             findings.iter().all(|f| f.is != Is::Fail),
-            "{kit:?}: {findings:?}"
+            "{starter:?}: {findings:?}"
         );
-        assert!(measures[&Measure::Speed] > 200, "{kit:?}");
+        assert!(measures[&Measure::Speed] > 200, "{starter:?}");
         // What nobody tried isn't called fine.
-        assert!(findings.iter().any(|f| f.is == Is::Unknown), "{kit:?}");
+        assert!(findings.iter().any(|f| f.is == Is::Unknown), "{starter:?}");
     }
 }
 
@@ -808,10 +808,10 @@ fn a_way_of_finding_is_fair_and_the_same_each_time() {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn lab_report() {
-    for kit in Kit::ALL {
-        let recipe = kit.family("one", "one", &Stuff::default()).recipe;
+    for starter in Starter::ALL {
+        let recipe = starter.family("one", "one", &Stuff::default()).recipe;
         for looks in [32, 128] {
-            println!("\n{} with {looks} looks", kit.name());
+            println!("\n{} with {looks} looks", starter.name());
             println!("| Way | Trials | Kinds of body | Its best | Tried on site first | Seconds |");
             for row in super::lab::compare(&recipe, ["nectar", "shell"], looks, 5) {
                 println!(
@@ -827,7 +827,7 @@ fn lab_report() {
         }
         println!(
             "\n{}: lines still alive after {} ticks",
-            kit.name(),
+            starter.name(),
             super::lab::AGES
         );
         for change in [0, 50, 150, 400] {
@@ -858,17 +858,17 @@ fn census(world: &World) -> Vec<(String, usize, u32, usize)> {
 }
 
 #[test]
-fn every_kit_settles_into_an_empty_world_and_lasts() {
+fn every_starter_settles_into_an_empty_world_and_lasts() {
     use super::settle::settle;
     let stuff = Stuff::default();
     let mut spec = LivingSpec::default();
     spec.clock.tick_millis = 250;
-    for kit in Kit::ALL {
-        let id = settle(&mut spec, kit, kit.name(), &stuff, None).unwrap();
-        assert_eq!(id, kit.name().to_lowercase());
+    for starter in Starter::ALL {
+        let id = settle(&mut spec, starter, starter.name(), &stuff, None).unwrap();
+        assert_eq!(id, starter.name().to_lowercase());
     }
     // Two of a name are two families, and share the rules of the place.
-    let again = settle(&mut spec, Kit::Reed, "Reed", &stuff, Some("glade")).unwrap();
+    let again = settle(&mut spec, Starter::Reed, "Reed", &stuff, Some("glade")).unwrap();
     assert_eq!(again, "reed_2");
     assert_eq!(spec.rules.len(), 4 + 4 * 8);
     let from = spec.creatures.as_ref().unwrap().families[0].clone();
@@ -881,8 +881,8 @@ fn every_kit_settles_into_an_empty_world_and_lasts() {
         "{text}"
     );
     begin(&two);
-    assert!(settle(&mut spec, Kit::Reed, "??", &stuff, None).is_err());
-    assert!(settle(&mut spec, Kit::Reed, "Moss", &stuff, Some("moon")).is_err());
+    assert!(settle(&mut spec, Starter::Reed, "??", &stuff, None).is_err());
+    assert!(settle(&mut spec, Starter::Reed, "Moss", &stuff, Some("moon")).is_err());
     for seed in 1..4 {
         spec.clock.seed = seed;
         let mut world = begin(&spec);
@@ -903,7 +903,7 @@ fn every_kit_settles_into_an_empty_world_and_lasts() {
 
 #[test]
 fn a_chain_goes_on_from_its_far_end() {
-    let recipe = Kit::Crawler
+    let recipe = Starter::Crawler
         .family("moss", "moss", &Stuff::default())
         .recipe;
     let mut genes = recipe.genes();
@@ -934,8 +934,8 @@ fn a_chain_goes_on_from_its_far_end() {
 
 #[test]
 fn both_sides_are_each_other_in_a_mirror() {
-    for kit in Kit::ALL {
-        let recipe = kit.family("one", "one", &Stuff::default()).recipe;
+    for starter in Starter::ALL {
+        let recipe = starter.family("one", "one", &Stuff::default()).recipe;
         let plan = Plan::grown(&recipe, &recipe.genes()).unwrap();
         let poses = plan.poses();
         let mut pairs = 0;
@@ -946,9 +946,127 @@ fn both_sides_are_each_other_in_a_mirror() {
             let other = part.path.replace(".0l", ".0r").replace(".1l", ".1r");
             let right = &poses[plan.find(&other).unwrap()];
             let mirror = left.at * glam::Vec3::new(-1.0, 1.0, 1.0);
-            assert!((right.at - mirror).length() < 1e-3, "{kit:?} {other}");
+            assert!((right.at - mirror).length() < 1e-3, "{starter:?} {other}");
             pairs += 1;
         }
         assert!(pairs > 1);
     }
+}
+
+// ─── Kits ───────────────────────────────────────────────────────────────────
+
+/// Fields that are left out when empty leave every saved recipe its name.
+#[test]
+fn recipes_without_a_kit_keep_their_digest() {
+    let was = [
+        (Starter::Crawler, "f8de8be6eeba640fcc92c70c3b7de778"),
+        (Starter::Reed, "1e111887dd15f0b40dbb2f4e1743075b"),
+        (Starter::Strider, "60be164e0dafcd214d347460b3c61a6b"),
+    ];
+    for (starter, digest) in was {
+        let mut recipe = starter.family("one", "one", &Stuff::default()).recipe;
+        assert_eq!(recipe.digest(), digest, "{starter:?}");
+        // With one it is another version.
+        recipe.kit = Some(edition("a"));
+        let first = recipe.digest();
+        assert_ne!(first, digest);
+        recipe.kit = Some(edition("b"));
+        assert_ne!(recipe.digest(), first);
+    }
+    let shown =
+        crate::physics::sample::build("terrarium", "T", crate::scene::Mode::ThreeD).unwrap();
+    let families = &shown.living.creatures.as_ref().unwrap().families;
+    for (id, digest) in [
+        ("mossback", was[0].1),
+        ("lantern_reed", was[1].1),
+        ("stilt", was[2].1),
+    ] {
+        let family = families.iter().find(|f| f.id == id).unwrap();
+        assert_eq!(family.recipe.digest(), digest, "{id}");
+    }
+}
+
+fn edition(digit: &str) -> KitRef {
+    KitRef {
+        family: "marsh".into(),
+        profile: "Smooth".into(),
+        digest: digit.repeat(64),
+    }
+}
+
+#[test]
+fn wrong_kits_are_refused_where_they_are_written() {
+    let mut good = Starter::Crawler
+        .family("one", "one", &Stuff::default())
+        .recipe;
+    let foot = good.part("foot").unwrap();
+    good.kit = Some(edition("a"));
+    good.parts[foot].wears = Some(Wears {
+        slot: "part/1".into(),
+        function: "Support".into(),
+    });
+    assert_eq!(good.check(), []);
+    let place = format!("part \"{}\"", "foot");
+    let refused = |change: &dyn Fn(&mut Recipe)| {
+        let mut recipe = good.clone();
+        change(&mut recipe);
+        let wrong = recipe.check();
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        wrong.into_iter().next().unwrap()
+    };
+    fn kit(recipe: &mut Recipe) -> &mut KitRef {
+        recipe.kit.as_mut().unwrap()
+    }
+    let (at, why) = refused(&|r| r.kit = None);
+    assert!(at.contains("foot"), "{at} is not {place}");
+    assert!(why.contains("the family has none"), "{why}");
+    let (_, why) = refused(&|r| r.parts[foot].look = "Boulder".into());
+    assert!(why.contains("clear one of them"), "{why}");
+    for wrong in [
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        let (at, why) = refused(&|r| kit(r).digest.clone_from(&wrong));
+        assert_eq!(at, "kit");
+        assert!(why.contains("64 small hex digits"), "{why}");
+    }
+    for wrong in ["Planar", "Blocks", "smooth", ""] {
+        let (_, why) = refused(&|r| kit(r).profile = wrong.into());
+        assert!(why.contains("Smooth or Cubic"), "{why}");
+    }
+    good.clone().kit.as_mut().unwrap().profile = "Cubic".into();
+    let (_, why) = refused(&|r| kit(r).family = " ".into());
+    assert!(why.contains("no kit family"), "{why}");
+    for slot in [true, false] {
+        let (at, why) = refused(&|r| {
+            let wears = r.parts[foot].wears.as_mut().unwrap();
+            let word = if slot {
+                &mut wears.slot
+            } else {
+                &mut wears.function
+            };
+            word.clear();
+        });
+        assert!(at.contains("foot"));
+        assert!(
+            why.contains(if slot { "no slot" } else { "no function" }),
+            "{why}"
+        );
+    }
+}
+
+/// `tests/fixtures/creatures-before-kits.json` was written by 9b9d0ddc, which
+/// knew nothing of kits: the herd at tick 400, and what it came to 500 ticks on.
+#[test]
+fn a_save_from_before_kits_opens_and_goes_on_the_same() {
+    let text = include_str!("../../tests/fixtures/creatures-before-kits.json");
+    let old: serde_json::Value = serde_json::from_str(text).unwrap();
+    let saved = serde_json::from_value(old["saved"].clone()).unwrap();
+    let mut world = World::open(saved, &Providers::default()).unwrap();
+    assert!(world.creatures().unwrap().all.len() > 3);
+    assert_eq!(serde_json::to_value(world.save()).unwrap(), old["saved"]);
+    go(&mut world, 500);
+    assert_eq!(json!(world.digest()), old["digest_after_500_ticks"]);
 }

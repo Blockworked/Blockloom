@@ -90,6 +90,16 @@ struct Sprout {
 }
 
 impl Plan {
+    /// Whether a part's own frame is a mirror image: one on the right side
+    /// is, and so is all that grows on it, whatever its own [`Side`] says.
+    pub fn reflected(&self, at: usize) -> bool {
+        std::iter::successors(Some(at), |at| self.parts[*at].parent)
+            .filter(|at| self.parts[*at].side == Side::Right)
+            .count()
+            % 2
+            == 1
+    }
+
     /// The whole body, or why there can't be one. It is never cut short.
     pub fn grown(recipe: &Recipe, genes: &[i64]) -> Result<Self, String> {
         if genes.len() != recipe.genes.len() {

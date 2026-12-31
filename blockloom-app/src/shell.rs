@@ -2718,7 +2718,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         summary: "Add a family of made-up creatures to the living world: a recipe, a few to begin with, and whatever they need to live that isn't there yet (a kind, food, a region, rules). Everything it adds is ordinary and can be edited.",
         args: &[
             ArgSpec {
-                name: "kit",
+                name: "starter",
                 ty: "crawler|strider|reed (default: crawler)",
                 required: false,
             },

@@ -3,6 +3,7 @@ use super::{Effect, Engine};
 use bevy::color::{ColorToPacked, Srgba};
 use bevy::prelude::{Component, Entity, Quat, Transform, Vec3};
 use blockloom_core::physics::controller::{self, ControllerProperty};
+use blockloom_core::physics::spec::ColliderShape;
 use blockloom_core::scene::{Placement, Visual};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -51,9 +52,10 @@ impl LiveColor {
 struct Presentation {
     name: String,
     created: bool,
-    /// The host put it together by itself, and this is all of its look.
+    /// The host put it together by itself: this is the solid it is, and
+    /// `visual` is all of its look.
     #[serde(default)]
-    arrived: bool,
+    arrived: Option<ColliderShape>,
     #[serde(default)]
     visual: Option<Visual>,
     parent: Option<String>,
@@ -223,7 +225,9 @@ impl Roster {
                         clone: id.clone(),
                         of: actor.template.clone(),
                     });
-                } else if live.arrived && engine.actor(id).is_none() {
+                } else if let Some(solid) = &live.arrived
+                    && engine.actor(id).is_none()
+                {
                     let look = live.visual.clone().unwrap_or(Visual::Sphere {
                         color: "#888888".into(),
                         radius: 0.05,
@@ -233,6 +237,7 @@ impl Roster {
                             id,
                             &live.name,
                             look,
+                            solid.clone(),
                             actor.placement,
                         )
                         .into(),
@@ -324,6 +329,7 @@ impl Roster {
 #[cfg(all(test, feature = "multiplayer", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use blockloom_core::physics::spec::Axis;
     use blockloom_net::game::{ActorState, Snapshot};
 
     #[test]
@@ -408,7 +414,7 @@ mod tests {
                     appearance: serde_json::to_vec(&Presentation {
                         name: id.into(),
                         created: false,
-                        arrived: false,
+                        arrived: None,
                         visual: None,
                         parent: None,
                         speech: Some("Ready".into()),
@@ -472,6 +478,12 @@ mod tests {
         let mut pose = [0.; 16];
         (pose[0], pose[1], pose[6]) = (2., 1., 1.);
         pose[7..10].fill(1.);
+        let worn = Visual::Model {
+            path: "leg.glb".into(),
+            tint: "#ffffff".into(),
+            scale: [1.0; 3],
+            animation: String::new(),
+        };
         state.actors.insert(
             "leg".into(),
             ActorState {
@@ -481,8 +493,10 @@ mod tests {
                 visible: true,
                 reset_tick: 0,
                 appearance: serde_json::to_vec(&serde_json::json!({
-                    "name": "Moss Leg", "created": true, "arrived": true, "parts": 0,
-                    "visual": Visual::Sphere { color: "#112233".into(), radius: 0.2 },
+                    "name": "Moss Leg", "created": true, "parts": 0,
+                    "arrived": ColliderShape::Capsule { radius: 0.05, height: 0.3, axis: Axis::Y },
+                    // It bumps by its solid also when it looks like nothing solid.
+                    "visual": worn,
                 }))
                 .unwrap(),
             },
@@ -495,10 +509,19 @@ mod tests {
         };
         assert_eq!((made.id.as_str(), made.name.as_str()), ("leg", "Moss Leg"));
         assert_eq!(made.placement().position, [2., 1., 0.]);
-        assert!(matches!(
-            made.visual(),
-            Some(Visual::Sphere { radius: 0.2, .. })
-        ));
-        assert_eq!(made.components.colliders().count(), 1);
+        assert_eq!(made.visual(), Some(&worn));
+        let shapes: Vec<_> = made
+            .components
+            .colliders()
+            .filter_map(|c| c.shape())
+            .collect();
+        assert_eq!(
+            shapes,
+            [&ColliderShape::Capsule {
+                radius: 0.05,
+                height: 0.3,
+                axis: Axis::Y
+            }]
+        );
     }
 }
