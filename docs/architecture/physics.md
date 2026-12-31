@@ -946,7 +946,7 @@ broad-phase placement and joint route, retaining entity and collider handles.
 The remainder uses world gravity in the receiving room. The controller and
 presentation read the same crossing receipt. The pilot permits one crossing
 per body per fixed tick. Unsupported sweeps, a second transfer or exhausting
-48 trials stop the context at its accepted prefix. In integrated Play the
+the event budget stop the context at its accepted prefix. In integrated Play the
 same tick carries the reason to the Run log and pauses the client.
 Restart after editing attachments. Dynamic mounts, self-images and
 arbitrary topology are outside this contract.
@@ -1172,13 +1172,19 @@ end of each accepted interval. When the relative motion of the two
 openings or the direction of the forces changes a particle's equations,
 the clock splits at the particle crossing. Two openings can move together
 without changing the map. A trial can move a spring enough to change
-its own crossing time. For a repeated crossing of the same particle
-the driver compares the time left after that crossing on successive
-trials. If the crossing lies in the last quarter and the remaining
-time has failed to halve, the driver bisects and checks again.
+its own crossing time. For repeated estimates of the same particle
+crossing or successive surface cuts, the driver compares the time
+discarded on each trial. If the cut lies in the last quarter and the
+discarded time has failed to halve, the driver bisects and checks again.
 A crossing counts at the endpoint only within one microsecond and
 0.25 micrometres of remaining travel. The full rim test still runs.
-The clock permits 48 trials per tick.
+A running jump can drive several rows of cloth through an opening
+in one tick. Each trial starts against a budget of 48 steps. After the
+world advances, the clock groups the retries that located cloth contacts
+and crossings with the interval they resolved. If any particle actually
+changed rooms, that interval is counted separately. A stalled solve
+gets no extra steps. The clock stops at 96 accepted intervals or 192
+attempts in total. Camera history can hold every accepted pose.
 In the far room, the sampled endpoint
 maps give the inertial flight chord, including gravity, wind and damping.
 Rapier solves the springs, contacts and sockets at one pose. Before the
