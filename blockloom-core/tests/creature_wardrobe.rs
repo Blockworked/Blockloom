@@ -1,64 +1,25 @@
-//! The kit behind the seam agreed with study 515. The kit, its files and the adapter are
-//! real. `seam` is a STAND-IN with the agreed shape, so this says nothing about how 515
-//! calls it. On the joint branch, replace `seam` with 515's own module.
+//! Real looks behind the wardrobe a project opens: real models, files and sizes, asked for
+//! by 515's own questions.
 use blockloom_core::{
+    creature::{
+        Plan,
+        body::{Making, Occasion, Wardrobe, fitting},
+        plan::{Quat, Vec3},
+        recipe::{Family, KitRef, Role, Wears},
+        starters::{Starter, Stuff},
+        wardrobe,
+    },
     creature_kit::{
         Function, Profile, appearance as kit,
         surface::{SheetSlot, Template},
     },
     scene::Visual,
 };
-use seam::*;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-mod seam {
-    use super::Visual;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct KitRef {
-        pub family: String,
-        pub profile: String,
-        pub digest: String,
-    }
-
-    #[allow(dead_code)]
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum Role {
-        Trunk,
-        Limb,
-        Foot,
-        Eye,
-        Mouth,
-        Leaf,
-        Mark,
-    }
-
-    #[allow(dead_code)]
-    #[derive(Debug, Clone)]
-    pub struct Occasion<'a> {
-        pub kit: &'a KitRef,
-        pub family: &'a str,
-        pub version: &'a str,
-        pub who: Option<&'a str>,
-        pub revision: Option<u64>,
-        pub path: &'a str,
-        pub number: Option<u64>,
-        pub slot: &'a str,
-        pub function: &'a str,
-        pub role: Role,
-        pub reflected: bool,
-        pub size: [i64; 3],
-    }
-
-    pub trait Wardrobe {
-        fn wear(&self, on: &Occasion) -> Result<Visual, String>;
-    }
+fn open(dir: &Path) -> Arc<dyn Wardrobe + Send + Sync> {
+    wardrobe::open(Some(dir))
 }
-
-include!("../examples/creature_kit/interop/wardrobe_515.rs");
 
 /// Bakes a leg of this length, and answers with the reference another project would save.
 fn publish(dir: &Path, long: u16) -> (KitRef, String) {
@@ -103,7 +64,7 @@ fn leg<'a>(kit: &'a KitRef, slot: &'a str) -> Occasion<'a> {
 fn a_birth_on_trial_a_new_part_and_a_grown_body_are_all_dressed_alike() {
     let dir = tempfile::tempdir().unwrap();
     let (kit, slot) = publish(dir.path(), 180);
-    let worn = Worn(kit::Closet::new(dir.path()));
+    let worn = open(dir.path());
     let trial = leg(&kit, &slot);
     let look = worn.wear(&trial).unwrap();
     let part = Occasion {
@@ -119,7 +80,7 @@ fn a_birth_on_trial_a_new_part_and_a_grown_body_are_all_dressed_alike() {
     assert_eq!(worn.wear(&part).unwrap(), look);
     assert_eq!(worn.wear(&grown).unwrap(), look);
     // Coming back to a saved game asks again, and gets the same.
-    let again = Worn(kit::Closet::new(dir.path()));
+    let again = open(dir.path());
     assert_eq!(again.wear(&grown).unwrap(), look);
     let right = Occasion {
         reflected: true,
@@ -142,7 +103,7 @@ fn both_ends_of_a_gene_need_a_look_of_their_own_size() {
     let dir = tempfile::tempdir().unwrap();
     for (long, other) in [(180, 420), (420, 180)] {
         let (kit, slot) = publish(dir.path(), long);
-        let worn = Worn(kit::Closet::new(dir.path()));
+        let worn = open(dir.path());
         for reflected in [false, true] {
             let ask = |size| Occasion {
                 reflected,
@@ -160,7 +121,7 @@ fn both_ends_of_a_gene_need_a_look_of_their_own_size() {
 fn every_refusal_is_a_sentence_and_none_of_them_stops_the_others() {
     let dir = tempfile::tempdir().unwrap();
     let (kit, slot) = publish(dir.path(), 180);
-    let worn = Worn(kit::Closet::new(dir.path()));
+    let worn = open(dir.path());
     let ok = leg(&kit, &slot);
     let missing = KitRef {
         digest: "0".repeat(64),
@@ -201,7 +162,7 @@ fn every_refusal_is_a_sentence_and_none_of_them_stops_the_others() {
                 slot: "part/9",
                 ..ok.clone()
             },
-            "part/9",
+            "no such slot",
         ),
         (
             Occasion {
@@ -235,6 +196,9 @@ fn every_refusal_is_a_sentence_and_none_of_them_stops_the_others() {
     for (ask, word) in cases {
         let why = worn.wear(&ask).unwrap_err();
         assert!(why.contains(word) && why.contains(": "), "{word}: {why}");
+        // The panel puts the part's name in front.
+        assert!(why.starts_with(char::is_uppercase), "{why}");
+        assert!(!why.contains(&slot), "{why}");
         worn.wear(&ok).unwrap();
     }
 }
@@ -243,7 +207,7 @@ fn every_refusal_is_a_sentence_and_none_of_them_stops_the_others() {
 fn a_repaint_reaches_nobody_until_a_recipe_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let (old, slot) = publish(dir.path(), 180);
-    let before = Worn(kit::Closet::new(dir.path())).wear(&leg(&old, &slot));
+    let before = open(dir.path()).wear(&leg(&old, &slot));
     let mut book = blockloom_core::creature_kit::surface::load(dir.path()).unwrap();
     book.parts.get_mut(&slot).unwrap().materials[0].base = [190, 60, 40];
     let (game, rig) = book.lay_out("Mossback", None).unwrap();
@@ -252,7 +216,7 @@ fn a_repaint_reaches_nobody_until_a_recipe_names_it() {
     let new: KitRef =
         serde_json::from_slice(&std::fs::read(dir.path().join("looks.json")).unwrap()).unwrap();
     assert_ne!(new, old);
-    let worn = Worn(kit::Closet::new(dir.path()));
+    let worn = open(dir.path());
     assert_eq!(worn.wear(&leg(&old, &slot)), before);
     assert_ne!(worn.wear(&leg(&new, &slot)), before);
     assert!(
@@ -267,4 +231,149 @@ fn a_repaint_reaches_nobody_until_a_recipe_names_it() {
             )
             .is_empty()
     );
+}
+
+/// A crawler with legs so long, whose legs and feet wear a look made for them.
+fn dressed(dir: &Path, long: i64, made: u16) -> Family {
+    let mut family = Starter::Crawler.family("mossback", "mossback", &Stuff::default());
+    let (kit, leg) = publish(dir, made);
+    let recipe = &mut family.recipe;
+    let gene = recipe.gene("leg_length").unwrap();
+    recipe.genes[gene].value = long;
+    recipe.kit = Some(kit);
+    for part in &mut recipe.parts {
+        let (slot, function) = match part.id.as_str() {
+            "leg" => (leg.clone(), "Limb"),
+            "foot" => ("part/1".into(), "Support"),
+            _ => continue,
+        };
+        part.wears = Some(Wears {
+            slot,
+            function: function.into(),
+        });
+    }
+    family
+}
+
+fn body(family: &Family, wardrobe: &dyn Wardrobe) -> Vec<blockloom_core::creature::body::Limb> {
+    let recipe = &family.recipe;
+    let plan = Plan::grown(recipe, &recipe.genes()).unwrap();
+    let all: Vec<usize> = (0..plan.parts.len()).collect();
+    Making {
+        recipe,
+        plan: &plan,
+        family: &family.id,
+        name: "Moss",
+        looks: &|_| None,
+        wardrobe,
+        version: &recipe.digest(),
+        who: None,
+        numbers: &[],
+    }
+    .whole(&all, Vec3::ZERO, Quat::IDENTITY)
+}
+
+#[test]
+fn a_real_body_is_dressed_at_both_ends_of_its_gene_and_plain_between_them() {
+    let dir = tempfile::tempdir().unwrap();
+    for long in [180, 420] {
+        let family = dressed(dir.path(), long, long as u16);
+        let recipe = &family.recipe;
+        let plan = Plan::grown(recipe, &recipe.genes()).unwrap();
+        let limbs = body(&family, &*open(dir.path()));
+        for (path, size, mirrored) in [
+            ("leg.0l", [90, long, 90], false),
+            ("leg.0r", [90, long, 90], true),
+            ("leg.0l/foot.0", [140; 3], false),
+            ("leg.0r/foot.0", [140; 3], true),
+        ] {
+            let at = plan.find(path).unwrap();
+            assert_eq!((plan.parts[at].size, plan.reflected(at)), (size, mirrored));
+            let other = plan
+                .find(&path.replace(".0l", ".0x").replace(".0r", ".0l").replace(".0x", ".0r"))
+                .unwrap();
+            let Visual::Model { path: file, scale, .. } = limbs[at].actor.visual().unwrap() else {
+                panic!("{path}: {:?}", limbs[at].plain)
+            };
+            assert!(dir.path().join(file).is_file());
+            assert_eq!(*scale, [1.0; 3]);
+            assert_ne!(limbs[at].actor.visual(), limbs[other].actor.visual());
+        }
+    }
+    // Young ones come in lengths nobody baked. They are plain, say why, and are the same
+    // bodies as without a kit.
+    for between in [181, 182, 220, 300] {
+        let family = dressed(dir.path(), between, 180);
+        let mut bare = family.clone();
+        bare.recipe.kit = None;
+        bare.recipe.parts.iter_mut().for_each(|p| p.wears = None);
+        let (worn, bare) = (body(&family, &*open(dir.path())), body(&bare, &*open(dir.path())));
+        assert_eq!(worn.len(), bare.len());
+        for (one, other) in worn.iter().zip(&bare) {
+            assert_eq!(one.solid, other.solid);
+            let physics = |limb: &blockloom_core::creature::body::Limb| {
+                let all = limb.actor.components.iter().filter(|c| c.name() != "Look");
+                serde_json::to_string(&all.map(|c| c.name()).collect::<Vec<_>>()).unwrap()
+            };
+            assert_eq!(physics(one), physics(other));
+            let part = &family.recipe.parts[Plan::grown(&family.recipe, &family.recipe.genes())
+                .unwrap()
+                .parts[one.at]
+                .part];
+            // A millimetre is within what a baked mesh is rounded by.
+            let fits = part.id == "foot" || (part.id == "leg" && between == 181);
+            let model = matches!(one.actor.visual(), Some(Visual::Model { .. }));
+            assert_eq!(model, fits, "{} at {between}: {:?}", part.id, one.plain);
+            if part.id == "leg" && !fits {
+                let why = one.plain.as_ref().unwrap();
+                assert!(why.starts_with("Wrong size") && why.contains(&between.to_string()));
+                assert_eq!(one.actor.visual(), other.actor.visual());
+            }
+        }
+        assert!(!fitting(&family, &*open(dir.path())).is_empty());
+    }
+}
+
+#[test]
+fn looks_are_read_when_they_are_asked_for_and_only_when_they_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kit, slot) = publish(dir.path(), 180);
+    let ask = leg(&kit, &slot);
+    let model = |look| match look {
+        Ok(Visual::Model { path, .. }) => dir.path().join(path),
+        other => panic!("{other:?}"),
+    };
+    let index = (dir.path()).join(format!("assets/creatures/editions/{}.json", kit.digest));
+    let look = model(open(dir.path()).wear(&ask));
+    for file in [&index, &look] {
+        let was = std::fs::read(file).unwrap();
+        // A game that runs keeps what it has.
+        let playing = open(dir.path());
+        playing.wear(&ask).unwrap();
+        std::fs::remove_file(file).unwrap();
+        playing.wear(&ask).unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        for _ in 0..2 {
+            let why = open(dir.path()).wear(&ask).unwrap_err();
+            assert!(why.contains(name) && why.contains("restore"), "{why}");
+        }
+        // Damaged is as good as gone, whatever its length.
+        let mut bad = was.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        std::fs::write(file, &bad).unwrap();
+        assert!(open(dir.path()).wear(&ask).unwrap_err().contains(name));
+        let without = open(dir.path());
+        assert!(without.wear(&ask).is_err());
+        std::fs::write(file, &was).unwrap();
+        assert!(without.wear(&ask).is_err(), "the next Play sees it");
+        assert_eq!(model(open(dir.path()).wear(&ask)), look);
+    }
+    // Opening reads nothing, so it is the same for a folder that isn't there.
+    let nowhere = open(&dir.path().join("nowhere"));
+    assert!(nowhere.wear(&ask).unwrap_err().contains("restore"));
+    // The same edition in another project is that project's own.
+    let other = tempfile::tempdir().unwrap();
+    assert!(open(other.path()).wear(&ask).is_err());
+    let why = wardrobe::open(None).wear(&ask).unwrap_err();
+    assert!(why.contains("save it first"), "{why}");
 }

@@ -170,9 +170,15 @@ has the digest it always had.
 The editor asks the same question with nobody, at both ends of every gene
 (`body::fitting`), for the check and the Problems panel.
 
-`creature/wardrobe.rs` is the one place that says which wardrobe a project has. Its
-`Bare` one can read no kit and says so. Study 530 replaces that. 515 keeps no
-answers, so the wardrobe should, by what may decide them and never by path or actor.
+`creature/wardrobe.rs` says which wardrobe a project has. It reads the kit's own files,
+as [Wearing a kit look](../creature-wearing.md) tells, and is the only thing here that
+knows the kit's code. Opening one reads nothing, so the Problems panel can do it at
+every change.
+
+A model has no size until its file is in. `Engine.arrived` has the solid of every part
+of a body, so a part is drawn as that until then, the trunk too, which has no collider
+of its own. One that is put into a scene as actors gets its trunk's solid as a collider
+that is off.
 
 ## The editor
 
@@ -188,8 +194,8 @@ no window and says how it went. Try it in the panel runs that.
 ## Not here yet
 
 - Bodies in 2D.
-- Reading a kit's files, and so any look from one (study 530). Genes change a
-  part's size and never its paint.
+- A look for every size. Genes change a part's size and never its paint, and a kit
+  has the sizes somebody made.
 - Swimming and flying. Everybody walks on the stock motor, and legs swing in step
   with the ground that is covered. They don't carry the weight.
 - Creatures between regions are not on screen while they travel.

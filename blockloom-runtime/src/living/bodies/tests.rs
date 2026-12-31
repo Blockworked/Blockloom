@@ -1,3 +1,4 @@
+pub(crate) mod baked;
 mod dressed;
 
 use super::*;

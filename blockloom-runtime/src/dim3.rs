@@ -7,6 +7,7 @@ use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::components::JointKind;
+use blockloom_core::physics::{ColliderGeometry, ColliderShape, spec::Axis};
 use blockloom_core::project::Actor;
 use blockloom_core::scene::{BodyKind, Visual};
 use blockloom_core::vm::Effect;
@@ -86,13 +87,16 @@ pub(super) fn mesh_for(visual: &Visual) -> Option<Mesh> {
     }
 }
 
-/// The solid a model shows as while its file loads, or when it never does. A disabled
-/// collider counts too: it can give the size of a body that something else moves.
-pub(crate) fn stand_in(actor: &Actor) -> Option<Visual> {
-    use blockloom_core::physics::{ColliderGeometry, ColliderShape, spec::Axis};
+/// The solid a model shows as while its file loads, or when it never does: the one its
+/// maker says it is, or its only collider. A disabled one counts too, as it can give the
+/// size of a body that something else moves.
+pub(crate) fn stand_in(actor: &Actor, solid: Option<&ColliderShape>) -> Option<Visual> {
     let Some(Visual::Model { tint, .. }) = actor.visual() else {
         return None;
     };
+    if let Some(solid) = solid {
+        return drawn_as(solid, tint);
+    }
     let mut solids = actor.components.colliders().filter(|c| !c.trigger);
     let solid = solids.next()?;
     if solids.next().is_some() || solid.center != [0.0; 3] || solid.rotation != [0.0; 3] {
@@ -101,7 +105,11 @@ pub(crate) fn stand_in(actor: &Actor) -> Option<Visual> {
     let ColliderGeometry::Shape { shape } = &solid.geometry else {
         return None;
     };
-    let color = tint.clone();
+    drawn_as(shape, tint)
+}
+
+fn drawn_as(shape: &ColliderShape, tint: &str) -> Option<Visual> {
+    let color = tint.to_string();
     match *shape {
         ColliderShape::Box { size } => Some(Visual::Cuboid { color, size }),
         ColliderShape::Sphere { radius } => Some(Visual::Sphere { color, radius }),
@@ -112,7 +120,8 @@ pub(crate) fn stand_in(actor: &Actor) -> Option<Visual> {
         } => Some(Visual::Capsule {
             color,
             radius,
-            height,
+            // A collider counts from end to end, a look between its caps.
+            height: (height - radius * 2.0).max(0.0),
         }),
         _ => None,
     }
@@ -120,11 +129,12 @@ pub(crate) fn stand_in(actor: &Actor) -> Option<Visual> {
 
 fn surface_mesh(
     actor: &Actor,
+    solid: Option<&ColliderShape>,
     visual: &Visual,
     cache: &mut crate::performance::RenderCache,
     meshes: &mut Assets<Mesh>,
 ) -> Option<Handle<Mesh>> {
-    if let Some(solid) = stand_in(actor) {
+    if let Some(solid) = stand_in(actor, solid) {
         return cache.mesh(&solid, meshes);
     }
     let Some(material) = actor.components.material() else {
@@ -228,6 +238,7 @@ pub fn realize_looks(
     pending: Query<(Entity, &crate::world::PendingLook)>,
     dimension: Res<crate::engine::Dimension>,
     document: Option<Res<crate::engine::SceneDocument>>,
+    engine: Option<NonSend<crate::engine::Engine>>,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -247,7 +258,8 @@ pub fn realize_looks(
         let Some(visual) = actor.visual().cloned() else {
             continue;
         };
-        let Some(mesh) = surface_mesh(actor, &visual, &mut cache, &mut meshes) else {
+        let solid = engine.as_ref().and_then(|e| e.arrived.get(&actor.id));
+        let Some(mesh) = surface_mesh(actor, solid, &visual, &mut cache, &mut meshes) else {
             continue;
         };
         commands.entity(id).insert(Mesh3d(mesh.clone()));
@@ -1321,7 +1333,7 @@ fn glow<M: Material + Clone>(
 mod stand_in_tests {
     use super::*;
     use blockloom_core::components::ActorComponent;
-    use blockloom_core::physics::{ColliderShape, ColliderSpec, spec::Axis};
+    use blockloom_core::physics::ColliderSpec;
 
     fn worn(shape: Option<ColliderShape>, change: impl Fn(&mut ColliderSpec)) -> Actor {
         let mut actor = Actor::new(
@@ -1343,11 +1355,11 @@ mod stand_in_tests {
         actor
     }
 
-    fn drawn(actor: &Actor) -> Vec3 {
+    fn drawn(actor: &Actor, solid: Option<&ColliderShape>) -> Vec3 {
         let mut meshes = Assets::<Mesh>::default();
         let mut cache = crate::performance::RenderCache::default();
         let visual = actor.visual().unwrap();
-        let handle = surface_mesh(actor, visual, &mut cache, &mut meshes).unwrap();
+        let handle = surface_mesh(actor, solid, visual, &mut cache, &mut meshes).unwrap();
         let bevy::mesh::VertexAttributeValues::Float32x3(points) = meshes
             .get(&handle)
             .unwrap()
@@ -1364,7 +1376,7 @@ mod stand_in_tests {
     #[test]
     fn a_model_without_its_file_is_as_big_as_the_solid_it_collides_as() {
         let near = |actor: &Actor, size: [f32; 3]| {
-            let drawn = drawn(actor);
+            let drawn = drawn(actor, None);
             assert!(
                 (drawn - Vec3::from(size)).abs().max_element() < 0.005,
                 "{drawn} {size:?}"
@@ -1383,12 +1395,15 @@ mod stand_in_tests {
             height: 0.2,
             axis,
         };
-        near(&worn(Some(capsule(Axis::Y)), |_| {}), [0.1, 0.3, 0.1]);
+        near(&worn(Some(capsule(Axis::Y)), |_| {}), [0.1, 0.2, 0.1]);
         // A trunk is moved by its controller and only carries its size.
         near(
             &worn(Some(leg.clone()), |c| c.enabled = false),
             [0.09, 0.42, 0.09],
         );
+        // A creature's trunk has no collider at all. Whoever made it knows its size.
+        let size = drawn(&worn(None, |_| {}), Some(&leg));
+        assert!((size - Vec3::new(0.09, 0.42, 0.09)).abs().max_element() < 0.005);
         // Nothing here says how big these look, so they keep the authored box.
         near(&worn(None, |_| {}), [1.0; 3]);
         near(&worn(Some(leg.clone()), |c| c.trigger = true), [1.0; 3]);
@@ -1397,7 +1412,7 @@ mod stand_in_tests {
         // Blocks sense that solid too, not a box of one metre around it.
         let sensed = |actor: &Actor| {
             let mode = blockloom_core::scene::Mode::ThreeD;
-            crate::world::collider_shape(actor, mode, &Transform::default())
+            crate::world::collider_shape(actor, None, mode, &Transform::default())
         };
         let ball = worn(Some(ColliderShape::Sphere { radius: 0.07 }), |_| {});
         let radius = 0.07;
@@ -1412,7 +1427,7 @@ mod stand_in_tests {
             color,
             size: [0.3; 3],
         });
-        assert!(stand_in(&ball).is_none());
+        assert!(stand_in(&ball, None).is_none());
         near(&ball, [0.3; 3]);
     }
 }

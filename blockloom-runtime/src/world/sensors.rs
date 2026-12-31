@@ -379,7 +379,9 @@ impl Reading<'_> {
         let attached = engine.attached.get(&id.0);
         let has_body = attached.is_some_and(|held| held.contains("Body"));
         let shape = match actor {
-            Some(actor) if has_body => collider_shape(actor, self.mode, transform),
+            Some(actor) if has_body => {
+                collider_shape(actor, engine.arrived.get(&id.0), self.mode, transform)
+            }
             _ => blockloom_core::sense::ColliderShape::None,
         };
         if !senses.contains_key(id.0.as_str()) {

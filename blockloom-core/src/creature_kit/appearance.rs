@@ -100,7 +100,7 @@ fn invalid() -> String {
 }
 
 fn lost(file: &str) -> String {
-    format!("{file} is missing or changed: restore it from the project that made this look")
+    format!("A file is missing or changed: restore {file} from the project that made this look")
 }
 
 /// A folder, a web page and an Android package all answer here.
@@ -135,6 +135,19 @@ impl Edition {
 
     /// Loading an older version requires no editor, reimport or generator.
     pub fn open(dir: &Path, key: &KitRef) -> Result<Self, String> {
+        Self::open_noting(dir, key, &mut |_| {})
+    }
+
+    /// The same. Every file is named to `reads` just before it is read.
+    fn open_noting(
+        dir: &Path,
+        key: &KitRef,
+        reads: &mut dyn FnMut(&Path),
+    ) -> Result<Self, String> {
+        let mut read = |path: &Path, limit| {
+            reads(path);
+            read(path, limit)
+        };
         if key.digest.len() != 64 || !key.digest.bytes().all(|v| v.is_ascii_hexdigit()) {
             return Err(invalid());
         }
@@ -204,10 +217,7 @@ impl Edition {
             .get(&part.path)
             .filter(|s| &s.part == part)
             .ok_or_else(|| {
-                format!(
-                    "Unbound appearance {}: choose the accepted family, slot and function",
-                    part.path
-                )
+                "This look has no such slot: choose one it has, with the same function".into()
             })
     }
 

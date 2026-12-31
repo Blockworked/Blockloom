@@ -1,6 +1,6 @@
 //! Bodies that wear a kit. A STAND-IN wardrobe writes down every question
 //! and makes up the files, so these say when 515 asks and what it does with
-//! an answer. That a real kit has the answer is for tests with a real one.
+//! an answer. That a real kit has the answer is for [`baked`](super::baked).
 use super::*;
 use blockloom_core::creature::body::Occasion;
 use blockloom_core::creature::recipe::{KitRef, Wears};
@@ -114,12 +114,12 @@ fn play(project: Project, save: Option<&Path>, rack: &Arc<Rack>) -> App {
     app
 }
 
-fn look(app: &App, actor: &str) -> Visual {
+pub(super) fn look(app: &App, actor: &str) -> Visual {
     let engine = app.world().non_send::<Engine>();
     engine.actor(actor).unwrap().visual().unwrap().clone()
 }
 
-fn file(app: &App, actor: &str) -> String {
+pub(super) fn file(app: &App, actor: &str) -> String {
     match look(app, actor) {
         Visual::Model { path, .. } => path,
         other => panic!("{actor} is plain: {other:?}"),
@@ -127,7 +127,7 @@ fn file(app: &App, actor: &str) -> String {
 }
 
 /// What everybody on screen looks like, by who and by path.
-fn wardrobe(app: &App) -> BTreeMap<(u32, String), Visual> {
+pub(super) fn wardrobe(app: &App) -> BTreeMap<(u32, String), Visual> {
     let all = shown(app).into_iter();
     all.flat_map(|one| one.actors.into_iter().map(move |(p, a)| ((one.who, p), a)))
         .map(|(key, actor)| (key, look(app, &actor)))
@@ -136,7 +136,7 @@ fn wardrobe(app: &App) -> BTreeMap<(u32, String), Visual> {
 
 /// The solids physics has, by who and by path: of the actor itself, or of
 /// what hangs on it.
-fn solids(app: &mut App) -> BTreeMap<(u32, String), Vec<String>> {
+pub(super) fn solids(app: &mut App) -> BTreeMap<(u32, String), Vec<String>> {
     let all = shown(app);
     let mut found = app.world_mut().query::<(Entity, &rp::Collider)>();
     let shapes: Vec<(Entity, String)> = (found.iter(app.world()))
@@ -158,7 +158,7 @@ fn solids(app: &mut App) -> BTreeMap<(u32, String), Vec<String>> {
     out
 }
 
-fn steps(app: &App, who: &str, steps: Value) {
+pub(super) fn steps(app: &App, who: &str, steps: Value) {
     world(app, |w| {
         said(&w.ask(CommandSpec {
             from: "test".into(),
@@ -171,18 +171,18 @@ fn steps(app: &App, who: &str, steps: Value) {
     .unwrap();
 }
 
-fn people(app: &App) -> usize {
+pub(super) fn people(app: &App) -> usize {
     world(app, |w| w.state().entities.len())
 }
 
-fn number(app: &App, who: u32, path: &str) -> (u64, u64) {
+pub(super) fn number(app: &App, who: u32, path: &str) -> (u64, u64) {
     world(app, |w| {
         let creature = &w.creatures().unwrap().all[&who];
         (creature.part(path).unwrap().number, creature.revision)
     })
 }
 
-fn report(app: &App, who: &str) -> Report {
+pub(super) fn report(app: &App, who: &str) -> Report {
     let living = app.world().resource::<Living>();
     let open = living.open.as_ref().unwrap();
     let mut world = lock(&open.world);
@@ -195,7 +195,7 @@ fn report(app: &App, who: &str) -> Report {
 }
 
 /// Nobody goes anywhere, so nothing depends on where they are.
-fn still(family: &mut Family) {
+pub(super) fn still(family: &mut Family) {
     family.recipe.mind.moods.clear();
 }
 
@@ -650,10 +650,10 @@ fn coming_back_looks_the_same() {
     assert_eq!(wardrobe(&app), was);
 }
 
-/// This Blockloom has no wardrobe of its own yet. A game with a kit plays all
-/// the same, plain, and says why.
+/// A project that was never saved has no files to look in. It plays all the
+/// same, plain, and says why.
 #[test]
-fn without_a_wardrobe_a_kit_is_only_a_reason() {
+fn without_a_folder_a_kit_is_only_a_reason() {
     let family = family(Starter::Crawler, |f| wearing(f, "a"));
     let mut app = game(meadow(family, json!([])), None);
     wait(&mut app, 2.0);
@@ -661,5 +661,5 @@ fn without_a_wardrobe_a_kit_is_only_a_reason() {
     sound(&app, &one);
     assert!((wardrobe(&app).values()).all(|l| !matches!(l, Visual::Model { .. })));
     let plain = &report(&app, "").families[0].plain;
-    assert!(plain[0].contains("can't read creature kits"), "{plain:?}");
+    assert!(plain[0].contains("save it first"), "{plain:?}");
 }

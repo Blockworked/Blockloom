@@ -13,9 +13,11 @@ use blockloom_core::creature::propose::{self, Finding, Is, Offer, Wish};
 use blockloom_core::creature::recipe::{Family, Recipe, is_name};
 use blockloom_core::creature::starters::{Starter, Stuff};
 use blockloom_core::creature::{settle, wardrobe};
+use blockloom_core::components::ActorComponent;
 use blockloom_core::living::LivingSpec;
+use blockloom_core::physics::spec::ColliderSpec;
 use blockloom_core::project::Project;
-use blockloom_core::scene::Mode;
+use blockloom_core::scene::{Mode, Visual};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -472,6 +474,13 @@ pub(crate) fn place(
     let mut ids = Vec::new();
     for limb in limbs {
         let mut actor = limb.actor;
+        // Its controller is what bumps. This only says how big a model without any
+        // collider is until its file is in, so it is off.
+        if limb.holder.is_none() && matches!(actor.visual(), Some(Visual::Model { .. })) {
+            let mut collider = ColliderSpec::new(limb.solid);
+            collider.enabled = false;
+            (actor.components).insert(ActorComponent::Collider { collider });
+        }
         actor.name = scene.unique_actor_name(&actor.name);
         ids.push(actor.id.clone());
         scene.actors.push(actor);

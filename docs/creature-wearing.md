@@ -4,8 +4,9 @@ A body made by another system asks the kit for one picture per part. The kit ans
 with an ordinary `Visual::Model`. It never makes a collider, a joint or a body, and it
 never learns who is asking.
 
-This is study 530's side of the seam agreed with study 515. The 515 side is not in this
-branch. [What still needs it](#what-still-needs-the-combined-build) is listed below.
+The other system here is [living creatures](creatures.md). It decides who lives, how big
+each part is and what bumps into what. `blockloom-core/src/creature/wardrobe.rs` asks for
+it, and is the only place where the two meet.
 
 ## Asking
 
@@ -25,13 +26,11 @@ A part on trial has no owner. `prepare` refuses it, as it did before, and now re
 number 0 as well. `take` compares everything again: individual, body revision, part number,
 path, size, side and look. An answer for a leg that fell never reaches the one that grew.
 
-Ask for `Closet::edition` before the first step, for every look the recipes and the save
-name. Opening one reads and hashes all its files. A missing look is remembered as missing
-until the next Play.
-
-[The adapter](../blockloom-core/examples/creature_kit/interop/wardrobe_515.rs) joins this to
-515's `Wardrobe`. [Its tests](../blockloom-core/tests/creature_wardrobe.rs) use a stand-in for
-the 515 types.
+Nothing is read before the first question about an edition. Then all its files are read
+and hashed. That is kept for the process, by project folder and edition, and counts for as
+long as none of the files change on disk. So a check in the editor costs a look at their
+dates. A `Closet` keeps its answers for good, missing ones too: a game that runs never
+changes, and a file that was put back is worn from the next Play.
 
 ## What fits
 
@@ -82,43 +81,15 @@ build keeps the files of every pinned look in its opening part.
 
 ## While a model loads
 
-A model with one plain collider at its middle is drawn as that box, ball or upright capsule
-until its file is in, and for good if it never is. A disabled collider counts too. Sensing
-uses the same solid. Without one the model is still a box of its own `scale`, which is one
-metre for every kit look.
+A part of a creature is drawn as its plain solid until its file is in, and for good if it
+never is. Any other model with one collider at its middle is drawn as that box, ball or
+upright capsule. The collider may be off. Sensing uses the same solid. Without one the
+model is a box of its own `scale`, which is one metre for every kit look.
 
-## What 515 has to change
+A collider's capsule is measured from end to end and a look's between its caps. A part of
+90 by 180 mm is 180 mm long in both.
 
-The kit can't do these from its side.
+## Guests
 
-1. **Types and call.** `KitRef`, `Wears`, `Occasion`, `Wardrobe` and `reflected`, with `who`,
-   `revision` and `number` empty as agreed. `cradle` passes number 1 and `trials` passes 0
-   today.
-2. **Guests.** `shown_to_others` gives a model no collider. Pass it the plain solid's shape, and
-   put that in the snapshot for late guests. Without it guests walk through the part and
-   see a one metre box while it loads.
-3. **The trunk.** It has a character controller and no collider, so nothing tells how big its
-   stand-in is. Give it a disabled collider with the plain solid's shape.
-4. **Capsules are too long.** `Grown.size` counts a capsule from end to end, and so does its
-   mass. `Making::dress` and `Making::limb` use it as the straight part between the caps, so a
-   90 by 180 mm leg is drawn and collides 270 mm long. A kit model is 180 mm, as asked. Use
-   `size[1] - size[0]` for the height, or say that the longer one is meant.
-5. **One `Closet` for each Play,** made from the game folder and asked for every look before the
-   first step. Say each refusal once for each look and slot.
-
-## What still needs the combined build
-
-Nothing here has run inside 515 with this version of the kit.
-
-1. A birth, a new part and a `Lift` on trial are dressed once and keep actor and look.
-2. A leg falls and grows back. The new one is asked for with its new number, the others not.
-3. `reflected` for every part of a real plan, with the leg at both ends of its gene.
-4. A plain solid for one refused slot, with the body, walk, save and lineage unchanged.
-5. An old save after a repaint. Its young keep the old look and `remodel` moves them over.
-6. Digests of recipes without a kit, with 515's real fields.
-7. A guest and a late guest: collider, look and a stand-in of the right size.
-8. A trunk that wears a look, while its file loads and when it is missing.
-9. A game exported with an old save, started cold on Linux, Android and the web, with the
-   pinned look on screen.
-10. The Creatures panel and Creature surfaces open together, each keeping its own draft.
-11. The merge itself, pack and protocol numbers, and both full test suites.
+A guest reads the look from its own copy of the game. The host tells it the solid of every
+part, so it bumps into the same shape with or without the file.

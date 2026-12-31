@@ -27,12 +27,16 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 12;
+pub const PACK_VERSION: u32 = 13;
 const PACK_MATERIALS: u32 = 11;
 
 /// A living world with creatures, alone or with anything above. An older
 /// player would leave their bodies out.
-const PACK_CREATURES: u32 = 12;
+const PACK_CREATURES: u32 = 13;
+
+/// Checkpoint games have this number. A player without checkpoints would run them as
+/// ordinary ones.
+const PACK_CHECKPOINT: u32 = 12;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -510,7 +514,7 @@ impl GamePack {
         }
         let header: PackHeader =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) {
+        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) || header.pack == PACK_CHECKPOINT {
             return Err(format!(
                 "{origin} is a version {} game pack: use a player that supports it or rebuild the game",
                 header.pack
@@ -1113,11 +1117,14 @@ mod tests {
             project.living.enabled = true;
             project.living.creatures = Some(Box::default());
             let mut pack = GamePack::new(project);
-            assert_eq!(pack.pack, 12);
+            assert_eq!(pack.pack, 13);
             assert_eq!(round_trip(&pack).unwrap(), pack);
             pack.pack = PACK_LIVING;
             assert!(round_trip(&pack).unwrap_err().contains("Creatures"));
         }
+        let mut other = GamePack::new(Project::starter("Checkpoint", Mode::ThreeD));
+        other.pack = PACK_CHECKPOINT;
+        assert!(round_trip(&other).unwrap_err().contains("version 12"));
 
         let mut project = portal_project();
         project.living.enabled = true;

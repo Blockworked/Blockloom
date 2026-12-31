@@ -59,6 +59,7 @@ pub(crate) fn half_extents3(visual: &Visual) -> Vec3 {
 /// by the actor's rotation.
 pub(crate) fn collider_shape(
     actor: &Actor,
+    solid: Option<&blockloom_core::physics::spec::ColliderShape>,
     mode: Mode,
     transform: &Transform,
 ) -> blockloom_core::sense::ColliderShape {
@@ -68,7 +69,8 @@ pub(crate) fn collider_shape(
     };
     let scale = transform.scale.abs();
     // A model says nothing about its size, so its own solid answers when it has one.
-    let solid = mode.is_3d().then(|| crate::dim3::stand_in(actor)).flatten();
+    let solid = mode
+        .is_3d().then(|| crate::dim3::stand_in(actor, solid)).flatten();
     match (solid.as_ref().unwrap_or(visual), mode) {
         (Visual::Circle { radius, .. }, Mode::TwoD) => {
             let radius = radius * scale.max_element().max(0.0);

@@ -163,7 +163,8 @@ fn a_toy_wardrobe_fits_both_sides_and_both_bounds_with_and_without_an_owner() {
             );
             match (long, look) {
                 (300, Visual::Capsule { height, .. }) => {
-                    assert_eq!(*height, 0.3);
+                    // As long as its collider, which counts the caps.
+                    assert!((*height - 0.21).abs() < 1e-6, "{height}");
                     assert!(plain.as_ref().unwrap().contains("[90, 300, 90]"));
                 }
                 (_, Visual::Model { path, .. }) => {

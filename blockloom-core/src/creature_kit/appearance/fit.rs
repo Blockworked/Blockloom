@@ -62,7 +62,6 @@ impl Edition {
         size: [i64; 3],
     ) -> Result<Visual, String> {
         let slot = self.slot(part)?;
-        let name = &part.path;
         let (mm, visual) = match (&slot.mm, &slot.right) {
             (None, _) => {
                 return Err("Paper has no body volume: choose a three-dimensional model".into());
@@ -70,7 +69,7 @@ impl Edition {
             (Some(_), Some(side)) if reflected => (&side.mm, &side.visual),
             (Some(_), None) if reflected => {
                 return Err(format!(
-                    "{name} has no right side: turn it on in Creature surfaces and adopt that look"
+                    "No right side was made: turn it on in Creature surfaces, then use that look"
                 ));
             }
             (Some(mm), _) => (mm, &slot.visual),
@@ -81,7 +80,7 @@ impl Edition {
             let span = high[i] - low[i];
             if span <= 0 || (low[i] + high[i]).abs() > 1 {
                 return Err(format!(
-                    "{name} is off centre: set its size in Creature surfaces"
+                    "The look is off centre: set its size in Creature surfaces"
                 ));
             }
             if size[i].abs_diff(span) <= 1 && size[i] > 0 {
@@ -93,7 +92,7 @@ impl Edition {
             if !(least.max(1)..=most).contains(&size[i]) {
                 let baked: [i64; 3] = std::array::from_fn(|i| high[i] - low[i]);
                 return Err(format!(
-                    "Wrong size for {name}: it is made for {baked:?} mm and the body needs {size:?}. Make a look of that size or raise its stretch limits"
+                    "Wrong size, made for {baked:?} mm and not {size:?}: make a look of that size or raise its stretch limits"
                 ));
             }
             stretch[i] = size[i] as f32 / span as f32;

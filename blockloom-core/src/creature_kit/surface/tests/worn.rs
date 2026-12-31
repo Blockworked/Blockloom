@@ -151,7 +151,7 @@ fn a_right_side_is_the_exact_mirror_image_of_a_part_that_has_two_different_sides
         reflected: true,
         ..ask(&leg, 180)
     };
-    assert!(edition.fit(&why).unwrap_err().contains("no right side"));
+    assert!(edition.fit(&why).unwrap_err().contains("right side was made"));
     assert!(edition.fit(&ask(&leg, 180)).is_ok());
 }
 
@@ -406,6 +406,9 @@ fn a_repaint_or_a_lost_file_changes_only_who_wears_that_look() {
     assert_eq!(Edition::current(dir.path()).unwrap().key(), now);
 
     let closet = Closet::new(dir.path());
+    // Another check of files that didn't change hashes nothing again.
+    let [a, b] = [&closet, &Closet::new(dir.path())].map(|c| c.edition(was).unwrap());
+    assert!(std::sync::Arc::ptr_eq(&a, &b));
     let worn = |c: &Closet, key: &KitRef| c.fit(key, &ask(&leg, 180)).map(model);
     let (a, b) = (worn(&closet, was).unwrap(), worn(&closet, now).unwrap());
     assert_ne!(a.0, b.0);

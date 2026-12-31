@@ -230,10 +230,10 @@ fn a_family_is_made_varied_and_kept() {
         "{left:?}"
     );
     a_family_names_its_kit_and_is_told_what_stays_plain(&editor);
+    a_repaint_and_a_variant_leave_each_other_alone(&editor);
 }
 
-/// No kit can be read here yet, so these say what the editor asks and tells,
-/// not what a kit looks like.
+/// This edition is nowhere, so everything of it is plain.
 fn a_family_names_its_kit_and_is_told_what_stays_plain(editor: &Editor) {
     editor.run("create_creature_family", json!({"name": "Fen"}));
     let bare = editor.run("check_creature_family", json!({"id": "fen"}));
@@ -263,7 +263,7 @@ fn a_family_names_its_kit_and_is_told_what_stays_plain(editor: &Editor) {
     assert_eq!(check["parts"], bare["parts"], "the body is the same");
     let told = |list: &Value| -> Vec<String> {
         let list = list.as_array().unwrap().iter().map(|w| w.to_string());
-        list.filter(|w| w.contains("creature kits")).collect()
+        list.filter(|w| w.contains("restore")).collect()
     };
     assert_eq!(told(&check["warnings"]).len(), 1, "{check}");
     assert_eq!(told(&bare["warnings"]), Vec::<String>::new());
@@ -276,4 +276,131 @@ fn a_family_names_its_kit_and_is_told_what_stays_plain(editor: &Editor) {
     editor.run("edit_creature_family", edit(&first));
     let check = editor.run("check_creature_family", json!({"id": "fen"}));
     assert_eq!(check["digest"], bare["digest"]);
+}
+
+/// Creature surfaces and the Creatures panel work on one project at once.
+fn a_repaint_and_a_variant_leave_each_other_alone(editor: &Editor) {
+    use blockloom_core::creature_kit::{
+        Function,
+        surface::{Book, SheetSlot},
+    };
+    editor.run("close_project", json!({}));
+    let start =
+        json!({"name": "Marsh", "function": "Support", "profile": "Smooth", "diameter": 140});
+    let status = |args: Value| {
+        let opened = editor.run("creature_kit_status", args);
+        let book: Book = serde_json::from_value(opened["family"].clone()).unwrap();
+        (opened["review"].clone(), book)
+    };
+    let check = |review: &Value, book: &Book| {
+        let ask = json!({"review": review, "family": book});
+        editor.run("creature_kit_preview", ask)["token"].clone()
+    };
+    let save = |review: &Value, book: &Book| {
+        let args = json!({"review": review, "family": book, "token": check(review, book)});
+        let copy = editor.run("creature_kit_apply", args);
+        PathBuf::from(copy["path"].as_str().unwrap())
+    };
+    let open = |dir: &PathBuf| {
+        editor.run("close_project", json!({}));
+        editor.run("open_project", json!({"path": dir}));
+    };
+    let (review, mut book) = status(json!({"expectedProject": "", "template": start}));
+    book.parts.get_mut("part/1").unwrap().right = true;
+    let slot = SheetSlot {
+        name: "Leg".into(),
+        function: Function::Limb,
+    };
+    let leg = book.add_slot(slot, [90, 260, 90]).unwrap();
+    let dir = save(&review, &book);
+    open(&dir);
+
+    // A family of that project wears it, and nothing is plain.
+    editor.run("create_creature_family", json!({"name": "Moss"}));
+    let kit = |dir: &PathBuf| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join("looks.json")).unwrap()).unwrap()
+    };
+    let mut family = editor.families()[0].clone();
+    family["recipe"]["kit"] = kit(&dir);
+    for part in family["recipe"]["parts"].as_array_mut().unwrap() {
+        if part["id"] == "leg" {
+            part["wears"] = json!({"slot": leg, "function": "Limb"});
+        } else if part["id"] == "foot" {
+            part["wears"] = json!({"slot": "part/1", "function": "Support"});
+        }
+    }
+    editor.run("edit_creature_family", json!({"id": "moss", "family": family}));
+    let plain = || {
+        let all = editor.run("problems", json!({}));
+        let all = all.as_array().unwrap().iter().map(Value::to_string);
+        all.filter(|p| p.contains("plain shape")).collect::<Vec<_>>()
+    };
+    // Its legs may grow to sizes that nobody made, until that is locked.
+    assert!(plain().iter().all(|p| p.contains("Wrong size")), "{:?}", plain());
+    assert!(!plain().is_empty());
+    let genes = family["recipe"]["genes"].as_array_mut().unwrap();
+    genes.iter_mut().find(|g| g["id"] == "leg_length").unwrap()["locked"] = json!(true);
+    editor.run("edit_creature_family", json!({"id": "moss", "family": family}));
+    assert_eq!(plain(), Vec::<String>::new());
+
+    // The panel tells of a file that is gone, and stops when it is back.
+    let digest = kit(&dir)["digest"].as_str().unwrap().to_string();
+    let index = dir.join(format!("assets/creatures/editions/{digest}.json"));
+    let bytes = std::fs::read(&index).unwrap();
+    std::fs::remove_file(&index).unwrap();
+    assert!(plain().iter().all(|p| p.contains("restore")) && !plain().is_empty());
+    std::fs::write(&index, bytes).unwrap();
+    assert_eq!(plain(), Vec::<String>::new());
+
+    // A variant is open in one panel and a repaint in the other.
+    let variant = editor.offers(json!({"count": 1}))[0].clone();
+    let edited = editor.run(
+        "edit_creature_variant",
+        json!({"variant": variant["id"], "genes": {"segments": 4}}),
+    );
+    let was = editor.project();
+    let (review, mut paint) = status(json!({"expectedProject": dir}));
+    paint.parts.get_mut(&leg).unwrap().materials[0].base = [190, 60, 40];
+    let token = check(&review, &paint);
+    assert_eq!(editor.project(), was, "a check changes nothing");
+    let offers = || editor.run("check_creature_family", json!({"id": "moss"}))["offers"].clone();
+    assert!(offers().as_array().unwrap().contains(&edited["id"]));
+
+    // The variant is taken. What was checked before that can't be published any more.
+    editor.run(
+        "adopt_creature_variant",
+        json!({"variant": edited["id"], "name": "Long moss"}),
+    );
+    assert_eq!(gene(&editor.families()[1], "segments"), 4);
+    let late = json!({"review": review, "family": paint, "token": token});
+    editor.refuse("creature_kit_apply", late);
+    assert_eq!(kit(&dir)["digest"], digest.as_str());
+    editor.run("undo", json!({}));
+    assert_eq!(editor.project()["living"], was["living"], "one step, and only its own");
+    editor.run("redo", json!({}));
+
+    // The painter still has the draft. Looked at again it goes out as a copy, with the
+    // variant that was taken and the look everybody wears.
+    let taken = editor.project()["living"].clone();
+    let (review, _) = status(json!({"expectedProject": dir}));
+    let copy = save(&review, &paint);
+    assert_eq!(editor.project()["living"], taken);
+    assert_eq!(kit(&dir)["digest"], digest.as_str(), "the first project is as it was");
+    open(&copy);
+    assert_eq!(editor.project()["living"], taken);
+    assert_ne!(kit(&copy)["digest"], digest.as_str());
+    assert_eq!(plain(), Vec::<String>::new(), "the older look came along");
+
+    // The other way around: a variant outlives a check of the kit, and goes by the recipe
+    // it was made from.
+    let variant = editor.offers(json!({"count": 1}))[0]["id"].clone();
+    let (review, paint) = status(json!({"expectedProject": copy}));
+    check(&review, &paint);
+    editor.run("creature_kit_cancel", json!({}));
+    let mut family = editor.families()[0].clone();
+    family["recipe"]["kit"] = kit(&copy);
+    editor.run("edit_creature_family", json!({"id": "moss", "family": family}));
+    assert_eq!(plain(), Vec::<String>::new());
+    let why = editor.refuse("adopt_creature_variant", json!({"variant": variant}));
+    assert!(why.contains("changed since"), "{why}");
 }

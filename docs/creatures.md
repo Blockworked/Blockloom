@@ -71,8 +71,10 @@ doesn't, that part shows its plain solid and the game goes on. The check says so
 beforehand, and **While playing** says why. An edition whose files are gone is
 never replaced by a newer one.
 
-This version can name kits but can't read their files yet, so every part of a
-kit is still plain.
+A look fits one size, give or take a millimetre. Where a gene changes how long a
+leg is, a child may come out between the sizes you made. That leg is plain and says
+so. Lock the gene, make its steps the sizes you have, or set how far the look may
+stretch under **Fit** in the kit's editor.
 
 ## Edits and who is alive
 

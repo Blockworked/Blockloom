@@ -8,7 +8,7 @@
 //! physics won't have is taken down again, and nobody was born.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub(crate) mod trial;
 

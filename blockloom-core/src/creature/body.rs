@@ -191,7 +191,7 @@ impl Making<'_> {
     fn plain(&self, at: usize) -> Visual {
         let part = &self.plan.parts[at];
         let spec = &self.recipe.parts[part.part];
-        let size = part.size.map(|n| n as f32 / 1000.0);
+        let (half, size) = (part.half(), part.size.map(|n| n as f32 / 1000.0));
         let color = spec.color.clone();
         match spec.solid {
             Solid::Box { .. } => Visual::Cuboid { color, size },
@@ -201,8 +201,9 @@ impl Making<'_> {
             },
             Solid::Capsule { .. } => Visual::Capsule {
                 color,
-                radius: size[0] / 2.0,
-                height: size[1],
+                radius: half.x,
+                // A look counts between its caps, a collider from end to end.
+                height: ((half.y - half.x) * 2.0).max(0.0),
             },
         }
     }

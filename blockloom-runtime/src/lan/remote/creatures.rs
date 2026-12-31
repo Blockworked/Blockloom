@@ -2,7 +2,7 @@
 //! host has them, and only the host says what they are.
 use super::RemoteServer;
 use super::oracle::{course, paired_with, world};
-use super::tests::open_host_with;
+use super::tests::{open_host_in, open_host_with};
 use crate::engine::Engine;
 use crate::living::{Living, lock, watch::LivingReport};
 use bevy::prelude::*;
@@ -260,4 +260,143 @@ fn a_guest_can_bump_into_a_worn_part() {
         plan.parts.len(),
         "{by_name:?}"
     );
+}
+
+/// Which of the creature's parts are in the way of a pin's head here.
+fn at_point(app: &mut App, at: Vec3) -> Vec<String> {
+    use crate::queries::d3::World3;
+    use bevy::ecs::system::RunSystemOnce;
+    use blockloom_core::physics::query::{QueryFilter, QueryRequest, QueryService, QueryShape};
+    let ask = move |world: World3| {
+        let service = world.service();
+        let ask = QueryRequest::Overlap {
+            shape: QueryShape::Ball { radius: 0.001 },
+            at: at.to_array(),
+        };
+        let hits = service.run(&ask, &QueryFilter::default(), 64).hits;
+        hits.into_iter().map(|hit| hit.actor).collect::<Vec<_>>()
+    };
+    app.world_mut().run_system_once(ask).unwrap()
+}
+
+/// The guest's own physics has a part just where its solid is, and no further.
+fn bumps_as(guest: &mut App, id: &str, solid: &ColliderShape) {
+    let entity = guest.world().non_send::<Engine>().entities[id];
+    let stands = *guest.world().get::<Transform>(entity).unwrap();
+    let half = match solid {
+        ColliderShape::Box { size } => Vec3::from(*size) / 2.0,
+        ColliderShape::Sphere { radius } => Vec3::splat(*radius),
+        ColliderShape::Capsule { radius, height, .. } => Vec3::new(*radius, height / 2.0, *radius),
+        other => panic!("{other:?}"),
+    };
+    assert!(half.max_element() < 0.3, "{half} of a small creature");
+    for way in [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z] {
+        for (much, there) in [(0.95, true), (1.05, false), (1.5, false)] {
+            let at = stands.translation + stands.rotation * (way * half * much);
+            let has = at_point(guest, at).iter().any(|hit| hit == id);
+            assert_eq!(has, there, "{id} {solid:?} at {much} along {way}");
+        }
+    }
+}
+
+/// The whole of it with a real kit: painted, baked and read by the host. One guest is
+/// there before the body is, and one joins when it stands. Then a leg grows back.
+#[test]
+fn early_and_late_guests_see_the_baked_look_and_bump_into_its_solid() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut project, _) = course(Mode::ThreeD, 1);
+    let id = moss(&mut project);
+    let family = &mut project.living.creatures.as_mut().unwrap().families[0];
+    crate::living::bodies::tests::baked::dress(dir.path(), family, [200, 60, 40]);
+    family.recipe.breeding.rest = 9999;
+    let recipe = family.recipe.clone();
+    let plan = Plan::grown(&recipe, &recipe.genes()).unwrap();
+    let shown = project.clone();
+    let mut authority = ControllerState::default();
+    let (mut host, _editor, target) = authority.scope(|| open_host_in(&project, dir.path()));
+    let join = || {
+        let remote = RemoteServer::connect(&target).unwrap();
+        let mut guest = world(shown.clone());
+        guest.world_mut().non_send_mut::<Engine>().project_dir = Some(dir.path().into());
+        crate::server::follow(&mut guest, remote);
+        guest
+    };
+    let mut turns = |host: &mut App, guests: &mut [App], until: &dyn Fn(&App, &App) -> bool| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !guests.iter().all(|guest| until(host, guest)) {
+            assert!(Instant::now() < end, "a guest never caught up");
+            for _ in 0..2 {
+                authority.scope(|| host.update());
+            }
+            for guest in guests.iter_mut() {
+                guest.update();
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    };
+    let whole = |host: &App, guest: &App| {
+        let (there, here) = (bodies(host, &shown), bodies(guest, &shown));
+        there.len() == plan.parts.len() && there.keys().eq(here.keys())
+    };
+    let ask = |host: &App, steps: serde_json::Value| {
+        let living = host.world().resource::<Living>();
+        lock(living.world().unwrap()).ask(CommandSpec {
+            from: "game".into(),
+            region: "glade".into(),
+            who: format!("{id}_1"),
+            steps: serde_json::from_value(steps).unwrap(),
+            ..Default::default()
+        });
+    };
+    let check = |host: &App, guests: &mut [App]| {
+        let on_host = host.world().non_send::<Engine>();
+        let mut worn = std::collections::BTreeSet::new();
+        for actor in bodies(host, &shown).keys() {
+            let look = on_host.actor(actor).unwrap().visual().unwrap();
+            let Visual::Model { path, .. } = look else {
+                panic!("{look:?}")
+            };
+            assert!(dir.path().join(path).is_file());
+            worn.insert(path.clone());
+            let solid = &on_host.arrived[actor];
+            // The host itself never shows a trunk as a box of one metre either.
+            let there = on_host.actor(actor).unwrap();
+            let waits = crate::dim3::stand_in(there, Some(solid)).unwrap();
+            for guest in guests.iter_mut() {
+                let engine = guest.world().non_send::<Engine>();
+                let made = engine.actor(actor).unwrap();
+                assert_eq!(made.visual(), Some(look));
+                assert_eq!(crate::dim3::stand_in(made, None), Some(waits.clone()));
+                bumps_as(guest, actor, solid);
+            }
+        }
+        // Both sides of head, segment, leg, foot, eye and spike.
+        assert!(worn.len() >= 8, "{worn:?}");
+    };
+
+    let mut guests = vec![join()];
+    turns(&mut host, &mut guests, &whole);
+    guests.push(join());
+    turns(&mut host, &mut guests, &whole);
+    check(&host, &mut guests);
+
+    let old: Vec<String> = bodies(&host, &shown).into_keys().collect();
+    ask(
+        &host,
+        json!([{"do": "hurt", "part": "leg.0r", "amount": "99"}, {"do": "salvage", "heaps": "9"}]),
+    );
+    let fewer = |host: &App, guest: &App| {
+        let (there, here) = (bodies(host, &shown), bodies(guest, &shown));
+        there.len() < plan.parts.len() && there.keys().eq(here.keys())
+    };
+    turns(&mut host, &mut guests, &fewer);
+    ask(&host, json!([{"do": "move", "resource": "nectar", "amount": "20", "to": "them"}, {"do": "mend"}, {"do": "mend"}]));
+    turns(&mut host, &mut guests, &whole);
+    let new = bodies(&host, &shown).into_keys().filter(|id| !old.contains(id));
+    assert_eq!(new.count(), 2, "a leg and its foot");
+    // Somebody who only comes now sees the new ones as well.
+    guests.remove(0);
+    guests.push(join());
+    turns(&mut host, &mut guests, &whole);
+    check(&host, &mut guests);
 }
