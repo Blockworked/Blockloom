@@ -16,12 +16,13 @@ pub fn pump_editor(
     mut fixed: ResMut<Time<Fixed>>,
     mut exit: MessageWriter<AppExit>,
     following: Option<Res<crate::server::Following>>,
-    (mut workbench, mut level, mut encounters, poses, mut link_request): (
+    (mut workbench, mut level, mut encounters, poses, mut link_request, document): (
         Option<ResMut<crate::workbench::WorkbenchHost>>,
         Option<ResMut<crate::tiles::Level>>,
         Option<ResMut<crate::encounters::EncounterRuntime>>,
         Query<(&ActorId, &Transform)>,
         Option<ResMut<crate::server::LinkRequest>>,
+        Option<Res<crate::engine::SceneDocument>>,
     ),
 ) {
     // The project names its own fixed rate. Step-sized here, once a frame, so
@@ -174,7 +175,12 @@ pub fn pump_editor(
                 change.apply(&mut engine.project, true);
                 engine.document = crate::watched::stamp();
                 let idle = !engine.running && !engine.starting && !engine.rebuild;
-                match respawnable(&engine, &change).filter(|_| idle) {
+                // A first finish or a new meter reader changes eligibility for the whole scene.
+                let standalone = idle
+                    && document.as_ref().is_none_or(|d| {
+                        d.allow_finishes == crate::finish::enabled(&engine.project)
+                    });
+                match respawnable(&engine, &change).filter(|_| standalone) {
                     Some(ids) => {
                         for id in ids {
                             if !engine.respawn.contains(&id) {

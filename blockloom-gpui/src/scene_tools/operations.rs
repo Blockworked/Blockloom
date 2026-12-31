@@ -7,11 +7,13 @@ use serde_json::{Value, json};
 #[derive(Copy, Clone, PartialEq)]
 pub(super) enum Operation {
     SaveMaterial,
+    CopyFinishes,
     ApplyMaterial,
     RevertField(usize),
     LinkMaterial,
     RevertMaterial,
     UnlinkMaterial,
+    ReloadMaterial,
     LinkLighting,
     UnlinkLighting,
     AddLayer,
@@ -25,12 +27,14 @@ use Operation::*;
 impl Operation {
     pub fn label(self) -> &'static str {
         match self {
+            CopyFinishes => "Copy finishes only",
             SaveMaterial => "Save as new asset",
             ApplyMaterial => "Apply to asset",
             RevertField(_) => "Revert",
             LinkMaterial => "Use material",
             RevertMaterial => "Revert all overrides",
             UnlinkMaterial => "Unlink",
+            ReloadMaterial => "Reimport",
             LinkLighting => "Use lighting",
             UnlinkLighting => "Detach",
             Import => "Replace heights",
@@ -53,7 +57,7 @@ pub(super) fn add_pages(target: &str, data: &Value, existing: bool, pages: &mut 
             let path = data["source"]["source"]["path"]
                 .as_str()
                 .unwrap_or_default();
-            let mut buttons = vec![LinkMaterial, SaveMaterial];
+            let mut buttons = vec![LinkMaterial, CopyFinishes, SaveMaterial];
             let note = if data["source"].is_object() {
                 if data["source"]["overrides"]
                     .as_array()
@@ -61,7 +65,7 @@ pub(super) fn add_pages(target: &str, data: &Value, existing: bool, pages: &mut 
                 {
                     buttons.extend([ApplyMaterial, RevertMaterial]);
                 }
-                buttons.push(UnlinkMaterial);
+                buttons.extend([ReloadMaterial, UnlinkMaterial]);
                 format!(
                     "Linked to {path}. Revert removes this actor’s overrides. Unlink keeps its current appearance."
                 )
@@ -139,7 +143,7 @@ impl Sheet {
         for (field, draft) in section.fields.iter().zip(&self.drafts[page]) {
             // An unfinished path must not prevent detaching an asset or adding a layer.
             let relevant = match op {
-                LinkLighting | LinkMaterial | Import => field.path == "/_tool/path",
+                LinkLighting | CopyFinishes | LinkMaterial | Import => field.path == "/_tool/path",
                 Hydraulic => field.path == "/_tool/strength",
                 Thermal => matches!(field.path.as_str(), "/_tool/iterations" | "/_tool/talus"),
                 _ => false,
@@ -154,15 +158,28 @@ impl Sheet {
         }
         let options = &params["_tool"];
         let path = options["path"].as_str().unwrap_or_default();
-        if matches!(op, Import | LinkMaterial | LinkLighting) && path.is_empty() {
+        if matches!(op, Import | CopyFinishes | LinkMaterial | LinkLighting) && path.is_empty() {
             return Err("Choose a file inside this project.".into());
         }
         let actor = &self.actor;
         let target = json!({"actorId":actor});
         Ok(match op {
+            CopyFinishes => {
+                let root =
+                    std::path::Path::new(self.project_path.as_str().ok_or("Reopen this project.")?);
+                crate::assets::thumbnails::source(root, path)
+                    .map_err(|_| "Choose a readable project material.")?;
+                let file = blockloom_core::material_asset::read(root, path)?;
+                if file.finishes.is_empty() {
+                    return Err("This material has no finishes: choose another asset.".into());
+                }
+                let mut next = data;
+                next["material"]["finishes"] = json!(file.finishes);
+                self.write_command(next)
+            }
             SaveMaterial => ("create_material_asset", target),
             LinkMaterial => ("assign_material", json!({"actorId":actor,"path":path})),
-            ApplyMaterial | RevertField(_) | RevertMaterial => {
+            ReloadMaterial | ApplyMaterial | RevertField(_) | RevertMaterial => {
                 let key = if let RevertField(i) = op {
                     Some(
                         data["source"]["overrides"][i]
@@ -177,7 +194,7 @@ impl Sheet {
                     super::linked::COMMAND,
                     json!({
                         "actorId":actor, "scene":self.scene, "project":self.project_path,
-                        "before":data, "apply":op == ApplyMaterial, "path":key
+                        "before":data,"reload":op==ReloadMaterial, "apply":op == ApplyMaterial, "path":key
                     }),
                 )
             }

@@ -3,6 +3,17 @@ use blockloom_core::material::GraphEffect;
 use serde_json::{Value, json};
 
 pub(super) fn prepare(source: &mut Value) {
+    let mut rows = source["material"]["finishes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for row in &mut rows {
+        row["keep"] = json!(true);
+    }
+    let mut new = json!(blockloom_core::finish::Finish::default());
+    new["keep"] = json!(false);
+    rows.push(new);
+    source["_finishes"] = Value::Array(rows);
     let shader = &source["material"]["shader"];
     let enabled = shader.is_object();
     let effect = if enabled {
@@ -14,6 +25,16 @@ pub(super) fn prepare(source: &mut Value) {
 }
 
 pub(super) fn finish(data: &mut Value) {
+    if let Some(Value::Array(mut rows)) = data.as_object_mut().and_then(|o| o.remove("_finishes")) {
+        rows.retain_mut(|r| r.as_object_mut().and_then(|o| o.remove("keep")) == Some(json!(true)));
+        if rows.is_empty() {
+            if let Some(m) = data["material"].as_object_mut() {
+                m.remove("finishes");
+            }
+        } else {
+            data["material"]["finishes"] = Value::Array(rows);
+        }
+    }
     if let Some(effect) = data.as_object_mut().and_then(|o| o.remove("_effect")) {
         if effect["enabled"] == true {
             data["material"]["shader"] = effect["settings"].clone();
@@ -77,6 +98,31 @@ pub(super) fn pages(source: &Value) -> Vec<Page> {
             ],
         ),
     ];
+    for (i, row) in source["_finishes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let item = |label, key: &str, kind| field(label, &format!("/_finishes/{i}/{key}"), kind);
+        let title = if row["keep"] == true {
+            format!("Finish {}", i + 1)
+        } else {
+            "New finish".into()
+        };
+        pages.insert(i+1,Page::new(title,vec![
+            item("Keep finish","keep",Toggle),
+            item("glTF material name","slot",Text),
+            item("Strength","strength",Number(0.,1.)),
+            item("Light influence","lighting",Number(0.,1.)),
+            item("Directional sheen","grain",Number(0.,1.)),
+            item("Local XY angle (°)","angle",Number(0.,180.)),
+            item("Middle stop","midpoint",Number(0.05,0.95)),
+            item("Face","low",Color),
+            item("Transition","middle",Color),
+            item("Edge","high",Color),
+        ]).hint("Keep to save. Blank targets the surface or all slots. Use a unique glTF name for one slot. Desktop opaque 3D PBR only. Light influence blends decorative view color (0) into per-light color (1). Apply and move the camera or light in Game to preview."));
+    }
     let effect_hint = "Enable the effect to use these settings. A WESL file replaces the built-in motion. Clear the path to use Motion again.";
     pages.push(
         Page::new(

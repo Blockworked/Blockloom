@@ -69,6 +69,7 @@ pub mod embed;
 mod encounters;
 mod engine;
 mod environment;
+mod finish;
 mod fog;
 mod fx;
 mod gpu;
