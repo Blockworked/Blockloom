@@ -84,3 +84,52 @@ Dolly, Sweep and Silk together with keys qwertyuiopkl. The same key selects
 the same pose in each mode. The regular packs animate continuously.
 The stress run writes modified packs in its own directory. The allocator
 walk runs separately from the timing pass. See [validation](finish-validation.md).
+
+## Pre-merge review
+
+Use a private, empty 3840 by 2160 X11 display. The trial feature keeps
+cosine available for an optimized comparison. It is off by default.
+Generate the gallery above with target/lustre as the output directory.
+Run capture and timing separately. Start with an unused output directory.
+The capture uses Pillow with DejaVu Sans, NumPy, xdotool and FFmpeg with
+libx264. Allow about 1 GiB for the raw frames.
+
+```sh
+cargo build --locked --release -p blockloom-runtime --bin blockloom-runtime --features finish-trial
+python3 blockloom-core/examples/finish_lab/footage.py target/release/blockloom-runtime target/lustre/Lustre target/pass/film
+python3 blockloom-core/examples/finish_lab/measure.py target/release/blockloom-runtime target/lustre/Lustre target/pass/timing
+```
+
+For an idle Intel adapter select its Vulkan ICD and pass the matching
+`--rc6 /sys/class/drm/card1/gt/gt0/rc6_residency_ms` to measure.py.
+Check the render device and card number first. Without this option the
+runner checks NVIDIA device 0. Keep other tests off the measured GPU.
+For an interrupted series preserve the output directory and event log.
+After the old player exits, pass the same arguments plus `--resume` to
+reuse only verified runs. Keep hardware, settings and gallery unchanged. Five rounds rotate which mode goes first.
+The table reports the median of the five medians, median of the five
+95th percentiles and sample deviation of the five medians.
+
+## Check a model replacement
+
+Run `python3 blockloom-core/examples/finish_lab/forms.py /tmp/beacon --beacon`.
+In a fresh 3D project import initial.glb, assign it as a model look and
+put a blue finish on Opal. In Game the middle shell and its top strip
+should tint. Replace the imported file at the same path while Game is
+idle. Wait for the bottom rail to change and the model to settle.
+
+| File | Rail | Expected result |
+| --- | --- | --- |
+| initial.glb | Gold | Blue center only |
+| reorder.glb | Green | Blue center still, Opal moved from index 1 to 0 |
+| missing.glb | Blue | Opal renamed, missing Opal in Run log |
+| removed.glb | Pink | Opal removed, no tint on the merged surfaces |
+| duplicate.glb | Red | No finish, ambiguous Opal in Run log |
+
+Repeat the green revision after the red one. Remove the finish and undo.
+Save and reopen. Check Play and a new desktop build from each of the green
+and blue revisions. Undo changes the component, leaving the external model
+file in place. File polling relies on a changed modification time. Use
+a fresh timestamp when replacing the source.
+
+See the [release checks and limitations](finish-premerge.md).

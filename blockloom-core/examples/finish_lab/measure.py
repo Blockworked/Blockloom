@@ -55,6 +55,24 @@ def idle():
     return True
 
 
+def competing_player(pid):
+    others = set(sp.run(["pgrep", "-x", "blockloom-runti|.blockloom-play"],
+                        capture_output=True, text=True).stdout.split()) - {str(pid)}
+    if not others:
+        return False
+    for other in others:
+        try:
+            argv = Path("/proc", other, "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return True
+        if argv[1:2] != [b"--test"] or b"--check-adapter" in argv:
+            return True
+    # Headless test jobs share the executable. Check the actual GPU client list.
+    report = sp.check_output(["nvidia-smi", "pmon", "-i", "0", "-c", "1"], text=True)
+    return any(fields[1] in others for line in report.splitlines()
+               if len(fields := line.split()) >= 2 and fields[0] == "0")
+
+
 def attempt(mode, size, name, memory):
     while not idle():
         time.sleep(1)
@@ -91,9 +109,7 @@ def attempt(mode, size, name, memory):
                     p.wait(timeout=1)
                     break
                 except sp.TimeoutExpired:
-                    other = sp.run(["pgrep","-x","blockloom-runti|.blockloom-play"],
-                                   capture_output=True, text=True).stdout.split()
-                    if not args.rc6 and set(other)-{str(p.pid)}:
+                    if not args.rc6 and competing_player(p.pid):
                         overlap = True
             if p.poll() is None:
                 raise TimeoutError(name)
