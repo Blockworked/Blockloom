@@ -225,6 +225,7 @@ impl Review {
             (Edit::Surfaces(base), Edit::Surfaces(book)) => {
                 let (dir, _) = self.source.as_ref().ok_or_else(stale)?;
                 if book.seams != base.seams
+                    || book.contacts != base.contacts
                     || book.obstacles != base.obstacles
                     || book.parts.is_empty()
                     || !base.keys().is_subset(&book.keys())
@@ -318,25 +319,25 @@ pub(crate) fn dispatch(
     let request: Request = serde_json::from_value(args)
         .map_err(|e| format!("Invalid family request ({e}): check the recipe fields"))?;
     let mut s = lock(state)?;
-    if cmd == "creature_status" {
+    if cmd == "creature_kit_status" {
         let r = Review::load(&s, request.expected_project, request.surfaces)?;
         let response = json!({"family":r.original,"review":r.id,"copy":r.source.is_some(),"surfaces":matches!(&r.original,Edit::Surfaces(_)),"hints":r.hints});
-        s.creature_review = Some(Box::new(r));
+        s.creature_kit_review = Some(Box::new(r));
         return Ok(response);
     }
     let r = s
-        .creature_review
+        .creature_kit_review
         .as_ref()
         .filter(|r| Some(&r.id) == request.review.as_ref())
         .ok_or_else(stale)?;
-    if cmd == "creature_cancel" {
-        s.creature_review = None;
+    if cmd == "creature_kit_cancel" {
+        s.creature_kit_review = None;
         return Ok(Value::Null);
     }
     r.check(&s)?;
     let family = request.family.ok_or_else(stale)?;
-    if cmd == "creature_preview" {
-        let r = s.creature_review.as_mut().unwrap();
+    if cmd == "creature_kit_preview" {
+        let r = s.creature_kit_review.as_mut().unwrap();
         r.ready = None;
         let preview = r.preview(family)?;
         let response =
@@ -345,7 +346,7 @@ pub(crate) fn dispatch(
         return Ok(response);
     }
     let p = s
-        .creature_review
+        .creature_kit_review
         .as_mut()
         .unwrap()
         .ready
@@ -354,6 +355,6 @@ pub(crate) fn dispatch(
     if Some(p.token.as_str()) != request.token.as_deref() || p.family != family {
         return Err(stale());
     }
-    let review = s.creature_review.take().unwrap();
+    let review = s.creature_kit_review.take().unwrap();
     p.publish(&review, &mut s, app)
 }

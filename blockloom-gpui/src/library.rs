@@ -754,7 +754,9 @@ impl Editor {
             .child(
                 self.library_button("Creature kit", false)
                     .child(icon(kit, "paw-print"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_creatures(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_creature_kit(window, cx)),
+                    ),
             )
             .child(
                 self.library_button("Room layout", false)

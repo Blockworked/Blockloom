@@ -20,17 +20,20 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     }
     let new_backend = || Backend::start(AppHandle::new(|_| {}));
     let b = new_backend();
-    let fresh = run(&b, "creature_status", json!({"expectedProject":""}));
+    let fresh = run(&b, "creature_kit_status", json!({"expectedProject":""}));
     let mut f: Family = serde_json::from_value(fresh["family"].clone()).unwrap();
     assert!(f.parts.is_empty());
     f.name = "Fern".into();
     f.action = Action::Store;
     let preview = |b: &Backend, r: &Value, f: &Family| {
-        b.dispatch("creature_preview", json!({"review":r["review"],"family":f}))
+        b.dispatch(
+            "creature_kit_preview",
+            json!({"review":r["review"],"family":f}),
+        )
     };
     let apply = |b: &Backend, r: &Value, p: &Value, f: &Family| {
         b.dispatch(
-            "creature_apply",
+            "creature_kit_apply",
             json!({"review":r["review"],"token":p["token"],"family":f}),
         )
     };
@@ -51,7 +54,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     fs::write(dest.join("mine"), "unrelated").unwrap();
     assert!(apply(&b, &fresh, &p, &f).is_err());
     assert_eq!(fs::read(dest.join("mine")).unwrap(), b"unrelated");
-    let fresh = run(&b, "creature_status", json!({}));
+    let fresh = run(&b, "creature_kit_status", json!({}));
     f.key = fresh["family"]["key"].as_str().unwrap().into();
     let p = preview(&b, &fresh, &f).unwrap();
     let published = apply(&b, &fresh, &p, &f).unwrap();
@@ -62,7 +65,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     drop(b);
     let b = new_backend();
     run(&b, "open_project", json!({"path":dir}));
-    let status = || run(&b, "creature_status", json!({"expectedProject":dir}));
+    let status = || run(&b, "creature_kit_status", json!({"expectedProject":dir}));
     let reload = status();
     assert_eq!(reload["family"], json!(f));
     let original = project::read_project_dir(dir).unwrap();
@@ -84,7 +87,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     fs::write(&scene, file).unwrap();
     let r = status();
     let p = preview(&b, &r, &f).unwrap();
-    run(&b, "creature_cancel", json!({"review":r["review"]}));
+    run(&b, "creature_kit_cancel", json!({"review":r["review"]}));
     assert!(apply(&b, &r, &p, &f).is_err());
     let r = status();
     f.action = Action::Lift;
@@ -101,7 +104,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
         "create_project",
         json!({"name":"No recipe","mode":"TwoD"}),
     );
-    assert!(b.dispatch("creature_status", json!({})).is_err());
+    assert!(b.dispatch("creature_kit_status", json!({})).is_err());
     run(&b, "close_project", json!({}));
     let plain = project::default_projects_dir().join("No recipe");
     assert!(project::read_project_dir(&plain).is_ok());
@@ -111,7 +114,7 @@ fn check_surface(b: &Backend, dir: &Path) {
     let old = project::read_project_dir(dir).unwrap();
     let note = dir.join("assets/notes.txt");
     fs::write(&note, b"authored").unwrap();
-    let status = || run(b, "creature_status", json!({"surfaces":true}));
+    let status = || run(b, "creature_kit_status", json!({"surfaces":true}));
     let r = status();
     let mut art = r["family"].clone();
     assert_eq!(
@@ -130,11 +133,14 @@ fn check_surface(b: &Backend, dir: &Path) {
         .unwrap();
     art["parts"]["part/2"] = hint["face"].clone();
     let preview = |r: &Value, a: &Value| {
-        b.dispatch("creature_preview", json!({"review":r["review"],"family":a}))
+        b.dispatch(
+            "creature_kit_preview",
+            json!({"review":r["review"],"family":a}),
+        )
     };
     let apply = |r: &Value, p: &Value, a: &Value| {
         b.dispatch(
-            "creature_apply",
+            "creature_kit_apply",
             json!({"review":r["review"],"token":p["token"],"family":a}),
         )
     };
@@ -181,6 +187,6 @@ fn check_surface(b: &Backend, dir: &Path) {
         .path();
     fs::write(&asset, b"manual change").unwrap();
     assert!(apply(&r, &p, &art).is_err());
-    assert!(b.dispatch("creature_status", json!({})).is_err());
+    assert!(b.dispatch("creature_kit_status", json!({})).is_err());
     assert_eq!(fs::read(&asset).unwrap(), b"manual change");
 }

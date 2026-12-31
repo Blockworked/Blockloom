@@ -115,7 +115,7 @@ pub(crate) struct AppState {
     /// The open project, or `None` while the Dashboard is showing.
     pub(crate) open: Option<OpenProject>,
     pub(crate) layout: crate::commands::layout::Review,
-    pub(crate) creature_review: Option<Box<crate::commands::creatures::Review>>,
+    pub(crate) creature_kit_review: Option<Box<crate::commands::creature_kit::Review>>,
     /// Actor whose canvas the editor is showing.
     pub(crate) selected_actor: Option<String>,
     pub(crate) invalid_field_buffers: ValueBuffers,

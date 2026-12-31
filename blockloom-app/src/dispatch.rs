@@ -85,13 +85,16 @@ impl Backend {
                     arg(&args, "path")?,
                 )?);
             }
-            "creature_status" | "creature_preview" | "creature_cancel" | "creature_apply" => {
-                if cmd == "creature_apply"
+            "creature_kit_status"
+            | "creature_kit_preview"
+            | "creature_kit_cancel"
+            | "creature_kit_apply" => {
+                if cmd == "creature_kit_apply"
                     && (self.builds.running()? || self.runtime_builds.running()?)
                 {
                     return Err("Build in progress: wait before opening a new family".into());
                 }
-                return commands::creatures::dispatch(&self.state, &self.app, cmd, args);
+                return commands::creature_kit::dispatch(&self.state, &self.app, cmd, args);
             }
             "layout_status" => return commands::layout::status(&self.state, args),
             "layout_analyze" => return commands::layout::analyze(&self.state, args),

@@ -138,8 +138,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "creature-status",
-        cmd: "creature_status",
-        aliases: &["creature_status"],
+        cmd: "creature_kit_status",
+        aliases: &["creature_kit_status"],
         summary: "Open a family recipe or start a blank graph from Projects. Returns a review ID.",
         args: &[
             ArgSpec {
@@ -156,8 +156,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "creature-preview",
-        cmd: "creature_preview",
-        aliases: &["creature_preview"],
+        cmd: "creature_kit_preview",
+        aliases: &["creature_kit_preview"],
         summary: "Check the edited recipe and freeze the new project for this review.",
         args: &[
             ArgSpec {
@@ -174,8 +174,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "creature-cancel",
-        cmd: "creature_cancel",
-        aliases: &["creature_cancel"],
+        cmd: "creature_kit_cancel",
+        aliases: &["creature_kit_cancel"],
         summary: "Discard this family review and its preview.",
         args: &[ArgSpec {
             name: "review",
@@ -185,8 +185,8 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "creature-apply",
-        cmd: "creature_apply",
-        aliases: &["creature_apply"],
+        cmd: "creature_kit_apply",
+        aliases: &["creature_kit_apply"],
         summary: "Create and open a new project for the exact reviewed recipe.",
         args: &[
             ArgSpec {

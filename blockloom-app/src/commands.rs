@@ -54,7 +54,7 @@ mod adapter_check;
 mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod corridors;
-pub(crate) mod creatures;
+pub(crate) mod creature_kit;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
 pub(crate) mod layout;
@@ -1457,7 +1457,7 @@ fn close_open_project(s: &mut AppState, save: bool) -> Result<(), String> {
         ));
     }
     s.layout.clear();
-    s.creature_review = None;
+    s.creature_kit_review = None;
     s.interface_design = None;
     s.interface_layout = None;
     if let Some(open) = &s.open

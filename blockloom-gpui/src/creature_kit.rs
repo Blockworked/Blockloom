@@ -68,7 +68,7 @@ pub(super) struct Panel {
 
 fn cancel(commands: &Sender<Command>, review: &str) {
     if !review.is_empty() {
-        let _ = commands.send(("creature_cancel", json!({"review":review})));
+        let _ = commands.send(("creature_kit_cancel", json!({"review":review})));
     }
 }
 
@@ -224,16 +224,17 @@ impl Panel {
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mut args = json!({"_creature":id,"review":self.review});
+        let mut args = json!({"_creature_kit":id,"review":self.review});
         let cmd = match &request {
             Request::Load(path) => {
-                args = json!({"_creature":id,"expectedProject":path,"surfaces":self.paint_mode});
-                "creature_status"
+                args =
+                    json!({"_creature_kit":id,"expectedProject":path,"surfaces":self.paint_mode});
+                "creature_kit_status"
             }
             Request::Preview(f) => {
                 self.ready = None;
                 args["family"] = json!(f);
-                "creature_preview"
+                "creature_kit_preview"
             }
             Request::Apply => {
                 let Some((family, token, _)) = &self.ready else {
@@ -244,7 +245,7 @@ impl Panel {
                 }
                 args["family"] = json!(family);
                 args["token"] = json!(token);
-                "creature_apply"
+                "creature_kit_apply"
             }
         };
         self.error.clear();
@@ -314,7 +315,7 @@ pub(super) fn size(window: &Window) -> (f64, f64) {
 }
 
 impl Editor {
-    pub(super) fn open_creatures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_creature_kit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_kit(false, window, cx);
     }
     pub(super) fn open_kit(&mut self, surfaces: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,7 +352,7 @@ impl Editor {
             if this
                 .modal
                 .as_ref()
-                .and_then(crate::dialogs::Modal::creatures)
+                .and_then(crate::dialogs::Modal::creature_kit)
                 == Some(source)
             {
                 this.dismiss_dialog(window, cx);
@@ -359,7 +360,7 @@ impl Editor {
         })
         .detach();
         let panel = body.downgrade();
-        self.show_dialog(view, Content::Creatures(body), window, cx);
+        self.show_dialog(view, Content::CreatureKit(body), window, cx);
         self.sync_detached_windows(cx);
         window.on_next_frame(move |_, cx| {
             let _ = panel.update(cx, |this, cx| this.request(Request::Load(project), cx));
