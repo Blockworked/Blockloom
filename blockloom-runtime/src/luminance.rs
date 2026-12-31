@@ -146,6 +146,11 @@ fn read_meter(event: On<ReadbackComplete>, mut luminance: ResMut<SceneLuminance>
     if values[2] != 1.0 || !values[0].is_finite() {
         return;
     }
+    // Exposed, asynchronous measurements. Compare only settled fixed-EV shots.
+    debug!(
+        "Meter readback mean={} peak={} center={} spot={}",
+        values[0], values[1], values[3], values[4]
+    );
     luminance.set_if_neq(SceneLuminance {
         average: values[0],
         peak: values[1],

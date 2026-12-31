@@ -41,6 +41,7 @@ pub type InstancedMaterial = ExtendedMaterial<StandardMaterial, InstanceData>;
 
 pub fn register(app: &mut App) {
     bevy::asset::embedded_asset!(app, "shaders/instanced_pbr.wesl");
+    app.add_plugins(MaterialPlugin::<crate::finish::Coated>::default());
     app.add_plugins(MaterialPlugin::<InstancedMaterial>::default())
         .init_resource::<InstanceTable>()
         .init_resource::<BatchPolicy>()
@@ -71,7 +72,7 @@ impl MaterialExtension for InstanceData {
     }
 }
 
-fn instanced_shader() -> ShaderRef {
+pub(crate) fn instanced_shader() -> ShaderRef {
     ShaderRef::Path(
         bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!(
             "shaders/instanced_pbr.wesl"

@@ -415,6 +415,7 @@ pub struct Dimension(pub Mode);
 /// document changes (`Engine::publish_document`).
 #[derive(Resource, Default, Clone)]
 pub struct SceneDocument {
+    pub allow_finishes: bool,
     pub world: std::sync::Arc<blockloom_core::scene::World>,
     pub settings: std::sync::Arc<blockloom_core::settings::GameSettings>,
     pub dir: Option<PathBuf>,
@@ -719,6 +720,7 @@ impl Engine {
     /// The open scene's settings as a `SceneDocument`.
     pub fn document(&self) -> SceneDocument {
         SceneDocument {
+            allow_finishes: crate::finish::enabled(&self.project),
             world: std::sync::Arc::new(self.project.world.clone()),
             settings: std::sync::Arc::new(self.project.settings.clone()),
             dir: self.project_dir.clone(),

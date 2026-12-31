@@ -922,6 +922,7 @@ fn upload_surface(
     mut boxes: ResMut<Assets<crate::materials::BoxMaterial>>,
     terrain: Option<ResMut<Assets<crate::terrain::material::TerrainMaterial>>>,
     instanced: Option<ResMut<Assets<crate::batching::InstancedMaterial>>>,
+    coated: Option<ResMut<Assets<crate::finish::Coated>>>,
 ) {
     let pixels: Vec<u8> = if texture.cells[..] == state.map.cells[..] {
         texture.pixels.clone()
@@ -980,6 +981,18 @@ fn upload_surface(
             .collect();
         for id in missing {
             if let Some(mut material) = terrain.get_mut(id) {
+                material.extension.surface_state = handle.clone();
+            }
+        }
+    }
+    if let Some(mut coated) = coated {
+        let missing: Vec<_> = coated
+            .iter()
+            .filter(|(_, m)| m.extension.surface_state != handle)
+            .map(|(id, _)| id)
+            .collect();
+        for id in missing {
+            if let Some(mut material) = coated.get_mut(id) {
                 material.extension.surface_state = handle.clone();
             }
         }
