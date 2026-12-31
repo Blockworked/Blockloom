@@ -110,6 +110,13 @@ pub fn freeze(dir: &Path, base: Option<Base>, rig: &str) -> Result<String> {
     if let Some(b) = &base {
         b.check()?
     }
+    if dir.join("surfaces.json").is_file() {
+        let game = GamePack::from_json(
+            &fs::read_to_string(dir.join("game.pack"))?,
+            "surface preview",
+        )?;
+        collision_files(&game.project, dir)?;
+    }
     fs::write(dir.join("base.json"), serde_json::to_vec_pretty(&base)?)?;
     fs::write(dir.join("rig.json"), rig)?;
     Ok(Snapshot::read(dir)?.digest())
@@ -139,6 +146,9 @@ pub fn stage(dir: &Path, digest: &str, out: &Path) -> Result<PathBuf> {
     let loaded = project::read_project_dir(&folder)?;
     if loaded.scenes != game.project.scenes || loaded.physics != game.project.physics {
         return Err("Reopen mismatch: inspect the saved project".into());
+    }
+    if folder.join("surfaces.json").is_file() {
+        collision_files(&loaded, &folder)?;
     }
     let destination = out.join(project::folder_name(&loaded.name));
     review.current(dir, digest)?;
@@ -206,4 +216,25 @@ pub fn reject(dir: &Path) -> Result<()> {
     Snapshot::read(dir)?;
     fs::File::create_new(dir.join("rejected.txt"))?;
     Ok(())
+}
+
+/// A standalone preview reads the shipped manifest. Use the same cook as a Studio build.
+pub fn collision_files(
+    project: &project::Project,
+    dir: &Path,
+) -> Result<Vec<crate::build::ExtraFile>> {
+    use crate::physics::cook::{CookControl, cook_project, lookup::MANIFEST};
+    let (lookup, report) = cook_project(project, dir, CookControl::new());
+    if let Some(error) = report.errors.first() {
+        return Err(format!("Cannot cook creature collision: {error}").into());
+    }
+    let mut files = vec![];
+    for (to, bytes) in lookup.manifest_files()? {
+        let from = dir.join(&to);
+        if to.ends_with(MANIFEST) {
+            fs::write(&from, bytes)?
+        }
+        files.push(crate::build::ExtraFile { from, to })
+    }
+    Ok(files)
 }

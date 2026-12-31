@@ -80,7 +80,17 @@ impl Form<'_> {
         let u = ((p.x - l.min.x) / (l.max.x - l.min.x)).clamp(0., 1.);
         let pitch = self.surface.pitch as f32 * 0.1;
         let x = p.x / pitch;
-        let y = (p.y - r[1]) / pitch;
+        // Integrate the ellipse in the transverse direction so grain follows the curve.
+        let y = if flat {
+            (p.y - r[1]) / pitch
+        } else {
+            let a = h.asin();
+            let speed = |angle: f32| {
+                let (s, c) = angle.sin_cos();
+                (r[3] * c).hypot(r[4] * s)
+            };
+            a * (r[3] + 4. * speed(a * 0.5) + speed(a)) / (6. * pitch)
+        };
         let seed = l.seed;
         let phase = hash(1, 2, seed);
         let broad = noise(x * 0.33, y * 0.59, seed);

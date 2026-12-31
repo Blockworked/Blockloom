@@ -126,14 +126,20 @@ impl Rig {
             let a = matches
                 .next()
                 .ok_or_else(|| format!("Missing actor for {path}: restore the named part"))?;
+            let grip =
+                !painted.is_empty() && r.function == Function::Cargo && surface::grip_sensor(a);
             if path.is_empty()
-                || a.components.colliders().count() != 1
-                || !a.components.colliders().all(|c| {
-                    c.enabled
-                        && !c.trigger
-                        && (painted.contains(path)
-                            || matches!(c.geometry, crate::physics::ColliderGeometry::FromLook))
-                })
+                || (!grip
+                    && (a.components.colliders().count() != 1
+                        || !a.components.colliders().all(|c| {
+                            c.enabled
+                                && !c.trigger
+                                && (painted.contains(path)
+                                    || matches!(
+                                        c.geometry,
+                                        crate::physics::ColliderGeometry::FromLook
+                                    ))
+                        })))
             {
                 return Err(format!(
                     "{path} has no matching solid: restore its FromLook collider"

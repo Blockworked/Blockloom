@@ -84,6 +84,7 @@ impl Book {
                     .actor_mut(&role.actor)
                     .ok_or_else(|| format!("Missing {key}: restore its actor"))?;
                 let form = Form::new(s, key != slot).map_err(|e| format!("{key} {e}"))?;
+                form.connected(flat).map_err(|e| format!("{key} {e}"))?;
                 let mut min = form.min;
                 let mut max = form.max;
                 let mut cells = vec![];
@@ -167,6 +168,7 @@ impl Book {
             }
         }
         sweep::validate(self, &project, rig, &shapes)?;
+        add_sensors(self, &mut project, rig)?;
         rig.verify_surfaces(&project, &[], &self.keys())?;
         Ok(Baked {
             project,
@@ -207,6 +209,19 @@ pub fn verify(dir: &Path, game: &Project, rig: &Rig, book: &Book) -> Result<(), 
     book.validate(rig)?;
     let keys = book.keys();
     rig.verify_surfaces(game, &[], &keys)?;
+    for pad in &book.contacts {
+        if !rig
+            .roles
+            .get(&pad.target)
+            .and_then(|r| game.actor(&r.actor))
+            .is_some_and(grip_sensor)
+        {
+            return Err(format!(
+                "Lost grip sensor on {}: restore the matching solid and trigger",
+                pad.target
+            ));
+        }
+    }
     for key in keys {
         let missing = || format!("Missing or changed {key}: restore the reviewed surface file");
         let a = game.actor(&rig.roles[&key].actor).ok_or_else(missing)?;
@@ -222,6 +237,68 @@ pub fn verify(dir: &Path, game: &Project, rig: &Rig, book: &Book) -> Result<(), 
         let bytes = fs::read(dir.join(file)).map_err(file_error)?;
         if name(&bytes, ext) != *file {
             return Err(missing());
+        }
+    }
+    Ok(())
+}
+
+// Kinematic pairs report overlap through a trigger. Retain the unmodified solid alongside it.
+fn grip_shape(actor: &crate::project::Actor) -> Option<ColliderShape> {
+    match actor.visual()? {
+        Visual::Rect { size, .. } => Some(ColliderShape::Rect {
+            size: size.map(|x| x + 0.4),
+        }),
+        Visual::Cuboid { size, .. } => Some(ColliderShape::Box {
+            size: size.map(|x| x + 0.004),
+        }),
+        _ => None,
+    }
+}
+
+pub(in crate::creature_kit) fn grip_sensor(a: &crate::project::Actor) -> bool {
+    let Some(target) = grip_shape(a) else {
+        return false;
+    };
+    let mut colliders = a.components.colliders();
+    let Some(solid) = colliders.next() else {
+        return false;
+    };
+    let Some(sensor) = colliders.next() else {
+        return false;
+    };
+    colliders.next().is_none()
+        && solid.enabled
+        && !solid.trigger
+        && matches!(solid.geometry, ColliderGeometry::FromLook)
+        && solid.center == [0.; 3]
+        && solid.rotation == [0.; 3]
+        && sensor.enabled
+        && sensor.trigger
+        && sensor.center == [0.; 3]
+        && sensor.rotation == [0.; 3]
+        && sensor.geometry == ColliderGeometry::Shape { shape: target }
+}
+
+fn add_sensors(book: &Book, project: &mut Project, rig: &Rig) -> Result<(), String> {
+    let library = project.physics.materials.clone();
+    for pad in &book.contacts {
+        let id = &rig.roles[&pad.target].actor;
+        let a = project.actor(id).ok_or("Missing grip: restore its cargo")?;
+        if !grip_sensor(a) {
+            if a.components.colliders().count() != 1 {
+                return Err(format!(
+                    "{} has an unexpected trigger: restore the matching contact sensor",
+                    pad.target
+                ));
+            }
+            let mut trigger = crate::physics::ColliderSpec::new(
+                grip_shape(a).ok_or("Invalid grip: use a box handle")?,
+            );
+            trigger.name = "Contact tolerance (2 mm)".into();
+            trigger.trigger = true;
+            project
+                .active_scene_mut()
+                .add_collider(id, trigger, &library)?;
         }
     }
     Ok(())

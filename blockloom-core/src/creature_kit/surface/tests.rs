@@ -177,3 +177,31 @@ fn reflected_mesh_and_column_samples_are_symmetric_and_triangles_point_out() {
     assert_eq!(grid.counts().1, faces * 2);
 }
 use std::fs;
+
+#[test]
+fn disconnected_layers_and_an_off_host_stencil_cannot_replace_the_accepted_look() {
+    let (mut book, rig, game) = example(Profile::Smooth);
+    let face = book.parts.get_mut("limb").unwrap();
+    let mut layer = face.layers[0].clone();
+    layer.name = "Loose spur".into();
+    for r in &mut layer.rings {
+        r[2] += 30.;
+    }
+    face.layers.push(layer);
+    assert!(
+        book.bake(&game, &rig)
+            .err()
+            .unwrap()
+            .contains("floating layer Loose spur")
+    );
+    let face = book.parts.get_mut("limb").unwrap();
+    face.layers.pop();
+    face.stencil.as_mut().unwrap().points[1][0] = 111.;
+    assert!(
+        book.bake(&game, &rig)
+            .err()
+            .unwrap()
+            .contains("leaves its host")
+    );
+    rig.verify(&game, &[]).unwrap();
+}

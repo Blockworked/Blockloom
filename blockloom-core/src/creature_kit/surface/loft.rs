@@ -141,3 +141,55 @@ impl<'a> Form<'a> {
         Ok(form)
     }
 }
+
+// A common interior point witnesses an overlap. Do not infer it from overlapping bounds.
+fn joined(a: &Strip, b: &Strip, flat: bool) -> bool {
+    let min = a.min.max(b.min);
+    let max = a.max.min(b.max);
+    if max.x <= min.x || max.y <= min.y || (!flat && max.z <= min.z) {
+        return false;
+    }
+    let test = |x: f32| {
+        let [left, right] = [a, b].map(|s| s.ring(x));
+        let lo = (left[1] - left[3]).max(right[1] - right[3]);
+        let hi = (left[1] + left[3]).min(right[1] + right[3]);
+        if hi - lo < 0.02 {
+            return false;
+        }
+        flat || (1..8).any(|i| {
+            let p = Vec2::new(x, lo + (hi - lo) * i as f32 / 8.);
+            a.cap(p)
+                .zip(b.cap(p))
+                .is_some_and(|((l, h), (m, n))| h.min(n) - l.max(m) > 0.02)
+        })
+    };
+    a.knots
+        .iter()
+        .chain(&b.knots)
+        .map(|k| k[0])
+        .filter(|x| *x > min.x && *x < max.x)
+        .any(test)
+        || (1..16).any(|j| test(min.x + (max.x - min.x) * j as f32 / 16.))
+}
+impl Form<'_> {
+    pub fn connected(&self, flat: bool) -> Result<(), String> {
+        let mut inside = vec![false; self.strips.len()];
+        let mut visit = vec![0];
+        inside[0] = true;
+        while let Some(i) = visit.pop() {
+            for (j, found) in inside.iter_mut().enumerate() {
+                if !*found && joined(&self.strips[i], &self.strips[j], flat) {
+                    *found = true;
+                    visit.push(j)
+                }
+            }
+        }
+        if let Some(index) = inside.iter().position(|ok| !*ok) {
+            return Err(format!(
+                "floating layer {}: overlap it with a connected region",
+                self.surface.layers[index].name
+            ));
+        }
+        Ok(())
+    }
+}

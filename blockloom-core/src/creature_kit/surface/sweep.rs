@@ -1,4 +1,5 @@
 //! Check the actual local extents along explicitly authored list tracks.
+mod contact;
 use super::{loft::Form, *};
 use crate::{
     blocks::ListItem,
@@ -153,6 +154,7 @@ pub(super) fn validate(
     rig: &Rig,
     shapes: &BTreeMap<String, Shape>,
 ) -> Result<(), String> {
+    let cargo = contact::loads(book, game, rig, shapes)?;
     for id in &book.obstacles {
         let wall = game
             .actor(id)
@@ -172,6 +174,14 @@ pub(super) fn validate(
             Some(Visual::Cuboid { size, .. }) => (at * 100., Vec3::from(*size) * 50.),
             _ => return Err("Invalid obstacle: choose an axis-aligned solid box".into()),
         };
+        for (path, load) in &cargo {
+            if let Some(i) = load.hits(p, h) {
+                return Err(format!(
+                    "Cargo {path} strikes {} at key {i}: widen the route or choose a smaller load",
+                    wall.name
+                ));
+            }
+        }
         for (path, shape) in shapes {
             if let Some(i) = shape.overlaps(p, h) {
                 return Err(format!(
@@ -200,6 +210,12 @@ pub(super) fn validate(
                 "{path} misses its pin: put the anchor inside its solid"
             ));
         }
+        let other = seam.other.map(Vec3::from);
+        if other.is_some_and(|v| !v.is_finite() || !b.contains(v)) {
+            return Err(format!(
+                "{parent} misses the {path} pin: place both ends inside the joint"
+            ));
+        }
         let count = a.poses.len().max(b.poses.len());
         if [a, b]
             .iter()
@@ -210,9 +226,13 @@ pub(super) fn validate(
         for i in 0..count {
             for k in 0..4 {
                 let u = k as f32 * 0.25;
-                let p = a.pose(i).blend(a.pose(i + 1), u).point(anchor);
+                let t = a.pose(i).blend(a.pose(i + 1), u);
+                let p = t.point(anchor);
                 let q = b.pose(i).blend(b.pose(i + 1), u);
-                if !b.contains(q.turn.inverse() * (p - q.at)) {
+                let p = other.map_or(p, |pin| p.lerp(q.point(pin), 0.5));
+                if !b.contains(q.turn.inverse() * (p - q.at))
+                    || (other.is_some() && !a.contains(t.turn.inverse() * (p - t.at)))
+                {
                     return Err(format!(
                         "Open seam {path} to {parent} at key {i}: move the pin or widen the joint"
                     ));

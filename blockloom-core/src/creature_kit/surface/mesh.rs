@@ -8,7 +8,7 @@ use super::{
     *,
 };
 use image::{Rgba, RgbaImage};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
 struct Vertex {
@@ -63,7 +63,29 @@ impl Mesh {
         self.triangles.entry(r).or_default().extend(t);
     }
 }
-const GUTTER: u32 = 4;
+const GUTTER: u32 = 6;
+const DENSITY: f32 = 2.5;
+
+// The two visible halves share one chart, from the lower to the upper ridge.
+fn chart_size(l: &Strip) -> Vec2 {
+    let arc = l
+        .knots
+        .iter()
+        .map(|r| PI * ((r[3] * r[3] + r[4] * r[4]) * 0.5).sqrt())
+        .fold(0_f32, f32::max);
+    Vec2::new(l.max.x - l.min.x, arc) * DENSITY
+}
+fn chart_unit(l: &Strip, p: Vec3) -> Vec2 {
+    let r = l.ring(p.x);
+    let h = ((p.y - r[1]) / r[3]).clamp(-1., 1.);
+    Vec2::new((p.x - l.min.x) / (l.max.x - l.min.x), 0.5 + h.asin() / PI)
+}
+fn chart_point(l: &Strip, unit: Vec2) -> Vec2 {
+    let x = l.min.x + (l.max.x - l.min.x) * unit.x.clamp(0., 1.);
+    let r = l.ring(x);
+    Vec2::new(x, r[1] + r[3] * (PI * (unit.y.clamp(0., 1.) - 0.5)).sin())
+}
+
 struct Chart {
     x: u32,
     y: u32,
@@ -72,7 +94,7 @@ struct Chart {
 }
 impl Chart {
     fn uv(&self, l: &Strip, p: Vec3, size: Vec2) -> Vec2 {
-        let unit = (p - l.min).truncate() / (l.max - l.min).truncate();
+        let unit = chart_unit(l, p);
         (Vec2::new(self.x as f32, self.y as f32) + unit * Vec2::new(self.w as f32, self.h as f32))
             / size
     }
@@ -87,8 +109,8 @@ fn charts(form: &Form<'_>) -> Result<(Vec<Chart>, RgbaImage), String> {
         .strips
         .iter()
         .map(|l| {
-            let d = (l.max - l.min).truncate();
-            (d.x * 3. + 10.) * (d.y * 3. + 10.)
+            let d = chart_size(l) + Vec2::splat(2. * GUTTER as f32);
+            d.x * d.y
         })
         .sum();
     if area > 1_800_000. {
@@ -98,7 +120,7 @@ fn charts(form: &Form<'_>) -> Result<(Vec<Chart>, RgbaImage), String> {
     let mut x = 0;
     let mut y = 0;
     for l in &form.strips {
-        let d = (l.max - l.min).truncate() * 3.;
+        let d = chart_size(l);
         let cw = (d.x.ceil() as u32).max(4);
         let ch = (d.y.ceil() as u32).max(4);
         if x + cw + 2 * GUTTER > limit {
@@ -120,14 +142,14 @@ fn charts(form: &Form<'_>) -> Result<(Vec<Chart>, RgbaImage), String> {
     }
     let mut img = RgbaImage::new(w, h);
     for (l, chart) in form.strips.iter().zip(&rows) {
-        let span = (l.max - l.min).truncate() / Vec2::new(chart.w as f32, chart.h as f32);
+        let span = Vec2::new(chart.w as f32, chart.h as f32).recip();
         for i in chart.x - GUTTER..chart.x + chart.w + GUTTER {
             for j in chart.y - GUTTER..chart.y + chart.h + GUTTER {
                 let unit = Vec2::new(
                     i as f32 - chart.x as f32 + 0.5,
                     j as f32 - chart.y as f32 + 0.5,
                 );
-                let p = unit * span + l.min.truncate();
+                let p = chart_point(l, unit * span);
                 let [r, g, b] = bytes(form.sample(l, p, false));
                 img.put_pixel(i, j, Rgba([r, g, b, 255]));
             }
@@ -145,10 +167,11 @@ impl Form<'_> {
             ..Mesh::default()
         };
         for (l, chart) in self.strips.iter().zip(charts) {
+            // Include all four axis extrema so small parts keep their full dimensions.
             let steps = if (l.max - l.min).max_element() >= 36. {
                 20
             } else {
-                14
+                16
             };
             let first = mesh.vertices.len() as u32;
             for (i, &r) in l.knots.iter().enumerate() {
@@ -193,5 +216,45 @@ impl Form<'_> {
             }
         }
         Ok(mesh)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_maps_both_sides_without_collapse_and_with_constant_horizontal_density() {
+        let mut s = Surface::plain([60., 24., 18.], [136, 42, 36]);
+        for span in [77, 100, 121] {
+            s.span = span;
+            let form = Form::new(&s, false).unwrap();
+            let l = &form.strips[0];
+            let x = l.max.x * 0.3;
+            let r = l.ring(x);
+            let d = chart_size(l);
+            assert!((d.x / (l.max.x - l.min.x) - DENSITY).abs() < 0.001);
+            let mut last = 0.;
+            for step in 0..=16 {
+                let t = PI * step as f32 / 16.;
+                let p = Vec3::new(x, r[1] - r[3] * t.cos(), r[2] + r[4] * t.sin());
+                let uv = chart_unit(l, p);
+                assert!((chart_point(l, uv) - p.truncate()).length() < 0.0001);
+                assert_eq!(uv, chart_unit(l, Vec3::new(x, p.y, 2. * r[2] - p.z)));
+                if step > 0 {
+                    assert!((uv.y - last - 1. / 16.).abs() < 0.001)
+                }
+                last = uv.y;
+            }
+            let (tiles, img) = charts(&form).unwrap();
+            let top = &tiles[0];
+            for j in top.y..top.y + top.h {
+                assert_eq!(img.get_pixel(0, j), img.get_pixel(1, j));
+                assert_eq!(
+                    img.get_pixel(img.width() - 2, j),
+                    img.get_pixel(img.width() - 1, j)
+                );
+            }
+        }
     }
 }

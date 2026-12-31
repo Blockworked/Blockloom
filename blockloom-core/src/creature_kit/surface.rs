@@ -11,8 +11,8 @@ mod sweep;
 mod tests;
 
 use super::{Profile, Rig, draw};
-pub(super) use bake::binding;
 pub use bake::{Baked, Metrics, load, verify};
+pub(super) use bake::{binding, grip_sensor};
 use glam::{Vec2, Vec3};
 pub use raster::{Drawing, Proof};
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,8 @@ pub struct Book {
     pub obstacles: Vec<String>,
     #[serde(default)]
     pub seams: Vec<Seam>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<Contact>,
     pub parts: BTreeMap<String, Surface>,
 }
 
@@ -101,6 +103,21 @@ pub enum Change {
 pub struct Seam {
     pub child: String,
     pub anchor: [f32; 3],
+    /// For a flexible join, check a shared point halfway between both interior pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<[f32; 3]>,
+}
+
+/// An exposed local point must meet a box face throughout a closed key interval.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contact {
+    pub part: String,
+    pub point: [f32; 3],
+    pub target: String,
+    pub face: [f32; 3],
+    pub first: usize,
+    pub last: usize,
 }
 
 impl Book {
@@ -111,6 +128,7 @@ impl Book {
             profile: rig.profile,
             obstacles: vec![],
             seams: vec![],
+            contacts: vec![],
             parts: BTreeMap::new(),
         }
     }
@@ -121,6 +139,7 @@ impl Book {
             || self.parts.len() > 96
             || self.obstacles.len() > 64
             || self.seams.len() > 128
+            || self.contacts.len() > 32
         {
             return Err("Incompatible surface book: use the saved family and matching profile within the part limits".into());
         }

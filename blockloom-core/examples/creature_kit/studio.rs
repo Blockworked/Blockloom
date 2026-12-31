@@ -17,6 +17,17 @@ use std::{fs, path::Path, time::Instant};
 fn checked(dir: &Path) -> Result<project::Project> {
     let game = project::read_project_dir(dir)?;
     let data = fs::read(dir.join("rig.json"))?;
+    if dir.join("surfaces.json").exists() {
+        use blockloom_core::creature_kit::surface;
+        let rig = serde_json::from_slice::<Rig>(&data)?;
+        let book = surface::load(dir)?;
+        surface::verify(dir, &game, &rig, &book)?;
+        if rig.motion == "socket-slides.v1" {
+            let spec = serde_json::from_slice(&fs::read(dir.join("recipe.json"))?)?;
+            book.review_family(&spec, &game, &rig)?;
+        }
+        return Ok(game);
+    }
     if data.starts_with(b"[") {
         let rigs: Vec<Rig> = serde_json::from_slice(&data)?;
         if rigs != super::play::bindings(&game)? {
@@ -55,6 +66,7 @@ pub fn reimport(dir: &Path, out: &Path) -> Result<()> {
     *game.active_scene_mut() = scene;
     fs::create_dir(out)?;
     fs::copy(dir.join("recipe.json"), out.join("recipe.json"))?;
+    history::copy_assets(dir, out)?;
     GamePack::new(game).write(&out.join("game.pack"))?;
     history::seal(out, Some(base), &fs::read_to_string(dir.join("rig.json"))?)?;
     Ok(())
@@ -69,7 +81,10 @@ pub fn export(dir: &Path, player: &Path, out: &Path) -> Result<()> {
         build::host().ok_or("Unknown platform: use a supported desktop host")?,
         player,
         out,
-        Default::default(),
+        build::BuildOptions {
+            extras: history::collision_files(&game, dir)?,
+            ..Default::default()
+        },
     )?;
     println!("Launch {}", built.binary.display());
     Ok(())
