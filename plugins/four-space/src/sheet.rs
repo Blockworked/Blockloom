@@ -10,13 +10,45 @@ fn control(label: &str, command: &str, args: Value) -> Value {
     json!({"label":label,"command":command,"args":args})
 }
 
+fn axes(subject: &str, pose: Pose) -> String {
+    let mut note = format!("{subject} axes in world XYZW");
+    for (id, v) in ["X", "Y", "Z", "W"]
+        .into_iter()
+        .zip(pose.basis.to_cols_array_2d())
+    {
+        let [x, y, z, w] = v.map(|x| if x.abs() < 0.0005 { 0. } else { x });
+        note.push_str(&format!(
+            "\n{id}    {x:+.3}    {y:+.3}    {z:+.3}    {w:+.3}"
+        ));
+    }
+    note
+}
+
+fn available(space: &Space, stem: &str) -> String {
+    // IDs are ASCII with a 64 character limit. At most 128 are taken.
+    let stem = &stem[..stem.len().min(61)];
+    for n in 1..=space.nodes.len() + 1 {
+        let suffix = if n == 1 { String::new() } else { n.to_string() };
+        let id = format!("{stem}{suffix}");
+        if space.nodes.iter().all(|node| node.id != id) {
+            return id;
+        }
+    }
+    unreachable!()
+}
+
 pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&Pick>) -> Value {
     let mut min = space.slice.min(-100.);
     let mut max = space.slice.max(100.);
     let mut entries = vec![];
     let mut visible = 0;
     let view = json!({"slice":space.slice,"hints":space.hints});
-    let mut defaults = json!({"view":view});
+    let mut defaults = json!({
+        "view":view,
+        "box4":{"id":available(space, "Box")},
+        "ball":{"id":available(space, "Ball")},
+    });
+    let mut details = json!({"tilt":axes("Slice", space.frame)});
     let mut actions = vec![
         control("Reset to W 0", "align", json!({})),
         control(
@@ -80,8 +112,16 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&P
         for op in ["focus", "select", "turn", "remove"] {
             defaults[op] = json!({"object":id});
         }
-        defaults["duplicate"] =
-            json!({"object":id,"copy":format!("{id}Copy"),"w":(2.*half.w+10.).ceil()});
+        details["turn"] = json!(axes(id, l.solid.pose));
+        // The duplicate offset is in the parent's frame, even after a turn.
+        let w = crate::space::Solid {
+            pose: node.local,
+            shape: node.shape,
+        }
+        .support(DVec4::W);
+        defaults["duplicate"] = json!({
+            "object":id,"copy":available(space, &format!("{id}Copy")),"w":(2.*w+10.).ceil()
+        });
         defaults["place"] = json!({"object":id,"x":local.x,"y":local.y,"z":local.z,"w":local.w});
         defaults["parent"] = json!({"object":id,"parent":parent});
         defaults["size"] = json!({"object":id,"hx":half.x,"hy":half.y,"hz":half.z,"hw":half.w});
@@ -118,7 +158,7 @@ pub fn sheet(space: &Space, leaves: &[Leaf<'_>], rows: &[Value], pick: Option<&P
     };
     json!({
         "title":format!("{axis}  {:+.2} cm     {visible} of {} visible",space.slice,leaves.len()),
-        "detail":detail,"actions":actions,"initial":if leaves.is_empty() {"box4"} else {"place"},
+        "detail":detail,"details":details,"actions":actions,"initial":if leaves.is_empty() {"box4"} else {"place"},
         "defaults":defaults,"rows":entries,"hide":hide,
         "slider":{"label":format!("{axis} in centimetres"),"min":min.max(-LIMIT),"max":max.min(LIMIT),
             "value":space.slice,"command":"view","field":"slice","args":view}

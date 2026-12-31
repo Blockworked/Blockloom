@@ -28,6 +28,52 @@ fn node(id: &str, w: f64) -> Node {
 }
 
 #[test]
+fn inspector_names_new_parts_and_separates_turned_duplicates_in_parent_space() {
+    let mut box4 = node("Box", 0.);
+    box4.shape = Shape::Box {
+        half: V::new(60., 15., 20., 3.),
+    };
+    box4.local.basis = Turn::new("XW", 90., "YZ", 45.).unwrap().at(1.);
+    let space = Space {
+        nodes: vec![box4, node("BoxCopy", 500.)],
+        selected: "Box".into(),
+        ..Space::default()
+    };
+    let data = space.inspect().unwrap();
+    let sheet = &data["sheet"];
+    let args = &sheet["defaults"];
+    assert_eq!(args["box4"]["id"], "Box2");
+    assert_eq!(args["duplicate"]["copy"], "BoxCopy2");
+    assert_eq!(args["duplicate"]["w"], 130.);
+    assert!(
+        sheet["details"]["turn"]
+            .as_str()
+            .unwrap()
+            .contains("+0.707")
+    );
+    assert!(
+        sheet["details"]["tilt"]
+            .as_str()
+            .unwrap()
+            .contains("Slice axes")
+    );
+    let mut many = Space::default();
+    for i in 1..=128 {
+        let mut item = node(&"B".repeat(64), 0.);
+        if i != 1 {
+            item.id = format!("{}{i}", "B".repeat(61));
+        }
+        many.nodes.push(item);
+    }
+    many.selected = "B".repeat(64);
+    let data = many.inspect().unwrap();
+    let next = data["sheet"]["defaults"]["duplicate"]["copy"]
+        .as_str()
+        .unwrap();
+    assert!(next.len() <= 64 && many.find(next).is_err());
+}
+
+#[test]
 fn section_is_closed_at_the_cap_and_a_tangent_sphere_has_no_pick_volume() {
     let s = cube();
     for w in [-50., 0., 50.] {
