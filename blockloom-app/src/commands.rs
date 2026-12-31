@@ -51,6 +51,7 @@ use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 mod adapter_check;
+pub(crate) mod checkpoint;
 mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod corridors;
@@ -107,6 +108,15 @@ fn commit(s: &mut AppState) {
 /// the next reload a conflict with a choice instead of a quiet overwrite.
 fn save_open(s: &mut AppState) -> Result<(), String> {
     commit(s);
+    if let Some(open) = &s.open
+        && (open.saved_room.is_some() || open.project.checkpoint.is_some())
+        && !open.tracker.unsaved.is_empty()
+        && let Err(error) = checkpoint::check_save(s, open)
+    {
+        open.dirty.store(true, Ordering::SeqCst);
+        s.open.as_mut().unwrap().save_due = None;
+        return Err(error);
+    }
     let session = s.session_id.clone();
     let Some(open) = &mut s.open else {
         return Ok(());
@@ -129,6 +139,7 @@ fn save_open(s: &mut AppState) -> Result<(), String> {
             if let Some(revision) = revision {
                 open.revision.store(revision, Ordering::SeqCst);
             }
+            open.saved_room = open.project.checkpoint.clone();
             open.tracker.unsaved = Default::default();
             open.dirty.store(false, Ordering::SeqCst);
             open.touched.store(sync::now_secs(), Ordering::SeqCst);
@@ -145,9 +156,19 @@ fn save_open(s: &mut AppState) -> Result<(), String> {
 /// Commits a document just read off disk: undoable like any edit, but
 /// nothing about it is owed to the disk.
 fn loaded_from_disk(s: &mut AppState) {
+    // A preview can only serve the permission set it opened.
+    if s.runtime.as_ref().is_some_and(RuntimeHandle::is_checkpoint)
+        || s.project().is_some_and(|p| p.checkpoint.is_some())
+    {
+        s.runtime = None;
+        s.running = false;
+        s.paused = false;
+        s.status = None;
+    }
     s.layout.clear();
     commit(s);
     if let Some(open) = &mut s.open {
+        open.saved_room = open.project.checkpoint.clone();
         open.tracker.portal_revision = portals::new_revision();
         open.tracker.unsaved = Default::default();
     }
@@ -167,6 +188,19 @@ fn save_everything(s: &mut AppState) -> Result<(), String> {
 /// the edit is only marked owed, and [`save_if_due`] writes it once edits
 /// go quiet (or `IDLE_SAVE_LONGEST` after the first, during a long drag).
 fn auto_save(s: &mut AppState) {
+    // Grouped block edits can leave an incomplete handler until the batch ends.
+    if s.open
+        .as_ref()
+        .is_some_and(|open| open.project.checkpoint.is_some() && open.tracker.in_group())
+    {
+        commit(s);
+        if let Some(open) = &s.open
+            && !open.tracker.unsaved.is_empty()
+        {
+            open.dirty.store(true, Ordering::SeqCst);
+        }
+        return;
+    }
     let Some(delay) = s.save_delay else {
         flush_save(s);
         return;
@@ -506,6 +540,23 @@ pub(crate) const SAVE_FAILED: &str = "save-failed:";
 /// Starts the error an open refused over the project's editor.
 pub(crate) const WRONG_EDITOR: &str = "wrong-editor:";
 
+fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
+    let ours = sync::read_lock(&open.dir)
+        .is_some_and(|l| l.session == s.session_id && l.pid == sync::own_pid());
+    if !ours
+        || !open.owns_lock
+        || open.attached
+        || open.tracker.coedit.is_some()
+        || open.tracker.in_group()
+    {
+        return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
+    }
+    if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
+        return Err("The project changed on disk: review the changes and reopen it".into());
+    }
+    Ok(())
+}
+
 /// Our claim on a folder we are about to own.
 fn owner_lock(session: &str) -> LockInfo {
     LockInfo {
@@ -547,9 +598,14 @@ pub(crate) fn open_project(
     let mut project = project::read_project_dir(&dir)?;
     // Booting a project loads its default scene, not wherever the last
     // editor left off.
-    project.active_scene = project.boot_scene_id();
+    if project.checkpoint.is_none() {
+        project.active_scene = project.boot_scene_id();
+    }
     let disk_revision = sync::read_revision(&dir);
-    let plugin_notice = {
+    let plugin_notice = if project.checkpoint.is_some() {
+        checkpoint::check_folder(&dir)?;
+        None
+    } else {
         let session = lock(state)?.session_id.clone();
         if sync::live_owner(&dir, &session).is_none() {
             crate::commands::plugins::auto_sync(&dir).unwrap_or_else(|error| {
@@ -599,7 +655,9 @@ pub(crate) fn open_project(
         s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
     }
     s.library = library::list();
-    if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
+    if let Some(dir) = s.project_dir().map(Path::to_path_buf)
+        && s.project().is_some_and(|p| p.checkpoint.is_none())
+    {
         sync_ide(&dir);
         if owns_lock && !attached {
             reindex(&dir);
@@ -654,15 +712,25 @@ pub(crate) fn create_project(
     if name.is_empty() {
         return Err("Give the project a name".to_string());
     }
-    let parent = location
-        .map(|location| std::path::PathBuf::from(location.trim()))
-        .filter(|location| !location.as_os_str().is_empty())
-        .unwrap_or_else(project::default_projects_dir);
-
     let project = match sample.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(sample) => blockloom_core::physics::sample::build(sample, &name, mode)?,
         None => Project::starter(name, mode),
     };
+    create_folder(state, app, project, location, sample, discard)
+}
+
+fn create_folder(
+    state: &SharedState,
+    app: &AppHandle,
+    project: Project,
+    location: Option<String>,
+    sample: Option<String>,
+    discard: bool,
+) -> Result<(), String> {
+    let parent = location
+        .map(|location| std::path::PathBuf::from(location.trim()))
+        .filter(|location| !location.as_os_str().is_empty())
+        .unwrap_or_else(project::default_projects_dir);
     let mut s = lock(state)?;
     // Before the folder exists, so a refused close leaves nothing behind.
     close_open_project(&mut s, !discard)?;
@@ -815,6 +883,9 @@ pub(crate) fn set_project_name(
         return Err("Give the project a name".to_string());
     }
     let mut s = lock(state)?;
+    if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+        checkpoint::owner(&s)?;
+    }
     let Some(open) = &mut s.open else {
         return Ok(());
     };
@@ -855,6 +926,7 @@ pub(crate) fn setup_guests(
     use blockloom_core::multiplayer::players;
     use serde_json::json;
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     if s.running {
         return Err("Game is running: stop playback before changing players".into());
     }
@@ -888,6 +960,9 @@ pub(crate) fn set_multiplayer(
     settings.validate()?;
     let mut s = lock(state)?;
     let project = s.project().ok_or("Open a project first")?;
+    if project.checkpoint.is_some() && settings != project.multiplayer {
+        return Err("Checkpoint rooms are offline: use an ordinary project for multiplayer".into());
+    }
     if settings.enabled && project.scenes.iter().any(cloth::has_surface) {
         return Err(
             "Curtains need a single player: remove the curtains before enabling multiplayer".into(),
@@ -938,6 +1013,11 @@ pub(crate) fn set_workbench(
         );
     }
     let project = s.project().ok_or("Open a project first")?;
+    if project.checkpoint.is_some() && settings != project.workbench {
+        return Err(
+            "Checkpoint rooms use saved cuts: use an ordinary project for Workbench".into(),
+        );
+    }
     if project.workbench == settings {
         return Ok(());
     }
@@ -955,6 +1035,7 @@ pub(crate) fn workbench_command(
     command: blockloom_protocol::WorkbenchCommand,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     let Some(runtime) = s.runtime.as_mut() else {
         return Err("Open the game view or press Play first: no game runtime is active".into());
     };
@@ -983,9 +1064,18 @@ pub(crate) fn set_systems(
     }
     let mut checked = project.clone();
     checked.systems = systems.clone();
+    if checked.checkpoint.is_some() {
+        let open = checkpoint::owner(&s)?;
+        blockloom_core::checkpoint_room::prepare(&checked, &open.dir)?;
+    }
     blockloom_core::systems::validate(&checked).map_err(|problems| problems.join("; "))?;
     push_undo(&mut s);
     s.project_mut().unwrap().systems = systems;
+    if checked.checkpoint.is_some() {
+        let result = save_open(&mut s);
+        emit(app, &mut s);
+        return result;
+    }
     auto_save(&mut s);
     sync_runtime(&mut s);
     emit(app, &mut s);
@@ -1045,6 +1135,9 @@ pub(crate) fn set_simulation(
     let project = s
         .project()
         .ok_or("No project is open: open a project first")?;
+    if project.checkpoint.is_some() {
+        return Err("The checkpoint room owns its simulation: use an ordinary project for game systems and graphs".into());
+    }
     if s.running {
         return Err("The game is running: stop it before changing the simulation".into());
     }
@@ -1085,6 +1178,11 @@ pub(crate) fn set_living_world(
             || project.living != old)
     {
         return Err("The project changed: reopen Living world and check its settings".into());
+    }
+    if project.checkpoint.is_some() && project.living != world {
+        return Err(
+            "The checkpoint room owns its clock: create a Supply room for timed deliveries".into(),
+        );
     }
     if project.living != world {
         if project.multiplayer.cohort.is_some() && !world.is_default() {
@@ -1131,6 +1229,7 @@ pub(crate) fn watch_living_world(
 /// in the save's folder, not deleted.
 pub(crate) fn restart_living_world(state: &SharedState) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     if !s.project().ok_or("Open a project first")?.living.enabled {
         return Err("This project has no living world: turn it on first".to_string());
     }
@@ -1217,6 +1316,9 @@ pub(crate) fn create_system(
         .map(Path::to_path_buf)
         .ok_or("No project is open: open or create one on the Dashboard")?;
     let project = s.project().ok_or("Open a project first")?;
+    if project.checkpoint.is_some() {
+        return checkpoint::create_system(&mut s, app, id, scenes, language);
+    }
     let id = list::unused_id(project, id.as_deref().unwrap_or_default());
     let mut system = list::GameSystem::new(id.clone(), list::unused_path(&dir, &id, language));
     system.scenes = scenes.unwrap_or_default();
@@ -1298,6 +1400,12 @@ pub(crate) fn export_project(state: &SharedState, path: String) -> Result<(), St
     if s.project().is_none() {
         return Err("No project is open: open or create one on the Dashboard".into());
     }
+    if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+        checkpoint::save_for_play(&mut s)?;
+        if !zip && s.project().is_some_and(|p| !p.systems.is_empty()) {
+            return Err("Input script needs its source file: export this project as a ZIP".into());
+        }
+    }
     if zip {
         let dir = s
             .project_dir()
@@ -1322,8 +1430,13 @@ pub(crate) fn import_project(
 ) -> Result<(), String> {
     let source = std::path::Path::new(&path);
     let (project, dir) = project::import_project_to(source, &project::default_projects_dir())?;
-    let plugin_notice = crate::commands::plugins::auto_sync(&dir)
-        .unwrap_or_else(|error| Some(format!("Some plugins still need installing: {error}")));
+    let plugin_notice = if project.checkpoint.is_some() {
+        checkpoint::check_folder(&dir)?;
+        None
+    } else {
+        crate::commands::plugins::auto_sync(&dir)
+            .unwrap_or_else(|error| Some(format!("Some plugins still need installing: {error}")))
+    };
     let mut s = match lock(state) {
         Ok(s) => s,
         Err(e) => {
@@ -1454,6 +1567,7 @@ fn close_open_project(s: &mut AppState, save: bool) -> Result<(), String> {
             "{SAVE_FAILED} Couldn't save \"{name}\" to {folder}: {e}"
         ));
     }
+    s.runtime = None;
     s.layout.clear();
     s.interface_design = None;
     s.interface_layout = None;
@@ -1466,7 +1580,6 @@ fn close_open_project(s: &mut AppState, save: bool) -> Result<(), String> {
     s.open = None;
     s.selected_actor = None;
     s.invalid_field_buffers.clear();
-    s.runtime = None;
     s.running = false;
     s.paused = false;
     s.status = None;
@@ -1492,6 +1605,7 @@ pub(crate) fn set_mode(
     if s.project().is_none_or(|project| project.world.mode == mode) {
         return Ok(());
     }
+    checkpoint::require_world(&s)?;
     if mode == Mode::TwoD {
         portals::guard_2d(&s, None)?;
     }
@@ -1522,6 +1636,7 @@ pub(crate) fn add_scene(
     mode: Option<Mode>,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     push_undo(&mut s);
     let Some(project) = s.project_mut() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
@@ -1540,6 +1655,7 @@ pub(crate) fn duplicate_scene(
     scene_id: String,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     push_undo(&mut s);
     let Some(project) = s.project_mut() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
@@ -1559,6 +1675,7 @@ pub(crate) fn rename_scene(
     name: String,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     push_undo(&mut s);
     let Some(project) = s.project_mut() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
@@ -1598,6 +1715,7 @@ pub(crate) fn remove_scene(
     scene_id: String,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     push_undo(&mut s);
     let path = {
         let Some(project) = s.project_mut() else {
@@ -1749,6 +1867,7 @@ pub(crate) fn set_scene_component(
         _ => {}
     }
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     let target = {
         let project = s
             .project()
@@ -1827,6 +1946,7 @@ pub(crate) fn remove_scene_component(
     name: String,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     let target = {
         let project = s
             .project()
@@ -1888,6 +2008,7 @@ pub(crate) fn import_scene(
     path: String,
 ) -> Result<String, String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     let dir = project_dir(&s)?;
     // Project-relative first, so a staged file imports by its tray path.
     let source: std::path::PathBuf = blockloom_core::assets::normalize(&path)
@@ -2056,6 +2177,7 @@ pub(crate) fn set_scene_lighting_asset(
     scene_id: Option<String>,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     let target = scene_id.filter(|id| !id.is_empty()).unwrap_or_else(|| {
         s.project()
             .map(|p| p.active_scene.clone())
@@ -3466,8 +3588,17 @@ pub(crate) fn run_project(
     app: &AppHandle,
     headset: bool,
 ) -> Result<(), String> {
+    {
+        let mut s = lock(state)?;
+        if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+            return checkpoint::play(backend, &mut s, app, headset);
+        }
+    }
     plugins::refresh_imports(state, app);
     let mut s = lock(state)?;
+    if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+        return Err("Project changed during import: press Play again".into());
+    }
     if corridors::refresh(&mut s) {
         auto_save(&mut s);
     }
@@ -3593,6 +3724,7 @@ pub(crate) fn lan_command(
     message: blockloom_protocol::EditorMessage,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     if !s.running {
         return Err("Start the project before using LAN controls".into());
     }
@@ -3619,6 +3751,7 @@ pub(crate) fn pause_project(
     paused: bool,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     if let Some(runtime) = s.runtime.as_mut()
         && !runtime.send(&blockloom_protocol::EditorMessage::Pause { paused })
     {
@@ -3648,6 +3781,9 @@ pub(crate) fn open_world(
     let Some(project) = s.project().cloned() else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
+    if project.checkpoint.is_some() {
+        return Ok(());
+    }
     if s.runtime
         .as_ref()
         .is_some_and(|runtime| runtime.mode == project.world.mode)
@@ -3940,6 +4076,7 @@ pub(crate) fn preview_input(
 /// Advances a paused world by one fixed tick. Ignored unless paused.
 pub(crate) fn step_project(state: &SharedState, app: &AppHandle) -> Result<(), String> {
     let mut s = lock(state)?;
+    checkpoint::require_world(&s)?;
     if let Some(runtime) = s.runtime.as_mut()
         && !runtime.send(&blockloom_protocol::EditorMessage::Step)
     {
@@ -3968,6 +4105,7 @@ pub(crate) fn run_tests(
 ) -> Result<serde_json::Value, String> {
     let (project, runtime, dir) = {
         let s = lock(state)?;
+        checkpoint::require_world(&s)?;
         let project = s
             .project()
             .cloned()
@@ -4268,6 +4406,9 @@ fn build_systems(s: &mut AppState, dir: &Path) -> usize {
 pub(crate) fn list_build_targets(state: &SharedState) -> Result<Vec<build::TargetStatus>, String> {
     let s = lock(state)?;
     let project = s.project().cloned();
+    if project.as_ref().is_some_and(|p| p.checkpoint.is_some()) {
+        return checkpoint::targets();
+    }
     let engine_plugins = match s.open.as_ref() {
         Some(open) => !crate::project_runtime::engine_crates(&open.plugins)?.is_empty(),
         None => false,
@@ -4365,6 +4506,7 @@ pub(crate) fn remove_export_platform(triple: String) -> Result<serde_json::Value
 
 enum BuildPlayer {
     Stock,
+    Checkpoint(String),
     Ready(PathBuf),
     // Both Android ABIs must use the same plugin set that passed validation.
     Cross(Vec<crate::project_runtime::EngineCrate>),
@@ -4384,7 +4526,12 @@ pub(crate) fn prepare_build_game(
 ) -> Result<BuildRequest, String> {
     let mut s = lock(state)?;
     // The build reads the folder as well as the document.
-    flush_save(&mut s);
+    let receipt = if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+        Some(checkpoint::save_for_play(&mut s)?)
+    } else {
+        flush_save(&mut s);
+        None
+    };
     let project = s
         .project()
         .cloned()
@@ -4399,6 +4546,29 @@ pub(crate) fn prepare_build_game(
         None => build::host()
             .ok_or("Blockloom has no name for this platform, so it can't build for it")?,
     };
+    build::check_checkpoint_target(&project, target, params.dedicated)?;
+    if let Some(receipt) = receipt {
+        if params.fast == Some(true)
+            || params.hdr == Some(true)
+            || params.device.is_some()
+            || params.stream_scenes
+            || !params.shared_assets.is_empty()
+            || params.play_bundle
+            || params.play_asset_packs
+            || params.play_x64
+            || params.seal_workbench
+            || params.add_platform
+        {
+            return Err("Unsupported checkpoint build options: choose the local offline player with default settings".into());
+        }
+        return Ok(BuildRequest {
+            project,
+            dir,
+            target,
+            engine_player: BuildPlayer::Checkpoint(receipt),
+            params,
+        });
+    }
     if params.play_asset_packs && !params.play_bundle {
         return Err("Asset packs require a bundle: enable Google Play App Bundle or turn off playAssetPacks".into());
     }
@@ -4474,6 +4644,9 @@ pub(crate) fn run_build_game(
     app: &AppHandle,
     request: BuildRequest,
 ) -> Result<build::Build, String> {
+    if request.project.checkpoint.is_some() {
+        return checkpoint::build_room(state, app, request);
+    }
     let BuildRequest {
         project,
         dir,
@@ -4717,6 +4890,7 @@ pub(crate) fn run_build_game(
     blockloom_core::build_control::step("Refreshing imports")?;
     plugins::refresh_imports(state, app);
     let options = build::BuildOptions {
+        checkpoint_receipt: None,
         dedicated: params.dedicated,
         fast,
         stream_scenes: params.stream_scenes.then_some(params.shared_assets),
@@ -5423,6 +5597,7 @@ fn register_scene_file(
     dir: &std::path::Path,
     relative: &str,
 ) -> Result<String, String> {
+    checkpoint::require_world(s)?;
     let full = dir.join(relative);
     let mut scene = project::read_scene_file(&full).unwrap_or_else(|_| {
         let stem = project::scene_name_for_path(relative);
@@ -6602,7 +6777,7 @@ pub(crate) fn open_script_ide(state: &SharedState) -> Result<serde_json::Value, 
 fn sync_runtime(s: &mut AppState) {
     // The world keeps an open design session through a reload and lays it out again.
     s.interface_layout = None;
-    if s.project().is_none() || s.running {
+    if s.project().is_none_or(|p| p.checkpoint.is_some()) || s.running {
         return;
     }
     commit(s);
@@ -7886,6 +8061,9 @@ pub(crate) fn redo(state: &SharedState, app: &AppHandle) -> Result<(), String> {
 fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), String> {
     let mut s = lock(state)?;
     let playing = s.running || s.paused;
+    if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+        checkpoint::owner(&s)?;
+    }
     if playing
         && s.open
             .as_ref()
@@ -7965,7 +8143,12 @@ pub(crate) fn end_batch(
             None => BatchEnd::Broken,
         }
     };
-    if end == (BatchEnd::RolledBack { recorded: true }) {
+    if open.project.checkpoint.is_some() {
+        if matches!(end, BatchEnd::RolledBack { .. }) {
+            s.invalid_field_buffers.clear();
+        }
+        save_open(&mut s)?;
+    } else if end == (BatchEnd::RolledBack { recorded: true }) {
         blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);
         s.invalid_field_buffers.clear();
         auto_save(&mut s);

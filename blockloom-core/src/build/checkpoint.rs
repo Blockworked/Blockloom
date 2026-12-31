@@ -18,7 +18,7 @@ pub fn check_checkpoint_target(
 }
 
 // Re-read the saved recipe, including script bindings and archive permissions.
-fn source(project: &Project, dir: &Path) -> Result<(u64, Option<String>), String> {
+fn source(project: &Project, dir: &Path, expected: Option<&str>) -> Result<u64, String> {
     let revision = crate::sync::read_revision(dir);
     let owner = match crate::sync::lock_path(dir).symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -44,7 +44,22 @@ fn source(project: &Project, dir: &Path) -> Result<(u64, Option<String>), String
     if revision == 0 || revision != crate::sync::read_revision(dir) || &saved != project {
         return Err("Checkpoint source changed: save the offline project and rebuild".into());
     }
-    Ok((revision, owner))
+    let actual = owner
+        .map(|session| {
+            crate::checkpoint_room::preview_receipt(
+                &saved,
+                crate::sync::own_pid(),
+                &session,
+                revision,
+            )
+        })
+        .transpose()?;
+    if actual.as_deref() != expected {
+        return Err(
+            "Checkpoint owner or controls changed: build again from the saved project".into(),
+        );
+    }
+    Ok(revision)
 }
 
 pub(super) fn build_room(
@@ -67,7 +82,8 @@ pub(super) fn build_room(
     }
 
     crate::build_control::step("Staging offline checkpoint game")?;
-    let admitted = source(project, project_dir)?;
+    let receipt = options.checkpoint_receipt.as_deref();
+    let admitted = source(project, project_dir, receipt)?;
     let pack = pack_for_export(project, project_dir, target, Vec::new(), true, false)?;
     let name = build_name(project, target);
     let generation = format!("{name} {}", uuid::Uuid::new_v4().simple());
@@ -103,7 +119,7 @@ pub(super) fn build_room(
             .map_err(|e| e.to_string())?,
     );
     crate::build_control::step("Publishing offline checkpoint game")?;
-    if source(project, project_dir)? != admitted {
+    if source(project, project_dir, receipt)? != admitted {
         return Err(
             "Checkpoint source changed during packaging: reopen the saved project and rebuild"
                 .into(),
@@ -267,15 +283,44 @@ mod tests {
             std::os::unix::fs::symlink(dir.join("missing"), dir.join(file)).unwrap();
             #[cfg(not(unix))]
             fs::write(dir.join(file), b"{}").unwrap();
-            assert!(source(&room, &dir).unwrap_err().contains(file));
+            assert!(source(&room, &dir, None).unwrap_err().contains(file));
             fs::remove_file(dir.join(file)).unwrap();
         }
-        source(&room, &dir).unwrap();
+        source(&room, &dir, None).unwrap();
         let lock = crate::sync::lock_path(&dir);
         fs::write(&lock, "broken").unwrap();
-        assert!(source(&room, &dir).unwrap_err().contains("ownership"));
+        assert!(source(&room, &dir, None).unwrap_err().contains("ownership"));
         assert_eq!(fs::read(&lock).unwrap(), b"broken");
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn checkpoint_export_requires_the_queued_editors_exact_lease_and_controls() {
+        use crate::{checkpoint_room::preview_receipt, sync};
+        let room = create("Crossing", Spec::default()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = project::create_project(&room, root.path()).unwrap();
+        let revision = sync::read_revision(&dir);
+        let mut editor = sync::LockInfo {
+            pid: sync::own_pid(),
+            session: sync::new_session(),
+            heartbeat: sync::now_secs(),
+            app: "editor".into(),
+        };
+        let receipt = preview_receipt(&room, editor.pid, &editor.session, revision).unwrap();
+        assert!(source(&room, &dir, Some(&receipt)).is_err());
+        sync::write_lock(&dir, &editor).unwrap();
+        assert_eq!(source(&room, &dir, Some(&receipt)).unwrap(), revision);
+        assert!(source(&room, &dir, None).is_err());
+        let mut other = room.clone();
+        other.actors[0].graph.strands.remove(0);
+        let changed = preview_receipt(&other, editor.pid, &editor.session, revision).unwrap();
+        assert!(source(&room, &dir, Some(&changed)).is_err());
+        let later = preview_receipt(&room, editor.pid, &editor.session, revision + 1).unwrap();
+        assert!(source(&room, &dir, Some(&later)).is_err());
+        editor.session = sync::new_session();
+        sync::write_lock(&dir, &editor).unwrap();
+        assert!(source(&room, &dir, Some(&receipt)).is_err());
     }
 
     #[cfg(target_os = "linux")]

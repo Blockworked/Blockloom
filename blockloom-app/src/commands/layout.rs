@@ -1,7 +1,7 @@
 //! Local layout review. Applying always creates a fresh ordinary project.
 mod storage;
 
-use super::{close_open_project, emit, lock, sync_ide};
+use super::{check_access, close_open_project, emit, lock, sync_ide};
 use crate::AppHandle;
 use crate::state::{AppState, OpenProject, SharedState};
 use blockloom_core::{
@@ -132,23 +132,6 @@ fn parse<T: DeserializeOwned>(args: Value) -> Result<T, String> {
 
 fn stale() -> String {
     "This preview expired: review the current project again".into()
-}
-
-fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
-    let ours = sync::read_lock(&open.dir)
-        .is_some_and(|l| l.session == s.session_id && l.pid == sync::own_pid());
-    if !ours
-        || !open.owns_lock
-        || open.attached
-        || open.tracker.coedit.is_some()
-        || open.tracker.in_group()
-    {
-        return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
-    }
-    if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
-        return Err("The project changed on disk: review the changes and reopen it".into());
-    }
-    Ok(())
 }
 
 fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {

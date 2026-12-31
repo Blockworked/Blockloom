@@ -166,6 +166,21 @@ impl Backend {
                 arg(&args, "sample").ok(),
                 arg(&args, "discard").unwrap_or_default(),
             )?),
+            "create_checkpoint_project" => to_json(commands::checkpoint::create(
+                state,
+                app,
+                arg(&args, "name")?,
+                arg(&args, "location")?,
+                commands::checkpoint::spec(&args["spec"])?,
+                arg::<Option<bool>>(&args, "discard")?.unwrap_or_default(),
+            )?),
+            "set_checkpoint_room" => to_json(commands::checkpoint::edit(
+                state,
+                app,
+                arg(&args, "path")?,
+                commands::checkpoint::spec(&args["expected"])?,
+                commands::checkpoint::spec(&args["spec"])?,
+            )?),
             "close_project" => to_json(commands::close_project(
                 state,
                 app,

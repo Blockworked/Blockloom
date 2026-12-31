@@ -435,6 +435,8 @@ fn staged_player(target: &Target, fallback: &Path) -> Option<PathBuf> {
 /// What a build carries beyond the project itself.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct BuildOptions {
+    /// Pin a queued checkpoint build to its initiating editor, revision and controls.
+    pub checkpoint_receipt: Option<String>,
     /// Package the headless host and its game data as a separate distribution.
     pub dedicated: bool,
     /// Ship the blocks as one native library as well as the document.

@@ -159,6 +159,9 @@ and assets built into the player. No player history or loose project files
 are copied. Archive reading and observation import stay off in the build
 unless the creator separately allows the archive in builds.
 
+The editor pins the checked controls, grants, PID, project revision and
+editor session when queuing a build. A missing or replaced editor lock
+invalidates the request. A standalone build needs an unowned project.
 The builder stages a new folder, runs that player with `--checkpoint-check`
 on that exact pack in an empty profile and verifies its version and file
 digest. It rechecks the saved project, lowered bindings, ownership and
