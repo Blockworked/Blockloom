@@ -14,7 +14,22 @@ const STALE: &str = "Checkpoint file changed: close and reopen the family";
 pub(super) struct Store {
     path: PathBuf,
     family: String,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly retain this open file description until exec.
+        let _ = self.lock.unlock();
+    }
+}
+
+pub(super) fn permitted(current: &dyn Fn() -> bool) -> Result<()> {
+    if current() {
+        Ok(())
+    } else {
+        Err("Checkpoint permission changed: reopen the current room".into())
+    }
 }
 
 fn io(error: impl std::fmt::Display) -> String {
@@ -69,7 +84,11 @@ fn sync_directory(dir: &Path) -> Result<()> {
 }
 
 impl Store {
-    pub(super) fn create<S: Snapshot>(dir: &Path, book: &Book<S>) -> Result<Self> {
+    pub(super) fn create<S: Snapshot>(
+        dir: &Path,
+        book: &Book<S>,
+        current: &dyn Fn() -> bool,
+    ) -> Result<Self> {
         book.validate()?;
         let parent = dir
             .parent()
@@ -82,7 +101,7 @@ impl Store {
         lock.write_all(book.ticket.family.as_bytes()).map_err(io)?;
         lock.sync_all().map_err(io)?;
         let store = Self::open(dir)?;
-        store.write(book, None)?;
+        store.write(book, None, current)?;
         sync_directory(parent)?;
         Ok(store)
     }
@@ -103,11 +122,35 @@ impl Store {
         Ok(Self {
             path: dir.join("heads"),
             family,
-            _lock: lock,
+            lock,
         })
     }
 
+    fn check_lock(&self) -> Result<()> {
+        let dir = self.path.parent().unwrap();
+        if !dir.symlink_metadata().map_err(io)?.is_dir() {
+            return Err(STALE.into());
+        }
+        let lock = regular(&dir.join("family"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let held = self.lock.metadata().map_err(io)?;
+            let current = lock.metadata().map_err(io)?;
+            if held.dev() != current.dev() || held.ino() != current.ino() {
+                return Err(STALE.into());
+            }
+        }
+        let mut family = String::new();
+        lock.take(37).read_to_string(&mut family).map_err(io)?;
+        if family != self.family {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+
     fn bytes(&self) -> Result<Vec<u8>> {
+        self.check_lock()?;
         let mut bytes = Vec::new();
         regular(&self.path)?
             .take(LIMIT + 1)
@@ -136,15 +179,37 @@ impl Store {
         Ok(book)
     }
 
-    pub(super) fn publish<S: Snapshot>(&self, old: &Book<S>, book: &Book<S>) -> Result<()> {
-        self.write(book, Some(old))
+    pub(super) fn publish<S: Snapshot>(
+        &self,
+        old: &Book<S>,
+        book: &Book<S>,
+        current: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.write(book, Some(old), current)
     }
 
-    fn write<S: Snapshot>(&self, book: &Book<S>, old: Option<&Book<S>>) -> Result<()> {
+    fn write<S: Snapshot>(
+        &self,
+        book: &Book<S>,
+        old: Option<&Book<S>>,
+        current: &dyn Fn() -> bool,
+    ) -> Result<()> {
         book.validate()?;
         let bytes = encode(book)?;
         let checked = decode::<S>(&bytes)?;
-        if checked.branches != book.branches {
+        // A fresh installation also needs room to renew its ACK after a completed trip.
+        let resolving = old.is_some_and(|b| {
+            b.custody.bound()
+                && (!b.custody.controlled() || book.custody.resolves_at(book.ticket.revision))
+        });
+        #[cfg(test)]
+        let limit = WRITE_LIMIT.get();
+        #[cfg(not(test))]
+        let limit = LIMIT;
+        if bytes.len() as u64 > limit.saturating_sub(if resolving { 0 } else { 1024 }) {
+            return Err("Checkpoint reserve reached: keep the current family".into());
+        }
+        if checked != *book {
             return Err("Lossy checkpoint codec: use an exact snapshot representation".into());
         }
         let dir = self.path.parent().unwrap();
@@ -161,8 +226,11 @@ impl Store {
             if self.bytes()? != encode(old)? {
                 return Err(STALE.into());
             }
+            permitted(current)?;
             temp.persist(&self.path).map_err(io)?;
         } else {
+            self.check_lock()?;
+            permitted(current)?;
             temp.persist_noclobber(&self.path).map_err(io)?;
         }
         #[cfg(test)]
@@ -177,6 +245,7 @@ impl Store {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static WRITE_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(LIMIT) };
     pub(super) static FAULT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
 }
 
@@ -185,8 +254,26 @@ fn boundary(phase: &str) -> Result<()> {
     if FAULT.get() == phase {
         std::process::exit(73);
     }
+    if phase == "published" && FAULT.get() == "late" {
+        return Err(io("lost reply after publication"));
+    }
     if phase == "synced" && FAULT.get() == "fail" {
         return Err(io("simulated publication failure"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_lingering_descriptor_does_not_keep_the_writer_lease() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("family"), uuid::Uuid::new_v4().to_string()).unwrap();
+    let first = Store::open(tmp.path()).unwrap();
+    let inherited = first.lock.try_clone().unwrap();
+    assert!(Store::open(tmp.path()).is_err());
+    drop(first);
+    let next = Store::open(tmp.path()).unwrap();
+    drop(inherited);
+    assert!(Store::open(tmp.path()).is_err());
+    drop(next);
 }

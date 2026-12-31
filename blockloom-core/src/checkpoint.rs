@@ -1,6 +1,10 @@
 //! Offline forks for stopped, self-contained rooms. Only the selected head can advance.
 //! Each head and checkpoint owns a complete value. One atomic publication also selects it.
 
+mod archive;
+pub use archive::{Access, Event, EventId, Observation, Record};
+pub mod custody;
+use custody::{Custody, Phase, Transfer};
 mod disk;
 pub mod living;
 #[cfg(test)]
@@ -19,13 +23,33 @@ pub trait Snapshot: Serialize + DeserializeOwned + Eq {
 
     /// Reject inconsistent or incomplete state, including pending work.
     fn validate(&self, at: Point, inherited: Option<&Self>) -> Result<()>;
+    /// Check monotone provider state against earlier marks on this branch.
+    fn follows(
+        &self,
+        _earlier: Option<&Self>,
+        _from: u64,
+        _to: u64,
+        _import: Option<u64>,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Refuse retirement while the room still owes work.
     fn can_retire(&self) -> Result<()> {
         Ok(())
     }
 
+    /// Qualify a stopped arrival location, never a live physics body.
+    fn landing(&self) -> Result<()> {
+        Err("No courier endpoint: use a room with an authored landing".into())
+    }
+
     /// Operates on a private copy. No external effects or mutable handles.
-    fn advance(&mut self, action: Self::Action, at: Point) -> Result<()>;
+    fn advance(&mut self, action: Self::Action, at: Event) -> Result<()>;
+    /// This profile permits a single permanent branch-local payout.
+    fn effect(&self) -> Option<Event> {
+        None
+    }
 }
 
 /// Within one family, numbers are allocated once in creation order.
@@ -56,6 +80,8 @@ pub enum Origin {
 pub struct Cut<S> {
     pub turn: u64,
     pub state: S,
+    record: Option<Record>,
+    note: Option<Observation>,
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -70,6 +96,7 @@ pub struct Branch<S> {
     pub id: BranchId,
     pub name: String,
     pub origin: Origin,
+    born: u64,
     status: Status<S>,
     pub checkpoints: Vec<Cut<S>>,
 }
@@ -103,6 +130,8 @@ pub struct Ticket {
 pub enum Change<A> {
     Play(A),
     Save,
+    Import(Record),
+    Travel(Transfer),
     Fork { from: Point, name: String },
     Select(BranchId),
     Delete(BranchId),
@@ -121,6 +150,7 @@ struct Book<S> {
     profile: String,
     ticket: Ticket,
     last_request: Option<[u8; 32]>,
+    custody: Custody,
     selected: BranchId,
     branches: Vec<Branch<S>>,
 }
@@ -201,6 +231,7 @@ impl<S: Snapshot> Book<S> {
                     .and_then(|n| n.checked_add(1))
                     .ok_or(bad)?;
             }
+            let mut prior: Option<&Cut<S>> = None;
             for cut in b.checkpoints.iter().chain(b.head()) {
                 cut.state.validate(
                     Point {
@@ -209,6 +240,18 @@ impl<S: Snapshot> Book<S> {
                     },
                     source.map(|s| &s.state),
                 )?;
+                let earlier = prior.or(source);
+                let from = prior.map_or(0, |last| last.turn);
+                let imported = cut
+                    .note
+                    .filter(|_| earlier.is_none_or(|last| last.note.is_none()))
+                    .map(|note| note.recipient.turn);
+                if imported.is_some_and(|turn| turn <= from || turn > cut.turn) {
+                    return Err(bad.into());
+                }
+                cut.state
+                    .follows(earlier.map(|c| &c.state), from, cut.turn, imported)?;
+                prior = Some(cut);
                 if cut.turn == 0 && source.is_some_and(|s| s.state != cut.state) {
                     return Err(bad.into());
                 }
@@ -217,12 +260,55 @@ impl<S: Snapshot> Book<S> {
         if min_revision > self.ticket.revision {
             return Err(bad.into());
         }
-        Ok(())
+        if self.custody.revision() > self.ticket.revision {
+            return Err(bad.into());
+        }
+        self.custody.validate(self.selected, |id| self.point(id))?;
+        match self.custody.phase() {
+            Phase::Ready => {
+                let to = self.custody.destination().ok_or(bad)?;
+                self.live(to.branch)?.state.landing()?;
+                self.live(self.selected)?.state.landing()?;
+            }
+            Phase::Transit | Phase::Activated => self.live(self.selected)?.state.landing()?,
+            _ => {}
+        }
+        self.validate_history()
     }
 
-    fn apply(&mut self, change: Change<S::Action>) -> Result<()> {
+    fn point(&self, branch: BranchId) -> Option<Point> {
+        Some(Point {
+            branch,
+            turn: self.live(branch).ok()?.turn,
+        })
+    }
+
+    fn apply(&mut self, change: Change<S::Action>, access: Access, revision: u64) -> Result<()> {
         let index = self.selected.0 as usize - 1;
         match change {
+            Change::Travel(transfer) => {
+                if transfer == Transfer::Bind
+                    && !self.branches.iter().any(|b| {
+                        b.id != self.selected && b.head().is_some_and(|h| h.state.landing().is_ok())
+                    })
+                {
+                    return Err("No reachable destination: fork or move another courier onto a clear bank first".into());
+                }
+                if matches!(transfer, Transfer::Bind | Transfer::Depart { .. }) {
+                    self.live(self.selected)?.state.landing()?;
+                }
+                if matches!(transfer, Transfer::Ready | Transfer::Activate) {
+                    let to = self
+                        .custody
+                        .destination()
+                        .ok_or("No transit: depart first")?;
+                    self.live(to.branch)?.state.landing()?;
+                }
+                let mut custody = self.custody.clone();
+                self.selected =
+                    custody.apply(transfer, self.selected, |id| self.point(id), revision)?;
+                self.custody = custody;
+            }
             Change::Play(action) => {
                 let Status::Live(head) = &mut self.branches[index].status else {
                     unreachable!()
@@ -233,18 +319,30 @@ impl<S: Snapshot> Book<S> {
                     .ok_or("Turn limit reached: fork a checkpoint")?;
                 head.state.advance(
                     action,
-                    Point {
-                        branch: self.selected,
-                        turn: head.turn,
+                    Event {
+                        id: self.ticket.event(revision),
+                        point: Point {
+                            branch: self.selected,
+                            turn: head.turn,
+                        },
                     },
                 )?;
             }
+            Change::Import(record) => self.import(record, revision)?,
             Change::Save => {
                 let head = self.live(self.selected)?;
                 if self.branches[index].saved(head.turn).is_some() {
                     return Err("Already saved: fork this checkpoint or play another turn".into());
                 }
-                let copy = disk::copy(head)?;
+                let mut copy = disk::copy(head)?;
+                copy.record = Some(Record {
+                    id: self.ticket.event(revision),
+                    point: Point {
+                        branch: self.selected,
+                        turn: head.turn,
+                    },
+                    access,
+                });
                 self.branches[index].checkpoints.push(copy);
             }
             Change::Fork { from, name } => {
@@ -257,12 +355,19 @@ impl<S: Snapshot> Book<S> {
                     .saved(from.turn)
                     .ok_or("Checkpoint missing: save before forking")?;
                 let state = disk::copy(&cut.state)?;
+                let note = cut.note;
                 self.selected = BranchId(self.branches.len() as u64 + 1);
                 self.branches.push(Branch {
                     id: self.selected,
                     name,
                     origin: Origin::Fork(from),
-                    status: Status::Live(Cut { turn: 0, state }),
+                    born: revision,
+                    status: Status::Live(Cut {
+                        turn: 0,
+                        state,
+                        note,
+                        record: None,
+                    }),
                     checkpoints: Vec::new(),
                 });
             }
@@ -275,7 +380,7 @@ impl<S: Snapshot> Book<S> {
                     return Err("Active branch: switch away before deleting it".into());
                 }
                 self.live(id)?.state.can_retire()?;
-                let pinned: std::collections::BTreeSet<_> = self
+                let mut pinned: std::collections::BTreeSet<_> = self
                     .branches
                     .iter()
                     .filter_map(|b| match b.origin {
@@ -283,6 +388,17 @@ impl<S: Snapshot> Book<S> {
                         _ => None,
                     })
                     .collect();
+                for cut in self
+                    .branches
+                    .iter()
+                    .flat_map(|b| b.checkpoints.iter().chain(b.head()))
+                {
+                    if let Some(note) = cut.note
+                        && note.source.point.branch == id
+                    {
+                        pinned.insert(note.source.point.turn);
+                    }
+                }
                 let b = &mut self.branches[id.0 as usize - 1];
                 b.status = Status::Retired;
                 b.checkpoints.retain(|c| pinned.contains(&c.turn));
@@ -296,10 +412,25 @@ impl<S: Snapshot> Book<S> {
 pub struct Session<S> {
     disk: disk::Store,
     book: Book<S>,
+    access: Access,
+    travel: bool,
+    armed: bool,
+    ready: bool,
+    uncertain: bool,
 }
 
 impl<S: Snapshot> Session<S> {
     pub fn create(dir: &Path, name: &str, initial: S) -> Result<Self> {
+        Self::create_if(dir, name, initial, || true)
+    }
+
+    pub fn create_if(
+        dir: &Path,
+        name: &str,
+        initial: S,
+        current: impl Fn() -> bool,
+    ) -> Result<Self> {
+        disk::permitted(&current)?;
         let root = BranchId(1);
         let book = Book {
             format: 1,
@@ -309,26 +440,77 @@ impl<S: Snapshot> Session<S> {
                 revision: 0,
             },
             last_request: None,
+            custody: Custody::default(),
             selected: root,
             branches: vec![Branch {
                 id: root,
                 name: name.into(),
                 origin: Origin::Root,
+                born: 0,
                 status: Status::Live(Cut {
                     turn: 0,
                     state: initial,
+                    record: None,
+                    note: None,
                 }),
                 checkpoints: Vec::new(),
             }],
         };
-        let disk = disk::Store::create(dir, &book)?;
-        Ok(Self { disk, book })
+        let disk = disk::Store::create(dir, &book, &current)?;
+        Ok(Self {
+            disk,
+            book,
+            access: Access::Closed,
+            travel: false,
+            armed: false,
+            ready: false,
+            uncertain: false,
+        })
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
         let disk = disk::Store::open(dir)?;
         let book = disk.read()?;
-        Ok(Self { disk, book })
+        Ok(Self {
+            disk,
+            book,
+            access: Access::Closed,
+            travel: false,
+            armed: false,
+            ready: false,
+            uncertain: false,
+        })
+    }
+
+    pub fn custody(&self) -> &Custody {
+        &self.book.custody
+    }
+    pub fn access(&self) -> Access {
+        self.access
+    }
+    pub fn travel_enabled(&self) -> bool {
+        self.travel && !self.uncertain
+    }
+    pub fn enable_travel(&mut self, enabled: bool) {
+        self.travel = enabled;
+        if !enabled {
+            self.armed = false;
+            self.ready = false;
+        }
+    }
+    pub fn requires_reopen(&self) -> bool {
+        self.uncertain
+    }
+    pub fn controlled(&self) -> bool {
+        !self.uncertain
+            && (!self.custody().bound()
+                || (self.armed && self.custody().controlled() && self.travel))
+    }
+    pub fn spendable(&self) -> bool {
+        self.controlled() && self.custody().spendable()
+    }
+    pub fn ready(&self) -> bool {
+        !self.uncertain && self.ready && self.travel && self.custody().phase() == Phase::Ready
     }
 
     pub fn ticket(&self) -> Ticket {
@@ -346,24 +528,90 @@ impl<S: Snapshot> Session<S> {
 
     /// A lost reply can be retried exactly until another command commits.
     pub fn commit(&mut self, expected: &Ticket, change: Change<S::Action>) -> Result<Outcome> {
+        self.commit_if(expected, change, || true)
+    }
+
+    /// Recheck the caller's independent lease after staging, immediately before publication.
+    pub fn commit_if(
+        &mut self,
+        expected: &Ticket,
+        change: Change<S::Action>,
+        current: impl Fn() -> bool,
+    ) -> Result<Outcome> {
+        disk::permitted(&current)?;
         use sha2::{Digest, Sha256};
+        if self.uncertain {
+            return Err("Checkpoint outcome uncertain: reopen before continuing".into());
+        }
+        if matches!(change, Change::Import(_)) && self.access != Access::Import {
+            return Err("Import denied: enable archive and observation access".into());
+        }
+        if !self.travel && (matches!(change, Change::Travel(_)) || self.custody().bound()) {
+            return Err("Transfer disabled: restore the room permission".into());
+        }
         let request: [u8; 32] =
             Sha256::digest(serde_json::to_vec(&(expected, &change)).map_err(|e| e.to_string())?)
                 .into();
-        let mut next = self.disk.current(&self.book)?;
+        let mut next = self.disk.current(&self.book).inspect_err(|_| {
+            self.uncertain = true;
+            self.access = Access::Closed;
+        })?;
         if expected != &next.ticket {
             if next.last_request == Some(request) {
+                disk::permitted(&current)?;
                 return Ok(Outcome::AlreadyApplied);
             }
             return Err("Stale checkpoint request: refresh the selected branch".into());
         }
-        next.apply(change)?;
+
         next.ticket.revision = expected
             .revision
             .checked_add(1)
             .ok_or("Revision limit reached: start a new family")?;
+        let transfer = match &change {
+            Change::Travel(t) => Some(*t),
+            _ => None,
+        };
+        match transfer {
+            Some(Transfer::Activate) if !self.ready() => {
+                return Err("Stale landing: check the destination again".into());
+            }
+            Some(
+                Transfer::Ready | Transfer::Cancel | Transfer::Acknowledge | Transfer::Activate,
+            ) => (),
+            _ if !self.controlled() => {
+                return Err(
+                    "Input suspended: finish transit and acknowledge the new installation".into(),
+                );
+            }
+            None if self.custody().bound()
+                && matches!(
+                    change,
+                    Change::Select(_) | Change::Delete(_) | Change::Fork { .. }
+                ) =>
+            {
+                return Err(
+                    "Courier owns this family: use travel between existing branches".into(),
+                );
+            }
+            _ => (),
+        }
+        next.apply(change, self.access, next.ticket.revision)?;
         next.last_request = Some(request);
-        self.disk.publish(&self.book, &next)?;
+        if let Err(error) = self.disk.publish(&self.book, &next, &current) {
+            if self.disk.current(&self.book).is_err() {
+                self.uncertain = true;
+                self.access = Access::Closed;
+                return Err(format!(
+                    "Checkpoint outcome uncertain ({error}): reopen before continuing"
+                ));
+            }
+            return Err(error);
+        }
+        if let Some(t) = transfer {
+            self.ready = t == Transfer::Ready;
+            self.armed = next.custody.controlled();
+        }
         self.book = next;
         Ok(Outcome::Applied)
     }

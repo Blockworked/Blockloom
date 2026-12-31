@@ -19,7 +19,14 @@ impl Snapshot for Counter {
         Ok(())
     }
 
-    fn advance(&mut self, delta: u32, _: Point) -> Result<()> {
+    fn landing(&self) -> Result<()> {
+        if self.cells[0] == 13 {
+            return Err("Endpoint blocked: cancel the trip".into());
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, delta: u32, _: Event) -> Result<()> {
         self.pending = delta == 0;
         self.cells[0] += delta;
         Ok(())
@@ -248,8 +255,16 @@ fn crash_writer() {
     };
     let mut game = Game::open(Path::new(&dir)).unwrap();
     let phase = std::env::var("LOOM_CHECKPOINT_TEST_PHASE").unwrap();
+    let change = if let Ok(operation) = std::env::var("LOOM_CHECKPOINT_CUT") {
+        let op = trial(&mut game, &operation);
+        let bytes = serde_json::to_vec(&game.ticket()).unwrap();
+        fs::write(Path::new(&dir).join("retry"), bytes).unwrap();
+        op
+    } else {
+        Change::Play(5)
+    };
     disk::FAULT.set(Box::leak(phase.into_boxed_str()));
-    apply(&mut game, Change::Play(5));
+    apply(&mut game, change);
     panic!("boundary missed");
 }
 
@@ -287,5 +302,410 @@ fn interrupt_real_writer_and_retry_after_two_cold_reads() {
             }
         );
         assert_eq!(game.head().state.cells, [5]);
+    }
+}
+
+#[test]
+fn a_recording_is_not_a_turn_and_a_note_is_not_a_repair() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("world");
+    let mut game = create(&path);
+    game.set_access(Access::Read);
+    apply(&mut game, Change::Save);
+    let read_only = game.recordings().next().unwrap();
+    game.set_access(Access::Import);
+    apply(&mut game, Change::Play(7));
+    apply(&mut game, Change::Save);
+    let event = game.recordings().last().unwrap();
+    apply(&mut game, fork());
+    let mut guessed = event;
+    guessed.id.sequence = 2;
+    let ticket = game.ticket();
+    for denied in [read_only, guessed] {
+        assert!(game.commit(&ticket, Change::Import(denied)).is_err());
+    }
+    assert_eq!(game.inspect(event).unwrap().cells, [7]);
+    game.set_access(Access::Closed);
+    assert!(game.inspect(event).is_err());
+    assert_eq!(game.recordings().count(), 0);
+    assert!(game.commit(&ticket, Change::Import(event)).is_err());
+    game.set_access(Access::Import);
+    apply(&mut game, Change::Import(event));
+    assert_eq!(game.head().state.cells, [0]);
+    let note = game.observation().unwrap();
+    assert_eq!(note.source, event);
+    assert_eq!(note.recipient.branch, CHILD);
+    assert_ne!(event.id, note.id);
+    drop(game);
+    let mut game = Game::open(&path).unwrap();
+    assert!(game.observation().is_none());
+    assert!(game.commit(&ticket, Change::Import(event)).is_err());
+    game.set_access(Access::Import);
+    assert_eq!(
+        game.commit(&ticket, Change::Import(event)),
+        Ok(Outcome::AlreadyApplied)
+    );
+    assert!(game.commit(&game.ticket(), Change::Import(event)).is_err());
+    apply(&mut game, Change::Delete(ROOT));
+    assert_eq!(game.observation(), Some(note));
+    assert_eq!(game.inspect(event).unwrap().cells, [7]);
+    assert_eq!(game.head().state.cells, [0]);
+}
+
+#[test]
+fn equal_numbered_events_are_distinct_across_families() {
+    let tmp = tempfile::tempdir().unwrap();
+    let record = |name| {
+        let mut game = create(&tmp.path().join(name));
+        game.set_access(Access::Import);
+        apply(&mut game, Change::Save);
+        apply(&mut game, fork());
+        let event = game.recordings().next().unwrap();
+        (game, event)
+    };
+    let (mut a, here) = record("a");
+    let (_, elsewhere) = record("b");
+    assert_eq!(here.point, elsewhere.point);
+    assert_eq!(here.id.sequence, elsewhere.id.sequence);
+    assert_ne!(here.id, elsewhere.id);
+    assert!(a.inspect(elsewhere).is_err());
+    assert!(a.commit(&a.ticket(), Change::Import(elsewhere)).is_err());
+    apply(&mut a, Change::Import(here));
+    assert_eq!(a.observation().unwrap().source, here);
+    let mut changed = disk::copy(&a.book).unwrap();
+    let Status::Live(cut) = &mut changed.branches[1].status else {
+        unreachable!()
+    };
+    cut.note.as_mut().unwrap().recipient.turn = 0;
+    assert!(changed.validate().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_the_locked_marker_cannot_give_two_writers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("room");
+    let mut first = create(&path);
+    let marker = path.join("family");
+    let moved = path.join("held");
+    fs::rename(&marker, &moved).unwrap();
+    fs::copy(&moved, &marker).unwrap();
+    let mut next = Game::open(&path).unwrap();
+    let before = fs::read(path.join("heads")).unwrap();
+    assert!(first.commit(&first.ticket(), Change::Save).is_err());
+    assert_eq!(fs::read(path.join("heads")).unwrap(), before);
+    apply(&mut next, Change::Save);
+}
+
+const DEPART: Transfer = Transfer::Depart {
+    from: Point {
+        branch: CHILD,
+        turn: 0,
+    },
+    to: START,
+};
+
+fn operation(name: &str) -> Change<u32> {
+    use Transfer::*;
+    match name {
+        "fork" => fork(),
+        "delete" => Change::Delete(ROOT),
+        "bind" => Change::Travel(Bind),
+        "depart" => Change::Travel(DEPART),
+        "ready" => Change::Travel(Ready),
+        "activate" => Change::Travel(Activate),
+        "cancel" => Change::Travel(Cancel),
+        "ack" => Change::Travel(Acknowledge),
+        "spend" => Change::Travel(Spend),
+        _ => unreachable!(),
+    }
+}
+
+fn trial(game: &mut Game, name: &str) -> Change<u32> {
+    game.enable_travel(true);
+    if !matches!(name, "fork" | "delete" | "bind") {
+        apply(game, operation("bind"));
+        if name != "depart" {
+            apply(game, operation("depart"));
+            if name != "ready" && name != "cancel" {
+                apply(game, operation("ready"));
+                if name != "activate" {
+                    apply(game, operation("activate"));
+                    if name == "spend" {
+                        apply(game, operation("ack"));
+                    }
+                }
+            }
+        }
+    }
+    operation(name)
+}
+
+#[test]
+fn terminate_at_every_publish_boundary_of_each_custody_phase_and_root_change() {
+    for op in [
+        "fork", "delete", "bind", "depart", "ready", "activate", "cancel", "ack", "spend",
+    ] {
+        for boundary in ["partial", "synced", "published", "durable"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("trip");
+            let mut game = create(&dir);
+            apply(&mut game, Change::Save);
+            apply(&mut game, fork());
+            drop(game);
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "checkpoint::tests::crash_writer"])
+                .env("LOOM_CHECKPOINT_TEST_CHILD", &dir)
+                .env("LOOM_CHECKPOINT_CUT", op)
+                .env("LOOM_CHECKPOINT_TEST_PHASE", boundary)
+                .output()
+                .unwrap();
+            assert_eq!(
+                status.status.code(),
+                Some(73),
+                "{op} {boundary}: {status:?}"
+            );
+            let ticket: Ticket =
+                serde_json::from_slice(&fs::read(dir.join("retry")).unwrap()).unwrap();
+            let committed = matches!(boundary, "published" | "durable");
+            let bytes = fs::read(dir.join("heads")).unwrap();
+            for _ in 0..2 {
+                let mut game = Game::open(&dir).unwrap();
+                assert_eq!(
+                    game.ticket().revision,
+                    ticket.revision + u64::from(committed)
+                );
+                assert_eq!(game.controlled(), !game.custody().bound());
+                assert!(!game.ready());
+                assert_eq!(game.custody().spent(), op == "spend" && committed);
+                if committed {
+                    if game.custody().bound() {
+                        assert!(game.commit(&ticket, operation(op)).is_err());
+                    }
+                    game.enable_travel(true);
+                    assert_eq!(
+                        game.commit(&ticket, operation(op)),
+                        Ok(Outcome::AlreadyApplied)
+                    );
+                    assert!(game.commit(&ticket, Change::Save).is_err());
+                    assert_eq!(game.controlled(), !game.custody().bound());
+                    assert!(!game.ready());
+                }
+                assert_eq!(fs::read(dir.join("heads")).unwrap(), bytes);
+            }
+            if !committed {
+                let mut game = Game::open(&dir).unwrap();
+                game.enable_travel(true);
+                if matches!(op, "depart" | "activate" | "spend") {
+                    assert!(game.commit(&ticket, operation(op)).is_err());
+                    apply(
+                        &mut game,
+                        operation(if op == "activate" { "ready" } else { "ack" }),
+                    );
+                    assert!(game.commit(&ticket, operation(op)).is_err());
+                }
+                apply(&mut game, operation(op));
+                assert_eq!(game.custody().spent(), op == "spend");
+            }
+        }
+    }
+}
+
+#[test]
+fn stale_endpoint_failed_arrival_revocation_and_cancel_preserve_one_entitlement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("trip");
+    let mut game = create(&dir);
+    game.enable_travel(true);
+    assert!(game.commit(&game.ticket(), operation("bind")).is_err());
+    apply(&mut game, Change::Save);
+    apply(&mut game, Change::Play(13));
+    apply(&mut game, fork());
+    assert!(game.commit(&game.ticket(), operation("bind")).is_err());
+    apply(&mut game, fork());
+    apply(&mut game, Change::Select(CHILD));
+    apply(&mut game, operation("bind"));
+    let old = game.ticket();
+    assert!(game.commit(&old, operation("depart")).is_err());
+    let Transfer::Depart { from, .. } = DEPART else {
+        unreachable!()
+    };
+    apply(
+        &mut game,
+        Change::Travel(Transfer::Depart {
+            from,
+            to: Point { turn: 1, ..START },
+        }),
+    );
+    assert_eq!(game.custody().holder(), None);
+    let pending = fs::read(dir.join("heads")).unwrap();
+    for blocked in [
+        operation("ready"),
+        operation("activate"),
+        operation("spend"),
+        operation("ack"),
+        Change::Save,
+        Change::Play(1),
+        Change::Delete(ROOT),
+        Change::Select(ROOT),
+        fork(),
+    ] {
+        assert!(game.commit(&game.ticket(), blocked).is_err());
+    }
+    game.enable_travel(false);
+    assert!(game.commit(&game.ticket(), operation("cancel")).is_err());
+    drop(game);
+    assert_eq!(fs::read(dir.join("heads")).unwrap(), pending);
+    let mut game = Game::open(&dir).unwrap();
+    assert!(!game.controlled());
+    game.enable_travel(true);
+    apply(&mut game, operation("cancel"));
+    assert_eq!(game.custody().holder(), Some(CHILD));
+    assert!(!game.controlled());
+    apply(&mut game, operation("ack"));
+    assert!(game.controlled() && game.custody().spendable());
+    let ticket = game.ticket();
+    apply(&mut game, operation("spend"));
+    assert_eq!(
+        game.commit(&ticket, operation("spend")),
+        Ok(Outcome::AlreadyApplied)
+    );
+    assert!(game.commit(&game.ticket(), operation("spend")).is_err());
+    assert!(!game.custody().spendable());
+}
+
+#[test]
+fn lost_reply_after_activation_disarms_the_old_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("room");
+    let mut game = create(&path);
+    apply(&mut game, Change::Save);
+    apply(&mut game, fork());
+    let activate = trial(&mut game, "activate");
+    let ticket = game.ticket();
+    disk::FAULT.set("late");
+    assert!(
+        game.commit(&ticket, activate)
+            .unwrap_err()
+            .contains("uncertain")
+    );
+    disk::FAULT.set("");
+    assert!(game.requires_reopen() && !game.ready() && !game.controlled());
+    assert!(game.commit(&ticket, operation("cancel")).is_err());
+    drop(game);
+    let mut reopened = Game::open(&path).unwrap();
+    reopened.enable_travel(true);
+    assert_eq!(reopened.custody().phase(), Phase::Activated);
+    assert_eq!(reopened.custody().holder(), Some(ROOT));
+    assert_eq!(
+        reopened.commit(&ticket, operation("activate")),
+        Ok(Outcome::AlreadyApplied)
+    );
+    assert!(!reopened.controlled());
+    apply(&mut reopened, operation("ack"));
+    assert!(reopened.controlled());
+}
+
+#[test]
+fn near_quota_preserves_transit_and_reserves_a_fresh_baseline_ack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("family");
+    let mut game = create(&dir);
+    apply(&mut game, Change::Save);
+    apply(&mut game, fork());
+    let ready = trial(&mut game, "ready");
+    let before = fs::read(dir.join("heads")).unwrap();
+    let old_limit = disk::WRITE_LIMIT.replace(16);
+    assert!(game.commit(&game.ticket(), ready).is_err());
+    assert_eq!(game.custody().phase(), Phase::Transit);
+    assert_eq!(fs::read(dir.join("heads")).unwrap(), before);
+    disk::WRITE_LIMIT.set(before.len() as u64 + 512);
+    apply(&mut game, operation("ready"));
+    apply(&mut game, operation("activate"));
+    apply(&mut game, operation("ack"));
+    drop(game);
+    let mut reopened = Game::open(&dir).unwrap();
+    reopened.enable_travel(true);
+    apply(&mut reopened, operation("ack"));
+    apply(&mut reopened, operation("spend"));
+    assert!(
+        reopened
+            .commit(&reopened.ticket(), Change::Play(1))
+            .unwrap_err()
+            .contains("reserve")
+    );
+    assert!(reopened.custody().spent());
+    disk::WRITE_LIMIT.set(old_limit);
+}
+
+#[test]
+fn lost_permission_after_staging_never_grants_a_note_or_control() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("family");
+    let mut game = create(&dir);
+    game.set_access(Access::Import);
+    apply(&mut game, Change::Save);
+    let record = game.recordings().next().unwrap();
+    apply(&mut game, fork());
+    let denied = |game: &mut Game, ticket: &Ticket, op| {
+        let before = fs::read(dir.join("heads")).unwrap();
+        let once = std::cell::Cell::new(true);
+        let result = game.commit_if(ticket, op, || once.replace(false));
+        assert!(result.unwrap_err().contains("permission changed"));
+        assert_eq!(fs::read(dir.join("heads")).unwrap(), before);
+        assert!(!game.requires_reopen());
+    };
+    let ticket = game.ticket();
+    denied(&mut game, &ticket, Change::Import(record));
+    assert!(game.observation().is_none());
+    assert_eq!(game.ticket(), ticket);
+    let ack = trial(&mut game, "ack");
+    let ticket = game.ticket();
+    denied(&mut game, &ticket, ack);
+    assert!(!game.controlled());
+    assert_eq!(game.ticket(), ticket);
+    apply(&mut game, operation("ack"));
+    assert!(game.controlled());
+    denied(&mut game, &ticket, operation("ack"));
+    let incomplete = tmp.path().join("new");
+    let once = std::cell::Cell::new(true);
+    assert!(
+        Game::create_if(
+            &incomplete,
+            "New",
+            Counter {
+                cells: vec![0],
+                pending: false
+            },
+            || once.replace(false)
+        )
+        .is_err()
+    );
+    assert!(!incomplete.join("heads").exists());
+    assert!(Game::open(&incomplete).is_err());
+}
+
+#[test]
+fn ready_and_activated_require_an_admissible_destination_on_reopen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut game = create(&tmp.path().join("journey"));
+    apply(&mut game, Change::Save);
+    apply(&mut game, fork());
+    let activate = trial(&mut game, "activate");
+    for operation in [None, Some(activate)] {
+        if let Some(change) = operation {
+            apply(&mut game, change);
+        }
+        let mut bad = disk::copy(&game.book).unwrap();
+        for branch in &mut bad.branches {
+            let Status::Live(head) = &mut branch.status else {
+                unreachable!()
+            };
+            head.state.cells[0] = 13;
+            for saved in &mut branch.checkpoints {
+                saved.state.cells[0] = 13;
+            }
+        }
+        assert!(bad.validate().unwrap_err().contains("blocked"));
     }
 }

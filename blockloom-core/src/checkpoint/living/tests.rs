@@ -16,7 +16,7 @@ impl Snapshot for Supply {
         self.0.validate()
     }
 
-    fn advance(&mut self, (): (), _: Point) -> Result<(), String> {
+    fn advance(&mut self, (): (), _: crate::checkpoint::Event) -> Result<(), String> {
         self.0.advance()
     }
 

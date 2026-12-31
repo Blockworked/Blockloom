@@ -48,6 +48,20 @@ heads, saved turns and the latest retry receipt together. A deleted parent
 loses its head but keeps its name, ancestry and referenced turns. Invalid
 history blocks open and writes. Recovery never chooses a staging file.
 
+A room is opt-in. The guarded systems object stores `scripts` and
+`checkpoint` together. Old readers expecting a list or a simulation graph
+must reject this shape. A project with both a simulation graph and a room
+is invalid. Ordinary projects keep the old list and omission rules.
+
+Branch birth, saved recording, payout, observation import and custody
+transitions have distinct accepted revisions in one family. A marked cut
+is located by its family, branch and local turn. Display names can repeat.
+A recording seals the read and import grants at that event. An observation
+retains its source recording and recipient turn. Validation checks all
+live and retired ancestry and pinned recordings on read and again before
+publication. A fresh ticket fences every change. Only the last exact
+request can be retried for its old result, with current permission.
+
 ## Checking a checkout
 
 `blockloom_core::checkout::validate` reads the saved folder without calling
