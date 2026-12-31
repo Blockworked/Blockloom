@@ -804,3 +804,8 @@ Material has a New finish page and one page per saved slot. Apply commits
 the draft as a component edit. Material asset can copy just the finish list
 from a saved surface, replacing the destination list while keeping its maps
 and PBR controls. Use Game for a lit preview. Graph preview is unlit.
+A CPU strip on each finish page samples the tint for a smooth plane at
+a 30 degree view angle with the lamp moving horizontally. The slot
+buttons read unique material names from bounded project glTF/GLB files.
+Reimport rereads the linked material, retains local overrides and submits
+one normal undoable component edit to the selected actor.

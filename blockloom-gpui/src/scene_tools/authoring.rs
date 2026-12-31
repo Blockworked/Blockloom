@@ -9,6 +9,7 @@ use std::path::Path;
 
 #[derive(Default)]
 pub(super) struct Tools {
+    slots: Vec<String>,
     glow: Option<Entity<StitchControl>>,
     shader: Option<Result<(), String>>,
     check: Option<Task<()>>,
@@ -102,6 +103,13 @@ impl Form {
         self.authoring.confirm_apply = false;
         self.authoring.swatches = None;
         let p = &self.sheet.pages[page];
+        self.authoring.slots.clear();
+        if p.fields.iter().any(|f| f.path.starts_with("/_finishes/"))
+            && let Some(Visual::Model { path, .. }) = &self.sheet.look
+            && let Ok(bytes) = crate::assets::thumbnails::source(&self.folder, path)
+        {
+            self.authoring.slots = slot_names(&bytes).unwrap_or_default();
+        }
         if p.name == normals::TITLE && self.sheet.drafts[page][0].is_empty() {
             self.sheet.drafts[page][0] = self.sheet.default_height_image();
         }
@@ -297,5 +305,126 @@ mod tests {
         assert!(check(root, "motion.wesl", true).is_err());
         assert!(check(root, "../motion.wesl", true).is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "fn broken(");
+    }
+}
+
+// Treat names as hints. The loaded primitives decide what can actually draw.
+fn slot_names(data: &[u8]) -> Option<Vec<String>> {
+    let json = if data.starts_with(b"glTF") {
+        let size = u32::from_le_bytes(data.get(12..16)?.try_into().ok()?) as usize;
+        data.get(20..20usize.checked_add(size)?)?
+    } else {
+        data
+    };
+    let model: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let mut names = std::collections::BTreeMap::new();
+    for m in model["materials"].as_array()? {
+        if let Some(name) = m["name"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.trim() == *s)
+        {
+            *names.entry(name.to_owned()).or_insert(0) += 1;
+        }
+    }
+    Some(
+        names
+            .into_iter()
+            .filter_map(|(k, v)| (v == 1).then_some(k))
+            .collect(),
+    )
+}
+
+impl Form {
+    pub(super) fn slot_choices(&self, i: usize, cx: &Context<Self>) -> Div {
+        let mut row = div().flex().flex_none().flex_wrap().gap_1();
+        for (j, name) in self.authoring.slots.iter().enumerate() {
+            let value = name.clone();
+            row = row.child(
+                div()
+                    .id(("finish-slot", j))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .px_2()
+                    .py_1()
+                    .bg(self.kit.c("hover"))
+                    .child(name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sheet.drafts[this.page][i] = value.clone();
+                        this.controls[i].update(cx, |v, cx| v.set_text(&value, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        row
+    }
+
+    pub(super) fn finish_strip(&self) -> Option<Div> {
+        let page = &self.sheet.pages[self.page];
+        let prefix = page.fields.first()?.path.strip_suffix("/keep")?;
+        let value = |key: &str| self.sheet.draft(&format!("{prefix}/{key}"));
+        let num = |key: &str| value(key).parse::<f32>().ok().filter(|x| x.is_finite());
+        let (strength, angle, grain, light, mid) = (
+            num("strength")?,
+            num("angle")?.to_radians(),
+            num("grain")?,
+            num("lighting")?,
+            num("midpoint")?.clamp(0.05, 0.95),
+        );
+        let colors = [
+            super::model::swatch(value("low"))?,
+            super::model::swatch(value("middle"))?,
+            super::model::swatch(value("high"))?,
+        ];
+        let mut bar = div().flex().flex_none().h(px(22.)).w_full();
+        let v = 30f32.to_radians();
+        for i in 0..48 {
+            let l = (-80. + 160. * i as f32 / 47.).to_radians();
+            let h = (v + l) * 0.5;
+            let sep = 1. - v.cos() * (1. - light) - (v - h).cos() * light;
+            let d = angle.cos() * (v.sin() * (1. - light) + h.sin() * light);
+            let t = (1. - grain) * sep + grain * (3. * d * d).min(1.);
+            let (a, b, w) = if t < mid {
+                (0, 1, t / mid)
+            } else {
+                (1, 2, (t - mid) / (1. - mid))
+            };
+            let mut result = 0u32;
+            for shift in [16u32, 8, 0] {
+                let channel = |idx: usize| {
+                    let c = ((colors[idx] >> shift) & 255) as f32 / 255.;
+                    if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                let x = (1. - strength + strength * ((1. - w) * channel(a) + w * channel(b)))
+                    .clamp(0., 1.);
+                let c = if x <= 0.0031308 {
+                    12.92 * x
+                } else {
+                    1.055 * x.powf(1. / 2.4) - 0.055
+                };
+                result |= ((255. * c).round() as u32) << shift;
+            }
+            bar = bar.child(div().flex_1().h_full().bg(rgb(result)));
+        }
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(bar)
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(self.kit.c("textDim"))
+                        .child("Tint only, smooth plane at 30°. Lamp from -80° to 80°."),
+                ),
+        )
     }
 }

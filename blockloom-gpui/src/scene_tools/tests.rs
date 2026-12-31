@@ -311,3 +311,87 @@ fn finish_edits_keep_base_and_reset_without_residue() {
     edit(&mut reopened, "/_finishes/0/keep", "false");
     assert_eq!(reopened.data().unwrap(), sheet.source);
 }
+
+#[test]
+fn finish_asset_workflow() {
+    use super::operations::Operation::*;
+    const CHILD: &str = "BLOCKLOOM_FINISH_TEST";
+    let Some(dir) = std::env::var_os(CHILD) else {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, temp.path())
+            .env("HOME", temp.path())
+            .env("BLOCKLOOM_DATA_DIR", temp.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let root = std::path::Path::new(&dir);
+    let backend = Backend::start(AppHandle::new(|_| {}));
+    let run = |name: &str, args: Value| {
+        backend
+            .dispatch(name, args)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    run(
+        "create_project",
+        json!({"name":"Lustre","mode":"ThreeD","location":root}),
+    );
+    run("add_actor", json!({"name":"Pot","shape":"Sphere"}));
+    let sheet = || Sheet::new("editor.material", &run("get_state", json!({}))).unwrap();
+    let set = |path: &str, value: &str| {
+        let mut s = sheet();
+        edit(&mut s, path, value);
+        let (name, args) = s.command(s.data().unwrap()).unwrap();
+        run(name, args);
+    };
+    let action = |op, path: &str| {
+        let mut s = sheet();
+        let i = s
+            .pages
+            .iter()
+            .position(|p| p.actions.contains(&op))
+            .unwrap();
+        if !path.is_empty() {
+            edit(&mut s, "/_tool/path", path);
+        }
+        let (name, args) = s.operation(i, op, s.data().unwrap()).unwrap();
+        if name == super::linked::COMMAND {
+            super::linked::dispatch(&backend, args).unwrap()
+        } else {
+            run(name, args)
+        }
+    };
+    set("/_finishes/0/keep", "true");
+    let asset = action(SaveMaterial, "");
+    let path = asset.as_str().unwrap();
+    set("/material/roughness", "0.25");
+    let folder = root.join("Lustre");
+    let mut file = blockloom_core::material_asset::read(&folder, path).unwrap();
+    file.finishes[0].high = "#8ccddd".into();
+    blockloom_core::material_asset::write(&folder, path, &file).unwrap();
+    action(ReloadMaterial, "");
+    let high = || sheet().source["material"]["finishes"][0]["high"].clone();
+    assert_eq!(high(), "#8ccddd");
+    assert_eq!(sheet().source["material"]["roughness"], 0.25);
+    run("add_actor", json!({"name":"Tile","shape":"Cuboid"}));
+    set("/material/metallic", "0.75");
+    action(CopyFinishes, path);
+    assert_eq!(high(), "#8ccddd");
+    assert_eq!(sheet().source["material"]["metallic"], 0.75);
+    run("undo", json!({}));
+    assert!(high().is_null());
+    run("redo", json!({}));
+    assert_eq!(high(), "#8ccddd");
+    assert_ne!(action(SaveMaterial, ""), asset);
+    let id = run("get_state", json!({}))["selected_actor"].clone();
+    run("save_project", json!({}));
+    run("close_project", json!({}));
+    run("open_project", json!({"path":folder}));
+    let mut state = run("get_state", json!({}));
+    state["selected_actor"] = id;
+    let cold = Sheet::new("editor.material", &state).unwrap();
+    assert_eq!(cold.source["material"]["finishes"][0]["high"], "#8ccddd");
+}

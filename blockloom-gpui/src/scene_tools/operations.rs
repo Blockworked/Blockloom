@@ -13,6 +13,7 @@ pub(super) enum Operation {
     LinkMaterial,
     RevertMaterial,
     UnlinkMaterial,
+    ReloadMaterial,
     LinkLighting,
     UnlinkLighting,
     AddLayer,
@@ -33,6 +34,7 @@ impl Operation {
             LinkMaterial => "Use material",
             RevertMaterial => "Revert all overrides",
             UnlinkMaterial => "Unlink",
+            ReloadMaterial => "Reimport",
             LinkLighting => "Use lighting",
             UnlinkLighting => "Detach",
             Import => "Replace heights",
@@ -63,7 +65,7 @@ pub(super) fn add_pages(target: &str, data: &Value, existing: bool, pages: &mut 
                 {
                     buttons.extend([ApplyMaterial, RevertMaterial]);
                 }
-                buttons.push(UnlinkMaterial);
+                buttons.extend([ReloadMaterial, UnlinkMaterial]);
                 format!(
                     "Linked to {path}. Revert removes this actor’s overrides. Unlink keeps its current appearance."
                 )
@@ -177,7 +179,7 @@ impl Sheet {
             }
             SaveMaterial => ("create_material_asset", target),
             LinkMaterial => ("assign_material", json!({"actorId":actor,"path":path})),
-            ApplyMaterial | RevertField(_) | RevertMaterial => {
+            ReloadMaterial | ApplyMaterial | RevertField(_) | RevertMaterial => {
                 let key = if let RevertField(i) = op {
                     Some(
                         data["source"]["overrides"][i]
@@ -192,7 +194,7 @@ impl Sheet {
                     super::linked::COMMAND,
                     json!({
                         "actorId":actor, "scene":self.scene, "project":self.project_path,
-                        "before":data, "apply":op == ApplyMaterial, "path":key
+                        "before":data,"reload":op==ReloadMaterial, "apply":op == ApplyMaterial, "path":key
                     }),
                 )
             }
