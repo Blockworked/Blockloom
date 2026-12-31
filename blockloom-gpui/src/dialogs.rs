@@ -96,6 +96,8 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Commands,
     #[cfg(not(target_arch = "wasm32"))]
+    Creatures(Entity<crate::creatures::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     Layout(Entity<crate::layout::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
     Mcp(Entity<crate::mcp_ui::Panel>),
@@ -125,6 +127,7 @@ impl Modal {
         let size = match &self.content {
             Content::Art(_) => crate::assets::Art::size(window),
             Content::Simulation(_) => crate::simulation::Panel::size(window),
+            Content::Creatures(_) => crate::creatures::size(window),
             Content::Layout(_) => crate::layout::size(window),
             _ => return,
         };
@@ -139,6 +142,13 @@ impl Modal {
 
     pub(super) fn is_art(&self, source: &Entity<crate::assets::Art>) -> bool {
         matches!(&self.content, Content::Art(body) if body == source)
+    }
+
+    pub(super) fn creatures(&self) -> Option<&Entity<crate::creatures::Panel>> {
+        match &self.content {
+            Content::Creatures(form) => Some(form),
+            _ => None,
+        }
     }
 
     pub(super) fn layout(&self) -> Option<&Entity<crate::layout::Panel>> {
@@ -340,6 +350,8 @@ impl Editor {
                     (_, Content::Simulation(panel)) => {
                         panel.update(cx, |panel, cx| panel.cancel(cx))
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::Creatures(form)) if form.read(cx).applying() => {}
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Layout(form)) if form.read(cx).applying() => {}
                     #[cfg(not(target_arch = "wasm32"))]

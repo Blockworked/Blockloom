@@ -8,6 +8,7 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
+    Creature(u64, Result<Value, String>),
     Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
     Machines(u64, Result<Value, String>),
@@ -351,6 +352,25 @@ pub fn start(
                         worker.cancel(id);
                     }
                     let _ = backend.dispatch("layout_cancel", args);
+                }
+                Ok(("creature_cancel", args)) => {
+                    let _ = backend.dispatch("creature_cancel", args);
+                }
+                Ok((
+                    cmd @ ("creature_status" | "creature_preview" | "creature_apply"),
+                    mut args,
+                )) => {
+                    if let Some(id) = args
+                        .as_object_mut()
+                        .and_then(|m| m.remove("_creature"))
+                        .and_then(|v| v.as_u64())
+                    {
+                        let result = backend.dispatch(cmd, args);
+                        if cmd == "creature_apply" && result.is_ok() {
+                            copied = None;
+                        }
+                        panel = Some(PanelReply::Creature(id, result));
+                    }
                 }
                 Ok((
                     cmd @ ("layout_status" | "layout_analyze" | "layout_preview" | "layout_apply"),
