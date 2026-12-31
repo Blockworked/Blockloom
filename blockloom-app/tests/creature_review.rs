@@ -109,6 +109,7 @@ fn accepted_graph_reopens_and_only_a_current_review_can_publish() {
     let plain = project::default_projects_dir().join("No recipe");
     assert!(project::read_project_dir(&plain).is_ok());
     assert!(!plain.join("recipe.json").exists());
+    single_parts(&b);
 }
 fn check_surface(b: &Backend, dir: &Path) {
     let old = project::read_project_dir(dir).unwrap();
@@ -181,12 +182,73 @@ fn check_surface(b: &Backend, dir: &Path) {
         .join("assets/creatures")
         .read_dir()
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+        .map(|entry| entry.unwrap().path())
+        .find(|file| file.extension().is_some_and(|e| e == "png"))
+        .unwrap();
     fs::write(&asset, b"manual change").unwrap();
     assert!(apply(&r, &p, &art).is_err());
     assert!(b.dispatch("creature_kit_status", json!({})).is_err());
     assert_eq!(fs::read(&asset).unwrap(), b"manual change");
+}
+
+fn single_parts(b: &Backend) {
+    use blockloom_core::creature_kit::{Rig, appearance::Edition, surface::Book};
+    for profile in ["Smooth", "Cubic", "Planar"] {
+        let start = json!({"name":format!("Seed {profile}"),"function":"Support","profile":profile,"diameter":140});
+        let r = run(
+            b,
+            "creature_kit_status",
+            json!({"expectedProject":"","template":start}),
+        );
+        let review = &r["review"];
+        assert_eq!(r["surfaces"], true);
+        let mut art = r["family"].clone();
+        let mut wrong = art.clone();
+        wrong["family"] = json!("another");
+        assert!(
+            b.dispatch(
+                "creature_kit_preview",
+                json!({"review":review,"family":wrong})
+            )
+            .is_err()
+        );
+        let step = if profile == "Planar" { 30 } else { 3 };
+        art["parts"]["part/1"]["stencil"] = json!({"points":[[-step,0],[0,step],[step,0],[0,-step]],"ink":[255,233,184],"locked":true});
+        let checked = run(
+            b,
+            "creature_kit_preview",
+            json!({"review":review,"family":art}),
+        );
+        let copy = run(
+            b,
+            "creature_kit_apply",
+            json!({"review":review,"family":art,"token":checked["token"]}),
+        );
+        let dir = Path::new(copy["path"].as_str().unwrap());
+        let index = Edition::current(dir).unwrap();
+        let record: Rig = serde_json::from_slice(&fs::read(dir.join("rig.json")).unwrap()).unwrap();
+        assert_eq!(checked["cost"]["kit"], json!(index.key()));
+        let key = record.reference("part/1").unwrap();
+        assert_eq!(checked["cost"]["parts"]["part/1"], json!(key));
+        let accepted = project::read_project_dir(dir).unwrap();
+        assert_eq!(
+            accepted
+                .actor(&key.resolve(&record).unwrap().actor)
+                .unwrap()
+                .visual()
+                .unwrap(),
+            index.visual(&key).unwrap()
+        );
+        run(b, "close_project", json!({}));
+        run(b, "open_project", json!({"path":dir}));
+        let reopened = run(b, "creature_kit_status", json!({"expectedProject":dir}));
+        let actual: Book = serde_json::from_value(art).unwrap();
+        assert_eq!(reopened["family"], json!(actual));
+        assert!(actual.parts["part/1"].stencil.as_ref().unwrap().locked);
+        assert!(
+            b.dispatch("creature_kit_status", json!({"template":start}))
+                .is_err()
+        );
+        run(b, "close_project", json!({}));
+    }
 }

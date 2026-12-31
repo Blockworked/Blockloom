@@ -4,7 +4,7 @@ mod stage;
 mod surfaces;
 mod view;
 use crate::{Editor, backend::Command, dialogs::Content, frame};
-use blockloom_core::creature_kit::family::Family;
+use blockloom_core::creature_kit::{Function, Profile, family::Family, surface::Template};
 use blockstitch_gpui::{
     controls::{ControlEvent, Kit, StitchControl},
     popups::StitchDialog,
@@ -40,6 +40,7 @@ enum FieldId {
 }
 enum Request {
     Load(String),
+    Template(Template),
     Preview(Value),
     Apply,
 }
@@ -60,6 +61,7 @@ pub(super) struct Panel {
     ready: Option<(Value, String, String)>,
     paint: Option<surfaces::Paint>,
     paint_mode: bool,
+    template: Template,
     error: String,
     started: Instant,
     stopped: Option<f32>,
@@ -167,6 +169,12 @@ impl Panel {
             ready: None,
             paint: None,
             paint_mode: false,
+            template: Template {
+                name: String::new(),
+                profile: Profile::Smooth,
+                function: Function::Body,
+                diameter: 140,
+            },
             error: String::new(),
             started: Instant::now(),
             stopped: None,
@@ -226,6 +234,10 @@ impl Panel {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut args = json!({"_creature_kit":id,"review":self.review});
         let cmd = match &request {
+            Request::Template(start) => {
+                args = json!({"_creature_kit":id,"expectedProject":"","template":start});
+                "creature_kit_status"
+            }
             Request::Load(path) => {
                 args =
                     json!({"_creature_kit":id,"expectedProject":path,"surfaces":self.paint_mode});
@@ -269,7 +281,7 @@ impl Panel {
                 .ok_or("Missing review data: reopen Creature kit")
         };
         match request {
-            Request::Load(_) => {
+            Request::Load(_) | Request::Template(_) => {
                 self.review = string("review")?;
                 self.copy = value["copy"] == true;
                 if value["surfaces"] == true {
@@ -289,6 +301,7 @@ impl Panel {
                 }
                 self.ready = Some((f, string("token")?, string("path")?));
                 if let Some(p) = &mut self.paint {
+                    p.copied = false;
                     p.cost = value["cost"].clone();
                 }
                 self.page = Page::Review;

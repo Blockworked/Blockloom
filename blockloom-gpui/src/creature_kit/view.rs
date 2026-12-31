@@ -82,6 +82,71 @@ impl Panel {
             .child(div().w(px(54.)).text_center().child(format!("{value} px")))
             .child(button(1))
     }
+    fn new_family(&self, cx: &Context<Self>) -> Div {
+        let family=stack().child(title("Build a family")).child(self.caption(
+            "Start with an anchor, then attach plates, an eye and a grip. Select parts in the preview to edit them."));
+        if self.copy || !self.draft.family.parts.is_empty() {
+            return family;
+        }
+        let start = &self.template;
+        let step = |delta: i32| {
+            let more = delta > 0;
+            self.button(
+                if more {
+                    "more-diameter"
+                } else {
+                    "less-diameter"
+                },
+                if more { "+" } else { "-" },
+                false,
+                true,
+            )
+            .aria_label(if more {
+                "Increase diameter"
+            } else {
+                "Decrease diameter"
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let t = &mut this.template;
+                let lo = if t.profile == Profile::Cubic { 100 } else { 10 };
+                let hi = if t.profile == Profile::Planar {
+                    360
+                } else {
+                    2000
+                };
+                t.diameter = (i32::from(t.diameter) + delta).clamp(lo, hi) as u16;
+                cx.notify();
+            }))
+        };
+        let unit = if start.profile == Profile::Planar {
+            "px"
+        } else {
+            "mm"
+        };
+        family.child(title("Single part"))
+            .child(self.caption("Use the family name for a reusable visual. Start with a round shape and edit its sections and markings."))
+            .child(row().children([(Profile::Smooth,"Smooth"),(Profile::Cubic,"Cubic"),(Profile::Planar,"Paper")].map(|(mode,label)|
+                self.button(label,label,mode==start.profile,true).on_click(cx.listener(move|this,_,_,cx|{
+                    let t=&mut this.template;
+                    t.profile=mode;
+                    if mode==Profile::Cubic{t.diameter=t.diameter.max(100)}
+                    if mode==Profile::Planar{t.diameter=t.diameter.min(360)}
+                    cx.notify();
+                })))))
+            .child(row().children([(Function::Body,"Body"),(Function::Support,"Support"),(Function::Limb,"Limb"),(Function::Contact,"Contact")].map(|(role,label)|
+                self.button(label,label,role==start.function,true).on_click(cx.listener(move|this,_,_,cx|{
+                    this.template.function=role;
+                    cx.notify();
+                })))))
+            .child(row().child("Diameter").child(div().flex_1()).child(step(-10))
+                .child(format!("{} {unit}",start.diameter)).child(step(10)))
+            .child(self.button("start-part","Shape this part",false,self.pending.is_none()).on_click(cx.listener(|this,_,_,cx|{
+                let mut spec=this.template.clone();
+                spec.name=this.draft.family.name.clone();
+                this.request(Request::Template(spec),cx);
+            })))
+    }
+
     fn parts_list(&self, cx: &Context<Self>) -> Div {
         let d = &self.draft;
         let choose = self.page == Page::Variation;
@@ -569,6 +634,7 @@ impl Panel {
         let text = if let Some((_, r)) = &self.pending {
             match r {
                 Request::Load(_) => "Reading project...",
+                Request::Template(_) => "Preparing part...",
                 Request::Preview(_) => "Checking parts and blocks...",
                 Request::Apply => "Saving project...",
             }
@@ -619,11 +685,15 @@ impl Render for Panel {
             .text_size(px(13.))
             .child(self.header(cx));
         if !self.review.is_empty() {
-            let panel=match self.page {
-                Page::Parts=>self.draft.focus().map(|p|self.inspector(p,cx)).unwrap_or_else(||stack().child(title("Build a family")).child(self.caption("Start with a fixed anchor. Select a part, then attach plates, an eye and a sliding grip. Click a part in the preview to edit its face or joint."))),
-                Page::Action=>self.action_page(cx),
-                Page::Variation=>self.variations(cx),
-                Page::Review=>self.review(),
+            let panel = match self.page {
+                Page::Parts => self
+                    .draft
+                    .focus()
+                    .map(|p| self.inspector(p, cx))
+                    .unwrap_or_else(|| self.new_family(cx)),
+                Page::Action => self.action_page(cx),
+                Page::Variation => self.variations(cx),
+                Page::Review => self.review(),
             };
             let wide = width >= 814.;
             let preview_width = if wide {

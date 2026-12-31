@@ -7,6 +7,8 @@ mod paint;
 mod panels;
 mod raster;
 mod sweep;
+mod template;
+pub use template::Template;
 #[cfg(test)]
 mod tests;
 
@@ -122,10 +124,14 @@ pub struct Contact {
 
 impl Book {
     pub fn blank(rig: &Rig) -> Self {
+        Self::new(rig.family.clone(), rig.profile)
+    }
+
+    fn new(family: String, profile: Profile) -> Self {
         Self {
             version: 1,
-            family: rig.family.clone(),
-            profile: rig.profile,
+            family,
+            profile,
             obstacles: vec![],
             seams: vec![],
             contacts: vec![],

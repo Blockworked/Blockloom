@@ -21,6 +21,7 @@ struct Revision {
 pub(super) struct Paint {
     pub book: Book,
     pub cost: Value,
+    pub copied: bool,
     role: String,
     hints: BTreeMap<String, (String, Surface)>,
     undo: Vec<Revision>,
@@ -63,6 +64,7 @@ impl Paint {
             role,
             hints,
             cost: Value::Null,
+            copied: false,
             undo: vec![],
             redo: vec![],
             alternative: None,
@@ -331,17 +333,45 @@ impl Panel {
                 n("triangles"),
                 n("texture_bytes").div_ceil(1024)
             )))
-            .child(self.caption("Inspect the saved copy in Play for motion, lighting and contact."))
+            .child(self.caption("Save this edition before using its reference in another project."))
             .child(self.caption(self.ready.as_ref().unwrap().2.clone()))
             .child(
-                self.button("edit-surface", "Back to editing", false, true)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if this.pending.is_none() {
-                            this.ready = None;
-                            this.page = Page::Parts;
-                            cx.notify()
-                        }
-                    })),
+                row()
+                    .when(cost["parts"][&p.role].is_object(), |r| {
+                        let reference =
+                            json!({"kit":cost["kit"],"part":cost["parts"][&p.role]}).to_string();
+                        r.child(
+                            self.button(
+                                "copy-look",
+                                if p.copied {
+                                    "Reference copied"
+                                } else {
+                                    "Copy look reference"
+                                },
+                                false,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        reference.clone(),
+                                    ));
+                                    this.paint.as_mut().unwrap().copied = true;
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        self.button("edit-surface", "Back to editing", false, true)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.pending.is_none() {
+                                    this.ready = None;
+                                    this.page = Page::Parts;
+                                    cx.notify()
+                                }
+                            })),
+                    ),
             )
     }
     pub(super) fn paint_view(

@@ -9,7 +9,7 @@ use blockloom_core::{
         Rig,
         family::{self, Family},
         history::{self, Base},
-        surface::{self, Book, Surface},
+        surface::{self, Book, Surface, Template},
     },
     library,
     pack::GamePack,
@@ -28,6 +28,7 @@ pub(crate) struct Review {
     source: Option<(PathBuf, Base)>,
     original: Edit,
     looks: Option<Book>,
+    template: Option<Template>,
     hints: Vec<Value>,
     ready: Option<Preview>,
 }
@@ -55,6 +56,7 @@ struct Request {
     family: Option<Edit>,
     #[serde(default)]
     surfaces: bool,
+    template: Option<Template>,
     token: Option<String>,
 }
 
@@ -143,7 +145,12 @@ fn suggestions(game: &project::Project, rig: &Rig, book: &Book) -> Vec<Value> {
 }
 
 impl Review {
-    fn load(s: &AppState, expected: Option<String>, surfaces: bool) -> Result<Self, String> {
+    fn load(
+        s: &AppState,
+        expected: Option<String>,
+        surfaces: bool,
+        template: Option<Template>,
+    ) -> Result<Self, String> {
         let dir = current(s)?;
         if expected
             .is_some_and(|wanted| dir.map(Path::to_string_lossy).unwrap_or_default() != wanted)
@@ -152,7 +159,12 @@ impl Review {
         }
         let mut hints = vec![];
         let mut looks = None;
-        let (source, original) = if let Some(dir) = dir {
+        let (source, original) = if let Some(start) = &template {
+            if dir.is_some() {
+                return Err("Project open: start a separate part from Projects".into());
+            }
+            (None, Edit::Surfaces(start.begin()?))
+        } else if let Some(dir) = dir {
             let recipe = dir.join("recipe.json");
             if !recipe.is_file() {
                 return Err(
@@ -183,6 +195,7 @@ impl Review {
             id: sync::new_session(),
             source,
             original,
+            template,
             looks,
             hints,
             ready: None,
@@ -223,8 +236,9 @@ impl Review {
                 )
             }
             (Edit::Surfaces(base), Edit::Surfaces(book)) => {
-                let (dir, _) = self.source.as_ref().ok_or_else(stale)?;
-                if book.seams != base.seams
+                if book.family != base.family
+                    || book.profile != base.profile
+                    || book.seams != base.seams
                     || book.contacts != base.contacts
                     || book.obstacles != base.obstacles
                     || book.parts.is_empty()
@@ -232,14 +246,25 @@ impl Review {
                 {
                     return Err("Missing surfaces or clearance constraints: keep the current roles and joint pins".into());
                 }
-                let mut game = project::read_project_dir(dir)?;
-                game.id = sync::new_session();
-                (
-                    game,
-                    read_rig(dir)?,
-                    fs::read(dir.join("recipe.json")).map_err(|e| e.to_string())?,
-                    Some(book),
-                )
+                if let Some(start) = &self.template {
+                    let (game, rig) = book.standalone(&start.name, start.function)?;
+                    (
+                        game,
+                        rig,
+                        serde_json::to_vec_pretty(start).map_err(|e| e.to_string())?,
+                        Some(book),
+                    )
+                } else {
+                    let (dir, _) = self.source.as_ref().ok_or_else(stale)?;
+                    let mut game = project::read_project_dir(dir)?;
+                    game.id = sync::new_session();
+                    (
+                        game,
+                        read_rig(dir)?,
+                        fs::read(dir.join("recipe.json")).map_err(|e| e.to_string())?,
+                        Some(book),
+                    )
+                }
             }
             _ => return Err(stale()),
         };
@@ -251,7 +276,12 @@ impl Review {
             let output = book.bake(&game, &rig)?;
             output.write(book, path)?;
             check_files(path, &output.project, &rig)?;
-            (output.project, json!(output.metrics))
+            let mut cost = json!(output.metrics);
+            cost["kit"] = json!(output.edition.key());
+            for path in book.parts.keys() {
+                cost["parts"][path] = json!(rig.reference(path)?);
+            }
+            (output.project, cost)
         } else {
             (game, Value::Null)
         };
@@ -320,7 +350,12 @@ pub(crate) fn dispatch(
         .map_err(|e| format!("Invalid family request ({e}): check the recipe fields"))?;
     let mut s = lock(state)?;
     if cmd == "creature_kit_status" {
-        let r = Review::load(&s, request.expected_project, request.surfaces)?;
+        let r = Review::load(
+            &s,
+            request.expected_project,
+            request.surfaces,
+            request.template,
+        )?;
         let response = json!({"family":r.original,"review":r.id,"copy":r.source.is_some(),"surfaces":matches!(&r.original,Edit::Surfaces(_)),"hints":r.hints});
         s.creature_kit_review = Some(Box::new(r));
         return Ok(response);
