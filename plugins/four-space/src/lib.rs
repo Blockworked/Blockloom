@@ -21,7 +21,8 @@ pub struct Domain {
     last: String,
     comparison: bool,
     grip: Option<interaction::Grip>,
-    slots: [usize; 2],
+    preview: bool,
+    slots: [Vec<view::Batch>; 2],
     balls: [view::Balls; 2],
 }
 
@@ -89,7 +90,8 @@ fn ready(args: &Value) -> Result<Space> {
 impl Domain {
     fn start_scene(&mut self, a: &Value) -> Result<Value> {
         *self = Self {
-            slots: self.slots,
+            preview: a["preview"] == true,
+            slots: std::mem::take(&mut self.slots),
             balls: std::mem::take(&mut self.balls),
             ..Default::default()
         };
@@ -172,6 +174,22 @@ impl Domain {
             "slice_center" => Ok(json!(
                 s.frame.point(DVec4::W * s.slice)[axis(text(a, "axis")?)?]
             )),
+            // Script statements are queued. Probe the proposed view before
+            // submitting its HUD and mesh changes for the same fixed step.
+            "probe_at" => {
+                let mut view = s.edited("tilt", a)?;
+                view.slice = number(a, "slice")?;
+                if self.comparison {
+                    return Err("3D comparison: use the current ray instead".into());
+                }
+                let hit = view.probe(ray(a)?)?;
+                match text(a, "format")? {
+                    "Object" => Ok(json!(hit.map(|h| h.object).unwrap_or_default())),
+                    "Label" => Ok(json!(hit.map(|h| h.label()).unwrap_or_default())),
+                    "Report" => Ok(json!(json!(hit).to_string())),
+                    _ => Err("Unknown hit format: choose Object, Label or Report".into()),
+                }
+            }
             "hit_coordinate" => {
                 let hit = s
                     .probe(ray(a)?)?
@@ -320,7 +338,7 @@ impl Domain {
             "world.start" => self.start_scene(a),
             "world.stop" => {
                 *self = Self {
-                    slots: self.slots,
+                    slots: std::mem::take(&mut self.slots),
                     balls: std::mem::take(&mut self.balls),
                     ..Default::default()
                 };

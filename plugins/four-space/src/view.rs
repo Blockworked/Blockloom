@@ -2,6 +2,7 @@
 mod balls;
 mod batches;
 pub(crate) use balls::Balls;
+pub(crate) use batches::Batch;
 mod mesh;
 mod pick;
 pub use mesh::Mesh;

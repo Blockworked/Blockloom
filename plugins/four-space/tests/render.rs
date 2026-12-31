@@ -441,3 +441,111 @@ fn sphere_instances_use_the_analytic_radius_and_never_leave_a_visible_prototype(
             .any(|e| e["effect"] == "remove_mesh" && e["name"] == prototype.name)
     );
 }
+
+#[test]
+fn unchanged_geometry_is_reused_but_uv_projection_and_membership_update() {
+    let mut d = Domain::default();
+    let cube = Shape::Box {
+        half: V::splat(30.),
+    };
+    let mut s = Space {
+        nodes: vec![
+            object("Target", cube, V::ZERO),
+            object("Away", cube, V::W * 100.),
+        ],
+        hints: true,
+        ..Default::default()
+    };
+    s.nodes[1].local.basis = Turn::new("XW", 20., "YZ", 30.).unwrap().at(1.);
+    s = s
+        .edited(
+            "material",
+            &json!({"object":"Target","image":"tile.png","plane":"XY","period":30,"roughness":70}),
+        )
+        .unwrap();
+    let mut cache = BTreeMap::new();
+    let new = d.call("world.start", &start(&s)).unwrap();
+    assert_eq!(new["effects"].as_array().unwrap().len(), 2);
+    apply(&mut cache, new);
+    let view = |d: &mut Domain, w: i32| {
+        d.call("run.view", &json!({"slice":w,"hints":true}))
+            .unwrap()
+    };
+    assert_eq!(view(&mut d, 8), json!({"effects":[]}));
+    let updated = d
+        .call(
+            "run.material",
+            &json!({"object":"Target","image":"tile.png","plane":"XW","period":30,"roughness":70}),
+        )
+        .unwrap();
+    assert_eq!(updated["effects"].as_array().unwrap().len(), 1);
+    apply(&mut cache, updated);
+    let old = cache["Room0"].clone();
+    let moved = view(&mut d, 14);
+    assert_eq!(moved["effects"].as_array().unwrap().len(), 1);
+    apply(&mut cache, moved);
+    assert_eq!(cache["Room0"].positions, old.positions);
+    for (here, there) in cache["Room0"]
+        .uvs
+        .chunks_exact(2)
+        .zip(old.uvs.chunks_exact(2))
+    {
+        assert_eq!(here[0], there[0]);
+        assert!((here[1] - there[1] + 0.2).abs() < 1e-5);
+    }
+    let before = cache["Room1"].positions.clone();
+    let tilted = d
+        .call(
+            "run.tilt",
+            &json!({"pivot":"","plane":"XW","angle":9,"second":"YZ","degrees":6,"frame":"World"}),
+        )
+        .unwrap();
+    apply(&mut cache, tilted);
+    assert_ne!(cache["Room1"].positions, before);
+    let remove = d.call("run.remove", &json!({"object":"Away"})).unwrap();
+    apply(&mut cache, remove);
+    assert_eq!(cache.len(), 1);
+    let restart = d.call("world.start", &start(&s)).unwrap();
+    apply(&mut cache, restart);
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache["Room1"].positions, before);
+}
+
+#[test]
+fn preview_marks_selection_without_overwriting_authored_color_or_changing_picks() {
+    let mut d = Domain::default();
+    let s = Space {
+        nodes: vec![object(
+            "Glass",
+            Shape::Box {
+                half: V::splat(12.),
+            },
+            V::ZERO,
+        )],
+        selected: "Glass".into(),
+        ..Default::default()
+    };
+    let mut source = start(&s);
+    let mut cache = BTreeMap::new();
+    apply(&mut cache, d.call("world.start", &source).unwrap());
+    let normal = cache["Room0"].clone();
+    assert_eq!(cache.len(), 1);
+    assert!(normal.colors[1] > normal.colors[0]);
+    source["preview"] = json!(true);
+    apply(&mut cache, d.call("world.start", &source).unwrap());
+    assert_eq!(cache["Room0"], normal);
+    assert_eq!(cache["Room1"].blend, MeshBlend::Guide);
+    let hit = d
+        .scene
+        .probe([0., 0., 4., 0., 0., -1., 8.])
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.object, "Glass");
+    assert_eq!(hit.point, V::Z * 12.);
+    apply(
+        &mut cache,
+        d.call("run.select", &json!({"object":""})).unwrap(),
+    );
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache["Room0"], normal);
+}

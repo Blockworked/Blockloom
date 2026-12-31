@@ -137,7 +137,7 @@ impl Mesh {
             Cut::Empty | Cut::Tip => {}
         }
     }
-    fn rod(&mut self, a: DVec3, b: DVec3) {
+    fn line(&mut self, a: DVec3, b: DVec3, color: [f32; 4]) {
         if a.distance(b) < EPS {
             return;
         }
@@ -149,10 +149,36 @@ impl Mesh {
             let (p, q) = ((n - s) * 0.65, (n + s) * 0.65);
             let base = self.vertices() as u32;
             for point in [a + p, a + q, b + q, b + p] {
-                self.vertex(point, n, [0., 0.], [0.27, 0.64, 1., 0.43]);
+                self.vertex(point, n, [0., 0.], color);
             }
             self.indices
                 .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    fn rod(&mut self, a: DVec3, b: DVec3) {
+        self.line(a, b, [0.27, 0.64, 1., 0.43]);
+    }
+    // Studio brackets use the bounds of the cut. Never recolor the material.
+    pub(super) fn brackets(&mut self, cut: &Cut) {
+        let (min, max) = match cut {
+            Cut::Polyhedron(faces) => faces
+                .iter()
+                .flat_map(|f| &f.points)
+                .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), &p| {
+                    (a.min(p), b.max(p))
+                }),
+            Cut::Sphere(c, r) => (*c - *r, *c + *r),
+            _ => return,
+        };
+        for mask in 0..8 {
+            let sign = DVec3::from_array(std::array::from_fn(|i| {
+                if mask & (1 << i) == 0 { -1. } else { 1. }
+            }));
+            let corner = (min + max) * 0.5 + sign * ((max - min) * 0.5 + DVec3::splat(2.));
+            for axis in DVec3::AXES {
+                let delta = sign * axis * ((max - min).dot(axis) * 0.15).clamp(2., 8.);
+                self.line(corner, corner - delta, [1., 0.68, 0.15, 0.9]);
+            }
         }
     }
     pub fn ghost(&mut self, s: Solid) {

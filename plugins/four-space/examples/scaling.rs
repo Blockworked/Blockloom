@@ -7,7 +7,10 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn space(kind: &str, n: usize) -> Space {
-    let mut scene = Space::default();
+    let mut scene = Space {
+        hints: kind == "hints",
+        ..Default::default()
+    };
     for i in 0..n {
         let shape = if kind == "ball" {
             Shape::Ball { radius: 25. }
@@ -52,7 +55,7 @@ fn stats(times: &mut [f64]) -> (f64, f64) {
 fn geometry(value: &Value, prototype: (usize, usize)) -> (usize, usize, usize) {
     let (mut vertices, mut triangles, mut material_count) = (0, 0, 0);
     for effect in value["effects"].as_array().unwrap() {
-        if effect["effect"] == "mesh" {
+        if effect["effect"] == "mesh" && prototype.0 == 0 {
             let mesh: MeshSubmission = serde_json::from_value(effect.clone()).unwrap();
             mesh.check().unwrap();
             vertices += mesh.vertex_count();
@@ -76,7 +79,7 @@ fn main() {
         .map_or(100, |s| s.parse().expect("number of frames"));
     assert!(frames >= 20);
     println!(
-        "kind,n,vertices,triangles,batches,bytes,edit_and_encode_p50_ms,edit_and_encode_p95_ms,with_decode_check_p50_ms,with_decode_check_p95_ms"
+        "kind,n,initial_vertices,initial_triangles,initial_batches,initial_bytes,max_update_bytes,edit_and_encode_p50_ms,edit_and_encode_p95_ms,with_decode_check_p50_ms,with_decode_check_p95_ms"
     );
     for kind in ["box", "oblique", "ball", "sparse", "hints"] {
         for n in [1, 8, 32, 128] {
@@ -97,7 +100,9 @@ fn main() {
                 (0, 0)
             };
             let (mut compose, mut all) = (vec![], vec![]);
-            let mut peak = (0, (0, 0, 0));
+            let mut peak = 0;
+            let (v, t, m) = geometry(&first, prototype);
+            let cold = serde_json::to_vec(&first).unwrap().len();
             for i in 0..frames + 8 {
                 let args = json!({"slice":(i%31) as f64-15., "hints":kind=="hints"});
                 let start = Instant::now();
@@ -105,18 +110,17 @@ fn main() {
                 let serialized = serde_json::to_vec(&output).unwrap();
                 let encode_ms = start.elapsed().as_secs_f64() * 1000.;
                 let decoded: Value = serde_json::from_slice(&serialized).unwrap();
-                let counts = black_box(geometry(&decoded, prototype));
+                black_box(geometry(&decoded, prototype));
                 let overall_ms = start.elapsed().as_secs_f64() * 1000.;
                 if i >= 8 {
                     compose.push(encode_ms);
                     all.push(overall_ms);
-                    peak = peak.max((serialized.len(), counts));
+                    peak = peak.max(serialized.len());
                 }
             }
-            let (size, (v, t, m)) = peak;
             let (c, p) = stats(&mut compose);
             let (a, q) = stats(&mut all);
-            println!("{kind},{n},{v},{t},{m},{size},{c:.4},{p:.4},{a:.4},{q:.4}");
+            println!("{kind},{n},{v},{t},{m},{cold},{peak},{c:.4},{p:.4},{a:.4},{q:.4}");
         }
     }
 }

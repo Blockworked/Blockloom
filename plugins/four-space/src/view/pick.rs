@@ -13,7 +13,31 @@ pub struct Pick {
     pub uv: [f64; 2],
 }
 
+impl Pick {
+    pub(crate) fn label(&self) -> String {
+        let cm = self
+            .point
+            .to_array()
+            .map(|n| ((n * 100.).round() / 100. + 0.).to_string());
+        format!("{}  ({}) cm", self.object, cm.join(", "))
+    }
+}
+
 impl Solid {
+    // A submitted f32 vertex can extend beyond the analytic surface.
+    // Pad for vertex, scale and translation rounding only to find candidates.
+    fn pick_bounds(self) -> Self {
+        let scale = self.pose.at.truncate().abs().max_element() + self.shape.radius();
+        let slack = scale * 8. * f32::EPSILON as f64 + EPS;
+        let shape = match self.shape {
+            Shape::Ball { radius } => Shape::Ball {
+                radius: radius + slack,
+            },
+            Shape::Box { half } => Shape::Box { half: half + slack },
+        };
+        Self { shape, ..self }
+    }
+
     // Only a unique, front-facing entry counts. A ray starting inside
     // sees a rear surface, never a synthetic editable cap.
     fn ray(self, origin: DVec4, dir: DVec4) -> Option<(f64, f64)> {
@@ -117,36 +141,51 @@ impl Space {
         }
         let dir = direction.normalize();
         let mut hits = vec![];
+        let mut displayed = vec![];
         for leaf in self.leaves()? {
             let s = self.in_view(leaf.solid);
+            let Some((start, end)) = s.pick_bounds().ray(origin, dir) else {
+                continue;
+            };
+            if end < 0. || start > reach * 100. {
+                continue;
+            }
+            let cut = s.cut(self.slice);
+            if !cut.visible() {
+                continue;
+            }
+            if let Some(depth) = drawn_depth(
+                &cut,
+                origin.truncate(),
+                dir.truncate(),
+                !self.textures.contains_key(&leaf.node.id),
+            ) && depth <= reach * 100.
+            {
+                displayed.push((depth, &leaf.node.id));
+            }
             if let Some((near, far)) = s.ray(origin, dir)
                 && far >= 0.
                 && near <= reach * 100.
             {
-                let cut = s.cut(self.slice);
-                if cut.visible() {
-                    hits.push((near, far, leaf.node, s, cut));
-                }
+                hits.push((near, far, leaf.node, s));
             }
         }
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let Some((t, end, node, s, cut)) = hits.first() else {
+        if hits.is_empty() && displayed.is_empty() {
             return Ok(None);
-        };
+        }
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        displayed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let ambiguous =
             || "Ambiguous section: move the camera or select by ID in Four space".to_owned();
-        let Some(drawn) = drawn_depth(
-            cut,
-            origin.truncate(),
-            dir.truncate(),
-            !self.textures.contains_key(&node.id),
-        ) else {
-            return Err(ambiguous());
-        };
+        let (t, end, node, s) = hits.first().ok_or_else(ambiguous)?;
+        let &(drawn, displayed_id) = displayed.first().ok_or_else(ambiguous)?;
         let guard = (t.abs() * 1e-6).max(1e-4);
-        if *t <= guard
+        if displayed_id != &node.id
+            || *t <= guard
             || end - t <= guard
-            || drawn > reach * 100.
+            || displayed
+                .get(1)
+                .is_some_and(|other| other.0 - drawn <= guard)
             || hits
                 .get(1)
                 .is_some_and(|other| other.0 - t.max(drawn) <= guard)

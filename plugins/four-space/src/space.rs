@@ -208,7 +208,7 @@ pub struct Space {
     pub textures: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Solid {
     pub pose: Pose,
     pub shape: Shape,

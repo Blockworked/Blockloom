@@ -97,6 +97,30 @@ fn hidden_projection_cannot_steal_a_pick_and_ties_require_an_id() {
 }
 
 #[test]
+fn rounded_front_coverage_never_selects_through_to_the_rear_object() {
+    let mut front = node("Front", 0.);
+    front.local.at = V::new(30000., 0., 160., 0.);
+    front.shape = Shape::Box {
+        half: V::splat(10.),
+    };
+    let mut back = node("Back", 0.);
+    back.local.at.x = 30000.;
+    let mut s = Space {
+        nodes: vec![front, back],
+        ..Default::default()
+    };
+    let ray = |x| [x, 0., 4., 0., 0., -1., 8.];
+    let x = 300.100002;
+    assert!((300.1f32 as f64) > x && x > 300.10);
+    assert!(s.probe(ray(x)).unwrap_err().contains("Ambiguous"));
+    assert_eq!(s.pick(ray(300.099)).unwrap().unwrap(), "Front");
+    assert_eq!(s.pick(ray(300.101)).unwrap().unwrap(), "Back");
+    s.nodes.pop();
+    assert!(s.probe(ray(x)).is_err());
+    assert!(s.probe(ray(300.101)).unwrap().is_none());
+}
+
+#[test]
 fn render_uses_only_noncolliding_meshes_and_pick_is_rechecked() {
     let mut d = Domain::default();
     let s = Space {
@@ -164,4 +188,48 @@ fn refusal_preserves_source_and_unsupported_pose_cannot_be_flattened() {
     }
     s.nodes[0].local.basis = DMat4::ZERO;
     assert!(s.leaves().is_err());
+}
+
+#[test]
+fn future_view_probe_agrees_with_the_accepted_tilt_and_does_not_edit() {
+    let mut d = Domain::default();
+    d.call(
+        "world.start",
+        &json!({"mode":"ThreeD","records":[{
+            "schema_version":1,"actor":"Scene","payload":{"scene":Space {
+                nodes:vec![node("Object",80.)],
+                ..Default::default()
+            }}
+        }]}),
+    )
+    .unwrap();
+    let before = d.scene.clone();
+    let ray = [0., 0., 4., 0., 0., -1., 10.];
+    assert!(d.scene.probe(ray).unwrap().is_none());
+    let mut args = json!({"slice":80,"pivot":"Object","plane":"YW","angle":45,"second":"XZ","degrees":10,"frame":"World",
+        "x":0,"y":0,"z":4,"dx":0,"dy":0,"dz":-1,"reach":10,"format":"Label"});
+    let label = d.call("read.probe_at", &args).unwrap();
+    assert!(label["value"].as_str().unwrap().starts_with("Object  ("));
+    args["format"] = json!("Report");
+    let result = d.call("read.probe_at", &args).unwrap();
+    let report: Value = serde_json::from_str(result["value"].as_str().unwrap()).unwrap();
+    assert_eq!(report["object"], "Object");
+    assert_eq!(d.scene, before);
+    d.call("run.tilt", &args).unwrap();
+    d.call("run.view", &json!({"slice":80,"hints":false}))
+        .unwrap();
+    let direct = d.scene.probe(ray).unwrap().unwrap();
+    assert!(
+        report["point"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(direct.point.to_array())
+            .all(|(a, b)| (a.as_f64().unwrap() - b).abs() < 1e-10)
+    );
+    assert_eq!(report["sides"], direct.sides);
+    let saved = d.scene.clone();
+    args["slice"] = json!(1e9);
+    assert!(d.call("read.probe_at", &args).is_err());
+    assert_eq!(d.scene, saved);
 }

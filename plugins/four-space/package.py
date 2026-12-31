@@ -197,6 +197,15 @@ def schema():
     command("grab_ray", "Grab along ray (metres)", ray)
     command("ray", "Pick section (metres)", ray, returns="text")
     command("probe", "Section hit report (metres)", ray, returns="text")
+    command(
+        "probe_at",
+        "Probe after tilt at offset (ray in metres)",
+        [field("slice", 0), field("pivot")]
+        + [{**f, "default": 0} if f["name"] == "angle" else f for f in angle]
+        + ray
+        + [field("format", "Object", options=["Object", "Label", "Report"])],
+        returns="text",
+    )
     command("hit_coordinate", "Hit in world cm (ray in metres)", ray + [axis], returns="number")
     return dict(
         components=[component],

@@ -1,9 +1,10 @@
 //! Replace stable mesh slots. A moved root does not rebuild static surfaces.
-use super::Mesh;
+use super::{Cut, Mesh};
 use crate::{
     Domain,
-    space::{Result, Role, Shape},
+    space::{Result, Role, Shape, Solid, Surface},
 };
+use glam::DVec4;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -18,9 +19,66 @@ fn color(hex: &str) -> [f32; 3] {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+    Section,
+    Projection,
+    Selection,
+}
+
+#[derive(PartialEq)]
+struct Source {
+    solid: Solid,
+    offset: f64,
+    tint: [f32; 3],
+    surface: Surface,
+}
+
+type Style = (Layer, Option<String>, u64);
+
+#[derive(PartialEq)]
+pub(crate) struct Batch {
+    style: Style,
+    parts: Vec<Source>,
+}
+
+// Keep the full visual inputs, never a lossy hash or a copy of the vertex data.
+#[derive(Default)]
+struct Pending {
+    parts: Vec<Source>,
+    cuts: Vec<Cut>,
+}
+
+impl Pending {
+    fn push(&mut self, source: Source, cut: Cut) {
+        self.parts.push(source);
+        self.cuts.push(cut);
+    }
+}
+
+impl Batch {
+    fn effect(&self, name: &str, cuts: Vec<Cut>) -> Value {
+        let (layer, image, roughness) = &self.style;
+        let mut mesh = Mesh::default();
+        for (s, cut) in self.parts.iter().zip(cuts) {
+            match layer {
+                Layer::Section => mesh.section(s.solid, s.offset, cut, &s.surface, s.tint),
+                Layer::Projection => mesh.ghost(s.solid),
+                Layer::Selection => mesh.brackets(&cut),
+            }
+        }
+        mesh.effect(
+            name,
+            image.as_deref(),
+            f64::from_bits(*roughness),
+            *layer != Layer::Section,
+        )
+    }
+}
+
 impl Domain {
     pub(crate) fn meshes(&mut self, fixed: bool, rebuild: bool) -> Result<Value> {
-        let mut batches: [BTreeMap<_, Mesh>; 2] = Default::default();
+        let mut batches: [BTreeMap<Style, Pending>; 2] = Default::default();
         let scene = &self.scene;
         for leaf in scene.leaves()? {
             let mobile = leaf.root.role == Role::Moving;
@@ -31,34 +89,57 @@ impl Domain {
             let node = leaf.node;
             let solid = scene.in_view(leaf.solid);
             let cut = solid.cut(scene.slice);
-            let tint = if node.id == scene.selected {
-                [1., 0.72, 0.12]
-            } else {
-                color(&node.color)
-            };
-            let instanced =
-                matches!(solid.shape, Shape::Ball { .. }) && !scene.textures.contains_key(&node.id);
+            let tint = color(&node.color);
+            let texture = scene.textures.get(&node.id);
+            let instanced = matches!(solid.shape, Shape::Ball { .. }) && texture.is_none();
             if instanced {
                 self.balls[usize::from(mobile)].add(tint, node.surface.roughness, &cut);
             }
+            let guide = |solid, offset| Source {
+                solid,
+                offset,
+                surface: Surface::default(),
+                tint: [0.; 3],
+            };
             if cut.visible() {
+                if self.preview && scene.selected == node.id {
+                    group
+                        .entry((Layer::Selection, None, 0.8f64.to_bits()))
+                        .or_default()
+                        .push(guide(solid, scene.slice), solid.cut(scene.slice));
+                }
                 if instanced {
                     continue;
                 }
                 let key = (
-                    false,
-                    scene.textures.get(&node.id).map(String::as_str),
+                    Layer::Section,
+                    texture.cloned(),
                     node.surface.roughness.to_bits(),
                 );
-                group
-                    .entry(key)
-                    .or_default()
-                    .section(solid, scene.slice, cut, &node.surface, tint);
+                let mut source = Source {
+                    solid,
+                    offset: scene.slice,
+                    surface: node.surface.clone(),
+                    tint,
+                };
+                // A W-aligned extrusion has the same visible faces through
+                // its depth, unless its material explicitly reads local W.
+                if matches!(solid.shape, Shape::Box { .. })
+                    && solid.pose.basis.w_axis.abs() == DVec4::W
+                    && solid.pose.basis.row(3).abs() == DVec4::W
+                    && !node.surface.plane.ends_with('W')
+                {
+                    source.offset = 0.;
+                    source.solid.pose.at.w = 0.;
+                }
+                group.entry(key).or_default().push(source, cut);
             } else if scene.hints && !self.comparison {
+                let mut projection = solid;
+                projection.pose.at.w = 0.;
                 group
-                    .entry((true, None, 0.8f64.to_bits()))
+                    .entry((Layer::Projection, None, 0.8f64.to_bits()))
                     .or_default()
-                    .ghost(solid);
+                    .push(guide(projection, 0.), cut);
             }
         }
         let mut effects = vec![];
@@ -68,19 +149,22 @@ impl Domain {
             }
             let prefix = ["Room", "Mobile"][i];
             self.balls[i].finish(prefix, rebuild, &mut effects);
-            let count = group.len();
-            for (j, ((hint, image, roughness), mesh)) in group.into_iter().enumerate() {
-                effects.push(mesh.effect(
-                    &format!("{prefix}{j}"),
-                    image,
-                    f64::from_bits(roughness),
-                    hint,
-                ));
+            let old = &self.slots[i];
+            let mut next = Vec::with_capacity(group.len());
+            for (j, (style, pending)) in group.into_iter().enumerate() {
+                let batch = Batch {
+                    style,
+                    parts: pending.parts,
+                };
+                if rebuild || old.get(j) != Some(&batch) {
+                    effects.push(batch.effect(&format!("{prefix}{j}"), pending.cuts));
+                }
+                next.push(batch);
             }
-            for j in count..self.slots[i] {
+            for j in next.len()..old.len() {
                 effects.push(json!({"effect":"remove_mesh","name":format!("{prefix}{j}")}));
             }
-            self.slots[i] = count;
+            self.slots[i] = next;
         }
         Ok(json!({"effects":effects}))
     }
