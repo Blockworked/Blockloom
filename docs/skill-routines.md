@@ -12,7 +12,7 @@ and has one of the following actions. Use literal sockets throughout.
 
 | Entry | Allowed action | Required evidence |
 | --- | --- | --- |
-| Walk A | Approach an actor by ID, with positive speed up to 20, reach up to 2 m and timeout up to 5 s | The navigation owner reports arrival at that target before the budget expires |
+| Walk A | Approach an actor by picker name or ID, with positive speed up to 20, reach up to 2 m and timeout up to 5 s | The navigation owner reports arrival at that target before the budget expires |
 | Send B | Broadcast a message to 1 to 8 receivers | Every receiver runs its own Say and broadcasts its unique receipt before the deadline |
 | Optional cancellation | Stop approach, at most one entry | A stopped walk is incomplete |
 
@@ -31,6 +31,31 @@ obstacles for position changes. Extra effects, scripts, other message
 chains, jobs, plugins, multiplayer and non-stock simulations are unsupported.
 The panel reports unsupported strands before enabling a run. The stock
 scene, asset and isolation limits in the station guide apply here too.
+
+## Starting empty
+
+Create a 3D **Empty** project. For each additional independent scene choose
+**New 3D scene**. Add a Ground plane and choose **Add component > Static
+body** in its inspector. The first scene's starter ground already has this
+component. Use a box for the destination and capsules for the worker and
+listeners. Give each a name before picking targets. Place the worker one
+metre above the floor for a two-metre controller.
+
+Under **Make this a player** choose **Add controller** from the individual
+components. Add a Character motor, set **Driven by** to AI, and add
+Pathfinder. In Code, search for **receive**, **approach**, **send signal**
+and **say**. Snap each action below its event. Choose the destination from
+the Approach menu and change its ten-second default timeout to fit your
+budget. Give each listener its own acknowledgment. Save before opening
+Skill Lab. Review the resolved destination, recipients and time limits
+before allowing the listed actions.
+
+To check a manual export independently, save the comparison results before
+applying, then run the following read-only check with the saved active scene.
+
+```sh
+python3 -B tests/skills/verify_manual.py "$player" "$review" "$project" "$pack"
+```
 
 ## Before the storm
 
@@ -96,3 +121,32 @@ make the ordinary completion check fail.
 ```sh
 python3 -B tests/skills/verify_routines.py "$player" "$review" "$vale" "$shelter_pack" "$square" "$warning_pack"
 ```
+
+## Blank project check
+
+Harbor started from Empty in Studio. Watch uses Inspect to approach Beacon
+at speed 4, reach 1 m and a two-second timeout. Warn sends Fog. Ira and Bea
+say they heard it and send IraOK and BeaOK respectively. All must be within
+4 m. The manual rule inspects when far and warns when near. Wait is the
+fallback, with 180 ticks available. Interrupt's Beacon sends Recall after
+one second to trigger Stop approach on Watch.
+
+| Scene | Role | Ground width | Controller radius | Inspect | Warn |
+| --- | --- | --- | --- | --- | --- |
+| Bay | Practice | 28 | 0.33 | Arrived 54 | Suppressed 2 |
+| Port | Practice | 32 | 0.32 | Timeout 124 | Both heard 6 |
+| Pier | Check | 20 | 0.37 | Arrived 69 | Suppressed 2 |
+| Quay | Check | 24 | 0.40 | Timeout 124 | Both heard 6 |
+| Interrupt | Check | 26 | 0.44 | Stopped 64 | Suppressed 2 |
+
+Side, Manual and Fit all selected Inspect, Warn and Inspect respectively
+on the three checks. The interrupted walk did not complete. The tied fit
+was withheld. The 3D navigation owner checks horizontal reach and vertical
+overlap separately. The panel's distance is the full centre distance.
+
+Apply Manual on Pier, undo and compare again before reapplying. For Quay,
+set it as default and compare that scene alone with the same manual rows.
+After applying, delete Bea's receive event and run the Play Mode test.
+It must fail after 179 ticks. Undo, save and rerun for a pass in six ticks.
+Close Studio between application and export. Run the checker above on each
+export and repeat with the other scene's pack to check rejection.
