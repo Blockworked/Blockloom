@@ -38,6 +38,7 @@ mod node_canvas;
 mod publish;
 #[cfg(target_os = "linux")]
 mod ring;
+mod skill_lab;
 #[cfg(not(target_os = "linux"))]
 mod ring {
     pub type Route = ();
@@ -243,6 +244,11 @@ impl Editor {
                             this.sync_machines_run(cx);
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::Skill(id, result)) => {
+                                if let Some(dialog) = &this.modal {
+                                    dialog.skill_reply(id, result, cx);
+                                }
+                            }
                             Some(backend::PanelReply::Layout(id, result)) => {
                                 let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
                                 layout::receive(form, &this.commands, id, result, cx);

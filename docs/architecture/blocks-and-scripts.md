@@ -526,3 +526,8 @@ logic exports one runner behind the ABI in `codegen/runtime.rs`, and
 answers variable and sensing callbacks. Editor Play stays on the VM as the
 reference behavior. A packaged player uses the native runner whenever its
 build carries one, and falls back to the VM when it does not.
+
+Native playmode tests can stop at the first nonempty Board grant for a
+worker with `--pause-on-claim ID`. The player prints a JSON record and waits
+for `continue` on stdin. Closing stdin interrupts the disposable test.
+Normal Play and tests without this switch never wait.

@@ -108,6 +108,10 @@ hub-uninstall:
 hub-uninstall:
     @echo 'Hub runs from target/release/blockloom-hub - nothing installed.'
 
+# Open the optional offline NPC workshop with a trusted native runtime.
+skill-lab folder runtime: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example skill_lab -- "{{folder}}" "{{runtime}}"
+
 # A shell onto the backend: each line is a command, each answer is JSON.
 # Builds the whole workspace first so Play has `blockloom-runtime` beside it.
 shell *args: prepare-patched-deps
