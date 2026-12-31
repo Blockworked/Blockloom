@@ -307,6 +307,36 @@ def drive(shell, root):
     assert preview.read_bytes() == before
     print("Killed the windowed export during transit. Two cold opens, one activation, one spend passed.")
 
+    spent = player.read_bytes()
+    archive = root / "source.zip"
+    command("export-project", path=str(archive))
+    with zipfile.ZipFile(archive) as source:
+        assert source.read("assets/scripts/controls.rs") == script.read_bytes()
+        assert not any(n.startswith((".blockloom/", "checkpoints/", "saves/"))
+                       for n in source.namelist())
+    command("close-project")
+    imported = command("import-project", path=str(archive))["state"]["project"]
+    assert imported["id"] != state["project"]["id"]
+    assert imported["systems"]["checkpoint"] == policy
+    new_family = family.parent / imported["id"]
+    assert not new_family.exists()
+    command("run-project")
+    focus()
+    fresh = new_family / "preview/heads"
+    accepted(fresh, 1, "w")
+    accepted(fresh, 2, "q")
+    copy = book(fresh)
+    branch, = copy["branches"]
+    assert branch["status"]["Live"]["state"]["supply"]["tick"] == 1
+    assert branch["status"]["Live"]["state"]["coins"] == 0
+    assert branch["checkpoints"] and not copy["custody"]["trips"]
+    assert copy["ticket"]["family"] not in (book(player)["ticket"]["family"],
+                                             book(preview)["ticket"]["family"])
+    command("stop-project")
+    until(lambda: not window(), "Stop after import")
+    assert preview.read_bytes() == before and player.read_bytes() == spent
+    print("Source ZIP import kept the edited script and blocks. Play started a separate empty family.")
+
 
 def run(shell):
     with tempfile.TemporaryDirectory(prefix="loom-play-") as tmp:

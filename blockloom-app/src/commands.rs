@@ -551,7 +551,13 @@ fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
     {
         return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
     }
-    if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
+    let revision = sync::read_revision(&open.dir);
+    if open.project.checkpoint.is_some() && (open.loaded_revision() == 0 || revision == 0) {
+        return Err(
+            "Missing or unreadable checkpoint revision: restore .blockloom/revision.json or import the source as a new project".into(),
+        );
+    }
+    if open.loaded_revision() == 0 || revision != open.loaded_revision() {
         return Err("The project changed on disk: review the changes and reopen it".into());
     }
     Ok(())

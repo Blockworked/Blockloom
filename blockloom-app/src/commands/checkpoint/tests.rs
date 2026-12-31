@@ -164,6 +164,21 @@ fn offline_authoring_and_play_preflight() {
     assert!(backend.dispatch("save_project", json!({})).is_err());
     sync::write_lock(&path, &lock).unwrap();
     run("save_project", json!({}));
+    let revision = sync::revision_path(&path);
+    let original = fs::read(&revision).unwrap();
+    fs::remove_file(&revision).unwrap();
+    let refused = || {
+        let message = save_for_play(&mut backend.state.lock().unwrap()).unwrap_err();
+        assert!(message.contains(".blockloom/revision.json"), "{message}");
+        assert!(backend.dispatch("save_project", json!({})).is_err());
+    };
+    refused();
+    assert!(!revision.exists());
+    fs::write(&revision, b"unreadable").unwrap();
+    refused();
+    assert_eq!(fs::read(&revision).unwrap(), b"unreadable");
+    fs::write(&revision, &original).unwrap();
+    run("save_project", json!({}));
     sync::bump_revision(&path);
     assert!(save_for_play(&mut backend.state.lock().unwrap()).is_err());
     run("reload_project", json!({}));
