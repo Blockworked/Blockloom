@@ -57,7 +57,8 @@ keeps the plain solid.
 ## Edits and who is alive
 
 Everybody keeps the recipe they were born under. An edit is a new version for
-those born from now on. A rule can bring somebody over with the **remodel** step.
+newcomers from now on. A child is born under its first parent's recipe, so a
+line goes on as it was. A rule can bring somebody over with the **remodel** step.
 
 ## Other bodies from the same recipe
 

@@ -53,7 +53,7 @@ impl Group {
     pub fn hint(self) -> &'static str {
         match self {
             Group::Family => {
-                "Everybody keeps the recipe they were born under. An edit is for those born from now on."
+                "Everybody keeps the recipe they were born under, and hands it to their young. An edit is for newcomers from now on."
             }
             Group::Parts => {
                 "Sizes are in millimetres. Type a gene's id instead of a number and each one has its own."

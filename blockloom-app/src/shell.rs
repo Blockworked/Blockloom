@@ -2835,7 +2835,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "adopt-creature-variant",
         cmd: "adopt_creature_variant",
         aliases: &["adopt_creature_variant"],
-        summary: "Take a variant: into its own family for those born from now on, or, with a name, as a family of its own. Refused when the family changed since it was made.",
+        summary: "Take a variant: into its own family for newcomers from now on, or, with a name, as a family of its own. Refused when the family changed since it was made.",
         args: &[
             ArgSpec {
                 name: "variant",

@@ -129,7 +129,7 @@ pub(crate) fn create_family(
 }
 
 /// `edit-creature-family`: the whole family at once, made from the one with
-/// that mark. Nobody who is alive changes: those born from now on do.
+/// that mark. Nobody who is alive changes: newcomers do.
 pub(crate) fn edit_family(
     state: &SharedState,
     app: &AppHandle,
