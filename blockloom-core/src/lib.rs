@@ -54,6 +54,7 @@ pub mod change;
 pub mod checkout;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod checkpoint;
+pub mod checkpoint_room;
 pub mod codegen;
 pub mod components;
 pub mod corridor;

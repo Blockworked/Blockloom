@@ -963,7 +963,7 @@ pub struct SceneRef {
     pub mode: Mode,
 }
 
-/// Older readers expect a list here. They must refuse a graph project before saving.
+/// A map forces older readers to refuse required capabilities before saving.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum StoredSystems {
@@ -971,6 +971,10 @@ pub enum StoredSystems {
     WithSimulation {
         scripts: Vec<crate::systems::GameSystem>,
         simulation: crate::simulation::Graph,
+    },
+    WithCheckpoint {
+        scripts: Vec<crate::systems::GameSystem>,
+        checkpoint: crate::checkpoint_room::Spec,
     },
 }
 
@@ -981,9 +985,32 @@ impl<'de> Deserialize<'de> for StoredSystems {
 
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct WithSimulation {
+        struct Guarded {
             scripts: Vec<crate::systems::GameSystem>,
-            simulation: crate::simulation::Graph,
+            #[serde(default, deserialize_with = "present")]
+            simulation: Option<crate::simulation::Graph>,
+            #[serde(default, deserialize_with = "present")]
+            checkpoint: Option<crate::checkpoint_room::Spec>,
+        }
+
+        // Require a named object. Neither null nor a positional array may select permissions.
+        fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+            de: D,
+        ) -> Result<Option<T>, D::Error> {
+            struct Object<T>(std::marker::PhantomData<T>);
+            impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+                type Value = T;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a game system object")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                    T::deserialize(value::MapAccessDeserializer::new(map))
+                }
+            }
+            de.deserialize_map(Object(std::marker::PhantomData))
+                .map(Some)
         }
 
         struct Systems;
@@ -991,7 +1018,7 @@ impl<'de> Deserialize<'de> for StoredSystems {
             type Value = StoredSystems;
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a script list or scripts with a simulation graph")
+                f.write_str("a script list or scripts with a simulation graph or checkpoint room")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
@@ -999,14 +1026,24 @@ impl<'de> Deserialize<'de> for StoredSystems {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                let WithSimulation {
+                let Guarded {
                     scripts,
                     simulation,
-                } = WithSimulation::deserialize(value::MapAccessDeserializer::new(map))?;
-                Ok(StoredSystems::WithSimulation {
-                    scripts,
-                    simulation,
-                })
+                    checkpoint,
+                } = Guarded::deserialize(value::MapAccessDeserializer::new(map))?;
+                match (simulation, checkpoint) {
+                    (Some(simulation), None) => Ok(StoredSystems::WithSimulation {
+                        scripts,
+                        simulation,
+                    }),
+                    (None, Some(checkpoint)) => Ok(StoredSystems::WithCheckpoint {
+                        scripts,
+                        checkpoint,
+                    }),
+                    _ => Err(serde::de::Error::custom(
+                        "Invalid systems: choose one simulation graph or checkpoint room",
+                    )),
+                }
             }
         }
         de.deserialize_any(Systems)
@@ -1022,6 +1059,12 @@ impl Default for StoredSystems {
 impl StoredSystems {
     fn for_project(project: &Project) -> Self {
         let scripts = project.systems.clone();
+        if let Some(checkpoint) = &project.checkpoint {
+            return Self::WithCheckpoint {
+                scripts,
+                checkpoint: checkpoint.clone(),
+            };
+        }
         match &project.simulation {
             Some(graph) => Self::WithSimulation {
                 scripts,
@@ -1041,17 +1084,22 @@ impl StoredSystems {
         (
             Vec<crate::systems::GameSystem>,
             Option<crate::simulation::Graph>,
+            Option<crate::checkpoint_room::Spec>,
         ),
         String,
     > {
         match self {
-            Self::Scripts(scripts) => Ok((scripts, None)),
+            Self::Scripts(scripts) => Ok((scripts, None, None)),
+            Self::WithCheckpoint {
+                scripts,
+                checkpoint,
+            } => Ok((scripts, None, Some(checkpoint))),
             Self::WithSimulation {
                 scripts,
                 simulation,
             } => {
                 simulation.validate()?;
-                Ok((scripts, Some(simulation)))
+                Ok((scripts, Some(simulation), None))
             }
         }
     }
@@ -1417,6 +1465,8 @@ pub struct Project {
     /// [`crate::living`].
     pub living: crate::living::LivingSpec,
     pub simulation: Option<crate::simulation::Graph>,
+    /// A native stopped room with isolated checkpoint copies.
+    pub checkpoint: Option<crate::checkpoint_room::Spec>,
     /// Quality, input, sound and display: the same for every scene.
     pub settings: crate::settings::GameSettings,
 }
@@ -1438,7 +1488,11 @@ impl DerefMut for Project {
 
 impl Serialize for Project {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.serialize_as(serializer, true, true, None)
+        let stored = self
+            .checkpoint
+            .as_ref()
+            .map(|_| StoredSystems::for_project(self));
+        self.serialize_as(serializer, true, true, stored.as_ref())
     }
 }
 
@@ -1466,6 +1520,23 @@ struct SceneSummary<'a> {
 }
 
 impl Project {
+    fn check_systems(&self) -> Result<(), String> {
+        if self.checkpoint.is_some() {
+            if self.simulation.is_some() {
+                return Err(
+                    "Incompatible systems: choose a checkpoint room or a simulation graph".into(),
+                );
+            }
+            check_room_ids(
+                &self.id,
+                Some(&self.active_scene),
+                Some(&self.default_scene),
+                self.scenes.iter().map(|scene| scene.id.as_str()),
+            )?;
+        }
+        Ok(())
+    }
+
     fn serialize_as<S: Serializer>(
         &self,
         serializer: S,
@@ -1473,6 +1544,9 @@ impl Project {
         active_actors: bool,
         stored: Option<&StoredSystems>,
     ) -> Result<S::Ok, S::Error> {
+        if scene_actors {
+            self.check_systems().map_err(serde::ser::Error::custom)?;
+        }
         let active = self.active_scene_ref();
         let mut s = serializer.serialize_struct("Project", 17)?;
         s.serialize_field("id", &self.id)?;
@@ -1539,6 +1613,9 @@ impl Project {
         {
             s.serialize_field("simulation", graph)?;
         }
+        if !scene_actors && let Some(room) = &self.checkpoint {
+            s.serialize_field("checkpoint", room)?;
+        }
         s.serialize_field("settings", &self.settings)?;
         s.end()
     }
@@ -1548,7 +1625,7 @@ impl<'de> Deserialize<'de> for Project {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct ProjectDe {
-            #[serde(default = "new_id")]
+            #[serde(default)]
             id: String,
             #[serde(default)]
             name: String,
@@ -1584,6 +1661,8 @@ impl<'de> Deserialize<'de> for Project {
             localization: crate::locale::Localization,
             #[serde(default)]
             systems: StoredSystems,
+            #[serde(default, rename = "checkpoint", deserialize_with = "unguarded")]
+            _unguarded: (),
             #[serde(default)]
             living: crate::living::LivingSpec,
             #[serde(default, deserialize_with = "crate::simulation::saved")]
@@ -1591,8 +1670,26 @@ impl<'de> Deserialize<'de> for Project {
             #[serde(default)]
             settings: Option<crate::settings::GameSettings>,
         }
+        fn unguarded<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+            Err(serde::de::Error::custom(UNGUARDED_ROOM))
+        }
         let de = ProjectDe::deserialize(deserializer)?;
-        let (systems, saved_graph) = de.systems.split().map_err(serde::de::Error::custom)?;
+        let (systems, saved_graph, checkpoint) =
+            de.systems.split().map_err(serde::de::Error::custom)?;
+        if checkpoint.is_some() {
+            check_room_ids(
+                &de.id,
+                de.active_scene.as_deref(),
+                de.default_scene.as_deref(),
+                de.scenes.iter().flatten().map(|scene| scene.id.as_str()),
+            )
+            .map_err(serde::de::Error::custom)?;
+        }
+        if checkpoint.is_some() && de.simulation.is_some() {
+            return Err(serde::de::Error::custom(
+                "Incompatible systems: choose a checkpoint room or a simulation graph",
+            ));
+        }
         if saved_graph.is_some() && de.simulation.is_some() {
             return Err(serde::de::Error::custom(
                 "Duplicate simulation: keep one graph",
@@ -1645,10 +1742,13 @@ impl<'de> Deserialize<'de> for Project {
             systems,
             living: de.living,
             simulation: saved_graph.or(de.simulation),
+            checkpoint,
             settings: de.settings.clone().unwrap_or_default(),
         };
-        project.ensure_scene_invariants();
-        project.adopt_scene_settings(de.settings.is_some());
+        if project.checkpoint.is_none() {
+            project.ensure_scene_invariants();
+            project.adopt_scene_settings(de.settings.is_some());
+        }
         Ok(project)
     }
 }
@@ -1921,6 +2021,7 @@ impl Project {
             systems: Vec::new(),
             living: Default::default(),
             simulation: None,
+            checkpoint: None,
             settings: crate::settings::GameSettings::starter(),
         }
     }
@@ -2573,6 +2674,10 @@ impl Project {
     /// Repairs and canonicalizes a just-loaded document, once. Runs per
     /// scene since each scene has its own world and actors.
     pub fn normalize(&mut self) {
+        // Room validation must see unsupported links and components before legacy repair.
+        if self.checkpoint.is_some() {
+            return;
+        }
         self.adopt_scene_settings(true);
         self.settings.normalize();
         self.ensure_scene_invariants();
@@ -2997,6 +3102,26 @@ pub fn read_project(path: &Path) -> Result<Project, String> {
     Ok(project)
 }
 
+const UNGUARDED_ROOM: &str = "Unguarded checkpoint room: store the room inside systems";
+
+/// Never let legacy ID repair choose the game or scene that owns a checkpoint.
+fn check_room_ids<'a>(
+    id: &str,
+    active: Option<&str>,
+    boot: Option<&str>,
+    mut scenes: impl Iterator<Item = &'a str>,
+) -> Result<(), &'static str> {
+    let mut ids = std::collections::HashSet::new();
+    if id.trim().is_empty()
+        || !scenes.all(|s| !s.trim().is_empty() && ids.insert(s))
+        || !active.is_some_and(|s| ids.contains(s))
+        || !boot.is_some_and(|s| ids.contains(s))
+    {
+        return Err("Invalid checkpoint room identity: restore the project and scene IDs");
+    }
+    Ok(())
+}
+
 /// Reads the project a folder holds: its index plus one scene asset per
 /// entry. Folders written before scene assets carry embedded scenes instead
 /// and still load - the next save rewrites them as assets.
@@ -3011,26 +3136,54 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let value: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if value.get("checkpoint").is_some() {
+        return Err(UNGUARDED_ROOM.into());
+    }
+    let guarded = value["systems"].get("checkpoint").is_some();
     let is_index = value
         .get("scenes")
         .and_then(|scenes| scenes.as_array())
         .is_some_and(|scenes| scenes.is_empty() || scenes.iter().all(|s| s.get("path").is_some()));
-    if !is_index {
-        // Old folder: embedded scenes (or a single scene). Load it whole;
-        // the next save splits it into assets.
-        let mut project: Project =
-            serde_json::from_value(value).map_err(|e| format!("{}: {e}", path.display()))?;
-        project.normalize();
-        project.resolve_lighting_assets(dir);
+    if !is_index || guarded && value.get("actors").is_some() {
+        // Embedded scenes (or a legacy single scene). The next save splits them into assets.
+        let mut project: Project = if value.get("systems").is_some() {
+            serde_json::from_str(&text)
+        } else {
+            serde_json::from_value(value)
+        }
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        if project.checkpoint.is_none() {
+            project.normalize();
+            project.resolve_lighting_assets(dir);
+        }
         return Ok(project);
     }
-    let file: ProjectFile =
-        serde_json::from_value(value).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Parse systems directly so duplicate capability or permission keys cannot disappear.
+    let file: ProjectFile = if value.get("systems").is_some() {
+        let file: ProjectFile =
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        if guarded {
+            if value.get("simulation").is_some() {
+                return Err(
+                    "Incompatible systems: choose a checkpoint room or a simulation graph".into(),
+                );
+            }
+            check_room_ids(
+                value["id"].as_str().unwrap_or_default(),
+                Some(&file.active_scene),
+                Some(&file.default_scene),
+                file.scenes.iter().map(|scene| scene.id.as_str()),
+            )?;
+        }
+        file
+    } else {
+        serde_json::from_value(value).map_err(|e| format!("{}: {e}", path.display()))?
+    };
     let physics = file
         .physics
         .into_project()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let (systems, simulation) = file
+    let (systems, simulation, checkpoint) = file
         .systems
         .split()
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -3053,6 +3206,9 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         }
         let mut scene = read_scene_file(&full)
             .map_err(|e| format!("scene \"{}\" ({}): {e}", scene_ref.name, full.display()))?;
+        if checkpoint.is_some() && scene.id != scene_ref.id {
+            return Err("Checkpoint scene ID mismatch: restore the matching scene asset".into());
+        }
         // The index wins on identity; the file wins on content. The tray
         // filename is the scene name, so a file renamed outside the editor
         // renames its scene - except legacy id-named files, whose stem is
@@ -3096,11 +3252,14 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         systems,
         living: file.living,
         simulation,
+        checkpoint,
         settings: file.settings.clone().unwrap_or_default(),
     };
-    project.adopt_scene_settings(file.settings.is_some());
-    project.normalize();
-    project.resolve_lighting_assets(dir);
+    if project.checkpoint.is_none() {
+        project.adopt_scene_settings(file.settings.is_some());
+        project.normalize();
+        project.resolve_lighting_assets(dir);
+    }
     Ok(project)
 }
 
@@ -3162,6 +3321,7 @@ pub fn save_project_parts(
     index: bool,
     scene: impl Fn(&Scene) -> bool,
 ) -> Result<Option<u64>, String> {
+    project.check_systems()?;
     if let Some(graph) = &project.simulation {
         graph.validate()?;
     }
@@ -3194,11 +3354,8 @@ pub fn export_project(project: &Project, path: &Path) -> Result<(), String> {
     struct Export<'a>(&'a Project);
     impl Serialize for Export<'_> {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let stored = self
-                .0
-                .simulation
-                .as_ref()
-                .map(|_| StoredSystems::for_project(self.0));
+            let stored = (self.0.simulation.is_some() || self.0.checkpoint.is_some())
+                .then(|| StoredSystems::for_project(self.0));
             self.0.serialize_as(serializer, true, true, stored.as_ref())
         }
     }
@@ -3842,6 +3999,152 @@ mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn checkpoint_room_survives_folder_export_and_wire() {
+        use crate::checkpoint_room::{Scenario, Spec};
+
+        // The previous map reader only understands a guarded simulation.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyGraph {
+            #[serde(rename = "scripts")]
+            _scripts: Vec<crate::systems::GameSystem>,
+            #[serde(rename = "simulation")]
+            _simulation: crate::simulation::Graph,
+        }
+
+        let tmp = TempDir::new();
+        let path = tmp.0.join("Supply.blockloom");
+        let plain = serde_json::to_value(Project::starter("Ordinary", Mode::TwoD)).unwrap();
+        assert!(plain.get("checkpoint").is_none() && plain.get("systems").is_none());
+        let project = crate::checkpoint_room::create(
+            "Supply",
+            Spec {
+                scenario: Scenario::Supply,
+                archive: true,
+                import: true,
+                travel: false,
+                export_archive: false,
+            },
+        )
+        .unwrap();
+        save_project(&project, &tmp.0).unwrap();
+        export_project(&project, &path).unwrap();
+        let wire = crate::wire::to_wire(&project).unwrap();
+        let decoded = crate::wire::from_wire::<Project>(wire.clone()).unwrap();
+        for value in [
+            serde_json::from_slice(&std::fs::read(project_file(&tmp.0)).unwrap()).unwrap(),
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+            wire,
+        ] {
+            let systems = &value["systems"];
+            assert_eq!(systems["checkpoint"], serde_json::json!(project.checkpoint));
+            assert!(value.get("checkpoint").is_none());
+            assert!(
+                serde_json::from_value::<Vec<crate::systems::GameSystem>>(systems.clone()).is_err()
+            );
+            assert!(serde_json::from_value::<LegacyGraph>(systems.clone()).is_err());
+            assert!(systems.get("simulation").is_none());
+        }
+        let visible = crate::wire::to_wire(&FrontendView {
+            project: &project,
+            actors: false,
+        })
+        .unwrap();
+        assert_eq!(visible["checkpoint"], serde_json::json!(project.checkpoint));
+        let restored: Project =
+            serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap();
+        for opened in [
+            decoded,
+            restored,
+            read_project_dir(&tmp.0).unwrap(),
+            read_project(&path).unwrap(),
+        ] {
+            crate::checkpoint_room::validate(&opened).unwrap();
+            assert_eq!(opened.checkpoint, project.checkpoint);
+            assert_eq!(opened.id, project.id);
+            assert_eq!(opened.active_scene, project.active_scene);
+        }
+    }
+
+    #[test]
+    fn checkpoint_room_refuses_bad_guards_without_rewriting_files() {
+        use serde_json::json;
+        let tmp = TempDir::new();
+        let mut project = crate::checkpoint_room::create("Bridge", Default::default()).unwrap();
+        save_project(&project, &tmp.0).unwrap();
+        let path = project_file(&tmp.0);
+        let original = std::fs::read(&path).unwrap();
+        let asset = tmp.0.join(project.scenes[0].asset_path());
+        let mut scene = project.scenes[0].to_file();
+        let scene_id = std::mem::replace(&mut scene.id, new_id());
+        std::fs::write(&asset, serde_json::to_vec(&scene).unwrap()).unwrap();
+        assert!(read_project_dir(&tmp.0).is_err());
+        scene.id = scene_id;
+        scene.actors[0].components.set_parent("missing");
+        std::fs::write(&asset, serde_json::to_vec(&scene).unwrap()).unwrap();
+        let invalid = read_project_dir(&tmp.0).unwrap();
+        assert_eq!(invalid.actors[0].parent(), Some("missing"));
+        assert!(crate::checkpoint_room::validate(&invalid).is_err());
+        save_project(&project, &tmp.0).unwrap();
+        project.simulation = Some(crate::simulation::Graph::preset(
+            crate::simulation::Preset::Ink,
+        ));
+        assert!(save_project(&project, &tmp.0).is_err());
+        assert!(serde_json::to_string(&project).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        project.simulation = None;
+        for mut value in [
+            serde_json::from_slice(&original).unwrap(),
+            serde_json::to_value(&project).unwrap(),
+        ] {
+            let valid = value.clone();
+            let mut unguarded = valid.clone();
+            unguarded["checkpoint"] = valid["systems"]["checkpoint"].clone();
+            unguarded["systems"] = json!([]);
+            let text = valid.to_string();
+            for invalid in [
+                unguarded.to_string(),
+                text.replacen(r#""archive":false"#, r#""archive":false,"archive":true"#, 1),
+                format!(r#"{},"systems":[]}}"#, &text[..text.len() - 1]),
+            ] {
+                std::fs::write(&path, &invalid).unwrap();
+                assert!(read_project_dir(&tmp.0).is_err());
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+            }
+            for (pointer, replacement) in [
+                ("/systems/checkpoint", json!(null)),
+                (
+                    "/systems/checkpoint",
+                    json!(["Bridge", true, true, true, true]),
+                ),
+                ("/systems/checkpoint/archive", json!("true")),
+                ("/systems/checkpoint/scenario", json!("Unknown")),
+                ("/active_scene", json!("stale")),
+                ("/default_scene", json!("stale")),
+                ("/id", json!("")),
+            ] {
+                *value.pointer_mut(pointer).unwrap() = replacement;
+                let bytes = serde_json::to_vec(&value).unwrap();
+                std::fs::write(&path, &bytes).unwrap();
+                assert!(read_project_dir(&tmp.0).is_err(), "{pointer}");
+                assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                value = valid.clone();
+            }
+            value["systems"]["checkpoint"]["future"] = json!(true);
+            assert!(serde_json::from_value::<StoredSystems>(value["systems"].clone()).is_err());
+            value = valid.clone();
+            value["systems"]["simulation"] = json!(null);
+            assert!(serde_json::from_value::<StoredSystems>(value["systems"].clone()).is_err());
+            value = valid;
+            value["systems"]["checkpoint"]
+                .as_object_mut()
+                .unwrap()
+                .remove("travel");
+            assert!(serde_json::from_value::<StoredSystems>(value["systems"].clone()).is_err());
         }
     }
 

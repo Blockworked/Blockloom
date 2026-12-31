@@ -512,6 +512,11 @@ impl Actor {
         self.verb("living_ask", &[PluginArg::from(steps), PluginArg::from(region), PluginArg::from(once)]);
     }
 
+    /// Binds one key to one command in an offline checkpoint room.
+    pub fn checkpoint_command(&self, command: &str) {
+        self.verb("checkpoint_command", &[PluginArg::from(command)]);
+    }
+
     /// Writes the living world down as it is now. Only needed when the project saves it on request.
     pub fn living_save(&self) {
         self.verb("living_save", &[]);

@@ -78,6 +78,37 @@ read is about 0.5 us against 25 ns for `my x position` (release,
 `verbs::cost`); keep typed verbs for hot reads. `screen_open` answers `is screen open?` from
 `Sensors::screens`. Place, Script and Parent refuse a property write.
 
+## Checkpoint commands
+
+A checkpoint project has one Controls actor. Each strand contains
+`WhenKeyPressed` followed by one `checkpoint_command` verb with a literal
+choice. Q, W and E start as save, fork and switch. The native keys C, D, F,
+H, I, N, P, S, T and X stay reserved. One optional Rust system can add
+letter bindings. This is its complete supported form.
+
+```rust
+use blockloom::*;
+
+fn event(game: &System, event: &Event) {
+    if let Event::Key(key) = event {
+        if key == "j" {
+            game.checkpoint_command("save");
+        }
+    }
+}
+
+blockloom::export_system!(event = event);
+```
+
+Repeat the inner if for other keys. The room compiler in
+`blockloom-core/src/checkpoint_room/rules.rs` accepts this restricted
+source form and the generated single-line equivalent. Play and Build lower
+the handlers to the same table as blocks. They reject duplicate keys,
+other code and executable state. No guest runs at the cut. A command requests
+the same checked action as the keyboard and cannot grant permission, choose
+a receipt, bypass travel or issue a second payout. Ordinary games do not
+expose the checkpoint palette.
+
 ## Playmode tests
 
 A test is a strand under `when test runs [name]` (`InstructionKind::WhenTestRuns`,

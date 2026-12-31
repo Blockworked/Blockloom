@@ -1804,6 +1804,20 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "checkpoint_command",
+        label: "checkpoint room {command}",
+        category: "world",
+        section: "Checkpoint room",
+        purpose: "Binds one key to one command in an offline checkpoint room.",
+        icon: "git-branch",
+        args: &[VerbArg {
+            name: "command",
+            ty: ArgType::Choice(crate::checkpoint_room::COMMANDS),
+            default: "save",
+        }],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "living_save",
         label: "save the living world",
         category: "world",
