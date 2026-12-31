@@ -1,0 +1,79 @@
+form,habitat,sample,generation_us,validation_us,reason,reference,decision,encounter,native_ms,ticks,replay,proposed_sha256
+Lift,original,control,0,319,,,agree,completed,449.552,175/165,identical,833d9d2c9a9fab0cf1704d4aa29e53e9998a1ec0ea6c52f90102ce0e627f44e9
+Lift,original,0,222,164,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,0a42e96e185d0d5e456b7906ab982af6d655701e985640d5ab5408e4147779cb
+Lift,original,1,189,143,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,7a1242ac4916008ea8e10b54e88a399e9a90e13604070395a0f37e666d74bf23
+Lift,original,2,149,120,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,fecd10f8a3c893e5bb65b2ece6bd2ec7735aee002bfcb76dd2f857e758387e56
+Lift,original,3,134,110,,,agree,completed,445.391,175/165,identical,781cde3f16e7fb6b2324b59a647fd0c34400c04e582ec6acb25d160547bca5ea
+Lift,original,4,244,183,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,44aa95e4138c2994f8f17694183da96366990343e30b768abfe6646abb5d6073
+Lift,original,5,151,128,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,68edb425a243c900527277adbb722765ab9eee5d761db97a63b7b6dcca729c45
+Lift,original,6,151,121,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,a3bc320b9c3268d8e39bad18d6d8f4903523b2678a7b47ba6aa66d6f0246e893
+Lift,original,7,149,133,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,98dd2d2602b10e3e09f3667d786d4a876bc1df7f42f532fb52776a3e3c407c69
+Lift,original,8,137,110,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,0736e21b91695c20df2f154f0f040eec9f1eddaf05b757740826b88ea7a220de
+Lift,original,9,139,119,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,c3012ccce131c96c05e40309a69a4340730d3ab20c92ef456f3ad0e32d54aacd
+Lift,original,10,142,118,Iris overlaps Stalk / first: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,8568aff5483d29161afcf12b5d397c51fdcfe8a975f1d2e81ef3ab738911da37
+Lift,original,11,146,123,,,agree,completed,439.202,175/165,identical,7ab4b49b73f7262b9dd340946325791b83ea0fe722c0e35381d420d68d740d1b
+Lift,inlet,control,0,294,,,agree,completed,439.275,175/165,identical,66df3113fa44d45eae9cbe3d98828b3438cdbcdbe47f6e7cf20e8ec763a0a633
+Lift,inlet,0,215,166,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,24459b3b963f4b7278bc75377fbe61ec482dccac7b6cc2fb5d6a66b61902d853
+Lift,inlet,1,138,122,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,a11e77f6eb85da9c4489afeb31ed9f593a94b17f85a20d2eaa9fe3953513d7ed
+Lift,inlet,2,130,84,Pollen lift strikes East arch during extension: widen the gap or narrow the part,2 / 8,agree,not admitted,,,identical,4b69c290e9d4ec95394b62d19d0702e0c581024d271ca0b0416a3806f17e0e00
+Lift,inlet,3,129,106,,,agree,completed,424.18,175/165,identical,8201472458ac6d3ca40b660b91fa0355386dfb4bfa0219e62cb32afb09184ba4
+Lift,inlet,4,228,158,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,a11073e165903c95d3ddf23f35da3a4b8bc26ddfe0d2e9e25ddc2474fc83aa4d
+Lift,inlet,5,156,138,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,ff20549897e5008418a868fee6f87835d30fab9d4967980d0d10772f1791c702
+Lift,inlet,6,123,115,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,c6612d07c24fd3ea555dce60f6df7353f2726e4c9861d1b25ba7fac351a8ae9b
+Lift,inlet,7,135,93,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,a0605f3efa1721208cff4c9d674bb7c14c0faf799fd9c62407a3c8468ef43e80
+Lift,inlet,8,141,107,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,91728007cea5fd1481c4b0b306cdb6bff0dc4bec73fa5f60795b257e0a27da27
+Lift,inlet,9,139,98,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,f19658392658a75b729f14a3507f8d6505040abac326442a95c4ec34a3c14167
+Lift,inlet,10,135,87,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,e9bb4060e5cd535384ed3997596acdffee5e25e8f39d5a60e3d572278255ebfd
+Lift,inlet,11,131,106,,,agree,completed,429.515,175/165,identical,1054d5763801077d6fd8afeea91162601727f4bd6d3350739c55091fcbca9b4e
+Lift,narrows,control,0,327,,,agree,completed,416.663,175/165,identical,13579f96278db1c7b625d7012d0b7351174d13db8f920795728ea8ffcc7af49c
+Lift,narrows,0,219,157,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,f2caeda861c738721dfde8c110d732e2eec4d3f8185e5a1d6ccac029f728c4c9
+Lift,narrows,1,137,120,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,5796b494ba7060c61896075c578173d7c53266c34d2c01786eafd9756144be6a
+Lift,narrows,2,139,95,Pollen lift strikes West arch during extension: widen the gap or narrow the part,2 / 8,agree,not admitted,,,identical,b9d55694af7e478191b79e2064e1b7538423447a974a475b59b02ebf0a06bcb3
+Lift,narrows,3,136,115,,,agree,completed,499.928,175/165,identical,8aba817922ec622c6c4dcb2af5e2c5e0adb9dab51b81c195ef9359da07231b35
+Lift,narrows,4,234,157,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,f40a818d9e5941598f05abcf3e6895a33ba3f06ef9cc247b965fa4841b66c591
+Lift,narrows,5,233,238,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,16105a4ca285893547f27fbb44d6e125ae40d7406694b64534986a6f6360036c
+Lift,narrows,6,247,202,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,9c19377d6be4b61786abcc011e74b92fcbeb3e91408d188ea88ae476d834a4aa
+Lift,narrows,7,146,106,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,d29c8448d6fdb2af8fce022d83e14361dda672361bc987aec9d6ab710658e31e
+Lift,narrows,8,132,118,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,0ee6e81776958a1c755538b6e5727cd5ead6b86c1b5790f9ae88ddf899347cc8
+Lift,narrows,9,127,92,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,8626966d4df08863d89a5440e8a36796c8c11a0a816be7d4c3a2c6c749b0110b
+Lift,narrows,10,146,95,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,aa84028da99c31fa9a32af10658f50a8350ad9c783a970b66b7270a034d20432
+Lift,narrows,11,132,108,,,agree,completed,436.238,175/165,identical,48e944d03d1618f6786f12749ee38577980a21529942039c6560ccac016e7ff9
+Store,original,control,0,319,,,agree,completed,432.915,177/167,identical,9d416dc070aa6f691ff8d599f3c07265f79dbd1d13e20432a9b2a39e963593e9
+Store,original,0,225,182,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,76b193d48cea8bc398fa0c85ec0c14f37a2c7e266552ff2c33b58efc7a4167a3
+Store,original,1,169,127,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,c37b69b420ebcd4efc7629ea01507f6e5dcc04c1a5f73d24112836593e9c5a42
+Store,original,2,150,116,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,75b0cd5c7aedfc561b405ff45b65d39f30ef56b4d7346a5fd3e700addb9368ec
+Store,original,3,131,108,,,agree,completed,460.182,177/167,identical,843eec951fb8828d1923e51ea4e5745987d59a4c0feb7b96c9fb2c0ef2eb1a05
+Store,original,4,220,152,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,8379a442faf1697f5c0517210739164ff73e0de093d0a364d532a06d49eff1bf
+Store,original,5,171,142,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,9bf223271f7216f0b422859b9dbdece6ee535217c1d7fa12c0b60ea264f2c3ea
+Store,original,6,143,122,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,328cbb170b7c748cfd7f7a00396fb111b39be5bb5e89fbb04d4092ca1d99a62b
+Store,original,7,133,112,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,8a3667a6fe92d391702e12b5ceb1dbc2c9fb41043f417223848de7930a0aaa23
+Store,original,8,121,95,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,1ad62c9a53aaeb1a44f1ddfcc6f98c18ce7dff06207615027757ead1abd15d72
+Store,original,9,126,117,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,f02ba3895890f5f78bd849ffdd47e5d8e3ce8e739fee0d3d9988009a858063fe
+Store,original,10,128,102,Iris overlaps Stalk / first: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,83ab810b8f3054138c631938fa7482e3e27170b7e949da601341be94c584e4d0
+Store,original,11,143,116,,,agree,completed,428.173,177/167,identical,7b1e9b30fff610c6a4feb6fabac900bb62be48a500c6a828536b6d86d1e3a5e6
+Store,inlet,control,0,302,,,agree,completed,429.494,177/167,identical,717a060166ee552458a2240d8d8051ce1e23f2c83db61bf4f1882070f4cc3d17
+Store,inlet,0,242,163,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,aa496dde64fed9f257f580d172681f2c257e252b4ff570f141bc46a7b96f333c
+Store,inlet,1,151,118,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,97d9b53c356a4aafa4a6994b4ecb8eb52d4f685b41cd8af6f4069d45a2f03fd6
+Store,inlet,2,139,97,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,eeca6ba436604b482ffe45c1853bade28e02f4e462540ac95c0c9f942bab2137
+Store,inlet,3,139,111,,,agree,completed,444.156,177/167,identical,6e9b387c0686d5b62f57f8c8f0a9c53e708f630fda2bea85b82bbf01cb49afa4
+Store,inlet,4,234,167,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,44d9e89f92abdfa6b60b65280f1874a623b284e237f1de3e3c4cac214a98cfb6
+Store,inlet,5,200,171,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,00f7f71c3ef965f75bf1e887222509154be4043aff57940cf1a0e75faae91424
+Store,inlet,6,151,119,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,b10c1f39c6e7db9386beb78b844f828f88b39a1350b9f5b751a456ecb97b5896
+Store,inlet,7,131,174,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,db80021a636bee3b0e9b06adc990fade986143bb830ba25ba6bf34f3777fac41
+Store,inlet,8,122,102,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,8a4671ebc06dd0e529a8e1a4b378e0e3e3e90c4ce57d6e88ffeda59d1d412474
+Store,inlet,9,151,141,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,5573379035b83419416c9c2c125785527fa1f6519710953e0155b0884d81cef5
+Store,inlet,10,142,114,Iris overlaps Stalk / first: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,c7d78c4bc003b66904773a4e83b2d46967cf602669092593d6ad0a6828640265
+Store,inlet,11,151,120,,,agree,completed,461.274,177/167,identical,328e78f865f81900038db4e8cbe90c9c91e6534bdb66b32b3a835c059ce46896
+Store,narrows,control,0,283,,,agree,completed,439.893,177/167,identical,f1dab601d3ff982826afbf2cfb32298c0fa7d8f9fabcf8b7b6fdb8581a2c9696
+Store,narrows,0,222,174,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,d4704f1c2cf16f41bf86737e10636a2b8459d5d9c5ae0c15f5b88a69b04659b0
+Store,narrows,1,145,116,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,cfe93531321b9460bc651a7da0c8f22d4c737610ab616638b11624db641122a7
+Store,narrows,2,150,109,West frond overlaps Pollen lift: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,ead2b11f95c314a875b0254762e4448800e64fc22275fa6d87c2407e37ff9d92
+Store,narrows,3,133,118,,,agree,completed,445.21,177/167,identical,79d5a582f8e1b40e2ef52965ac46d66a2f7a7274b15d11c75ee6a12708746fbe
+Store,narrows,4,216,160,West bell overlaps Stalk: separate these sockets or shorten their travel,2 / 7,agree,not admitted,,,identical,67f6ca15517da5ad146fce9ea698fb1868176746a4d0989e72eb11d9bae9672b
+Store,narrows,5,150,122,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,0eec574b04140a3e3390f5d05c4ea8bb03442182ce928624118ed58ab1d444f6
+Store,narrows,6,155,130,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,da149a796932b2de9c1949393be5f6ddc4aadb283142ecab81259420e9408858
+Store,narrows,7,131,108,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,148527bbd913d774c5cf501ba10f9e948f3a4ceca96c31635918023f25ae38c1
+Store,narrows,8,157,127,Iris overlaps Stalk / band: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,6bc43486448579931e80aebbf5dc85a0fffd1aae48284df3c33d1e14eaca5b0d
+Store,narrows,9,137,125,Iris overlaps Stalk / upper: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,64538b7b07a3943942ec94dce2df0993524684671d84f1176955b947cc39bb4b
+Store,narrows,10,133,103,Iris overlaps Stalk / first: separate these sockets or shorten their travel,obscured marking,agree,not admitted,,,identical,81873638c676e6881307abaffe6a65c36f22e4ea0b27d2df7871761adc4674ca
+Store,narrows,11,149,118,,,agree,completed,435.024,177/167,identical,47b13adf35d61fd1cb31f14ae105acefce76c7e35afa61102bbfa8cfb77513df

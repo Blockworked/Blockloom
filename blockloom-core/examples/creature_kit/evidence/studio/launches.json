@@ -1,0 +1,467 @@
+{
+  "binaries": {
+    "target/debug/examples/creature_kit": "bde7a387fd4dfaec9c60e8ea7e789d2d2055928a39863a8945b95e435bb9e935",
+    "target/debug/blockloom-runtime": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+    "target/debug/blockloom": "a20251e41bfc4c9d76c58eed1ff2d1e05f46d1b6a3f62529ec63a7eaeb5be371",
+    "target/debug/examples/creature_provider": "b6995ea1aa4c3dcc6741057af390290cda63e6031ed76aa17d62f8b2dcd08439",
+    "target/debug/libblockloom_voxel.so": "99c9fbd2d4efe6a80055ab37d10096855e99bb91b2a4b3570b08b088fb3698aa"
+  },
+  "source_books": {
+    "bellroot.json": "28ff9a2dfed3614809f3938a9dccef1b4a810b756c13b9795a6068cf2889074e",
+    "crawler.json": "2416757c561c20176f83278f59a4333e6d5d070e027518a60cdc92240dcbf804",
+    "keywing-grid.json": "dfe7abaa034c87bdae63e1c286f9452cf3bc44eb3eb48420c6fe2f65ae1db2fb",
+    "keywing-paper.json": "afc19104a6bd5a074cc9e2109dda9c0af760e7beb714e89efaa3d5acac23aac8",
+    "keywing-smooth.json": "3197d7b999642b1eb237ec724f699955aac66b0b2fd2b1f2d5de11141eb2fad8",
+    "shore.json": "b9b97c5e24be70baf468cec2d33349b9602e89825846fa0cfdef6328c549c02f",
+    "sole.json": "0bc081be26f654b8ce5fa52c2eb0c60e831c1478e8813111ce188c0497c2f1b4"
+  },
+  "studio_play": {
+    "Bellroot": [
+      "blockloom",
+      "blockloom-runtime"
+    ],
+    "Bellroot painted": [
+      "blockloom",
+      "blockloom-runtime"
+    ],
+    "Bellroot store": [
+      "blockloom",
+      "blockloom-runtime"
+    ],
+    "Keywing cliff 25": [
+      "blockloom",
+      "blockloom-runtime"
+    ],
+    "Keywing grid 25": [
+      "blockloom",
+      "blockloom-runtime"
+    ],
+    "Keywing paper 25": [
+      "blockloom",
+      "blockloom-runtime"
+    ],
+    "Reef crawler 25": [
+      "blockloom",
+      "blockloom-runtime"
+    ]
+  },
+  "exports": {
+    "Keywing cliff": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Keywing cliff",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 22,
+      "cooked": [
+        ".blockloom/cooked/collision/index.json"
+      ],
+      "game_bytes": 6942024,
+      "tests": {
+        "Dislodge handle": 331,
+        "Key delivery": 329,
+        "Move target": 334,
+        "Narrow gate": 331
+      }
+    },
+    "Keywing grid": {
+      "kit_sha256": "bde7a387fd4dfaec9c60e8ea7e789d2d2055928a39863a8945b95e435bb9e935",
+      "launcher": "Keywing grid",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 22,
+      "cooked": [
+        ".blockloom/cooked/collision/index.json"
+      ],
+      "game_bytes": 8563292,
+      "tests": {
+        "Dislodge handle": 331,
+        "Key delivery": 329,
+        "Move target": 334,
+        "Narrow gate": 331
+      }
+    },
+    "Keywing paper": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Keywing paper",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 19,
+      "cooked": [],
+      "game_bytes": 2276418,
+      "tests": {
+        "Dislodge handle": 331,
+        "Key delivery": 329,
+        "Move target": 334,
+        "Narrow gate": 331
+      }
+    },
+    "Reef crawler": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Reef crawler",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 27,
+      "cooked": [
+        ".blockloom/cooked/collision/index.json"
+      ],
+      "game_bytes": 9008017,
+      "tests": {
+        "Marsh crossing": 512
+      }
+    },
+    "Bellroot painted": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Bellroot",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 5,
+      "assets": 6,
+      "cooked": [],
+      "game_bytes": 885527,
+      "tests": {
+        "Live response": 175,
+        "Unload and return": 165
+      }
+    },
+    "Bellroot store": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Bellroot",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 5,
+      "assets": 6,
+      "cooked": [],
+      "game_bytes": 883699,
+      "tests": {
+        "Live response": 177,
+        "Unload and return": 167
+      }
+    },
+    "Keywing cliff 25": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Keywing cliff",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 36,
+      "cooked": [
+        ".blockloom/cooked/collision/index.json"
+      ],
+      "game_bytes": 10806727,
+      "tests": {
+        "Dislodge handle": 331,
+        "Key delivery": 329,
+        "Move target": 334,
+        "Narrow gate": 331
+      }
+    },
+    "Keywing grid 25": {
+      "kit_sha256": "bde7a387fd4dfaec9c60e8ea7e789d2d2055928a39863a8945b95e435bb9e935",
+      "launcher": "Keywing grid",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 36,
+      "cooked": [
+        ".blockloom/cooked/collision/index.json"
+      ],
+      "game_bytes": 12546178,
+      "tests": {
+        "Dislodge handle": 331,
+        "Key delivery": 329,
+        "Move target": 334,
+        "Narrow gate": 331
+      }
+    },
+    "Keywing paper 25": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Keywing paper",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 21,
+      "cooked": [],
+      "game_bytes": 2400854,
+      "tests": {
+        "Dislodge handle": 331,
+        "Key delivery": 329,
+        "Move target": 334,
+        "Narrow gate": 331
+      }
+    },
+    "Reef crawler 25": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "launcher": "Reef crawler",
+      "launcher_sha256": "1cb8059205f12194c790686856f8bde3ce0618da5b0fc3808f06ee0ab3d563a6",
+      "process": ".blockloom-player",
+      "sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "cold_starts": 1,
+      "assets": 46,
+      "cooked": [
+        ".blockloom/cooked/collision/index.json"
+      ],
+      "game_bytes": 10993397,
+      "tests": {
+        "Marsh crossing": 512
+      }
+    }
+  },
+  "kit_before_grid_spacing_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+  "earlier_gallery": {
+    "target/debug/examples/creature_kit": "6c111694b84ce5f018531309aa693927bcd73c2d169e99e248d04f0e4cf55adc",
+    "target/debug/blockloom-runtime": "ad9087373c4a7b8696bd2a486ae8e611d42b1c1324e0a21f9e4d3ef7503f2db7",
+    "target/debug/blockloom": "02aad8bb626c985bc1835bea6537e9e862185383bb16c89e6044998b08613223",
+    "target/debug/examples/creature_provider": "b6995ea1aa4c3dcc6741057af390290cda63e6031ed76aa17d62f8b2dcd08439",
+    "target/debug/libblockloom_voxel.so": "99c9fbd2d4efe6a80055ab37d10096855e99bb91b2a4b3570b08b088fb3698aa"
+  },
+  "gallery_captures": 73,
+  "gallery_source_books": {
+    "crawler.json": "c7e13fb0b363fc3381a750ea2aa991a561d148de7a792e59e07636bf84040d47",
+    "keywing-grid.json": "7e8f88017c6b87fbaa8472bd4977d3919db57efaba9d067d7d0f619417dd313d",
+    "keywing-paper.json": "e388a218f3e2b18fef876b369edce260da157d5deb4c3a453603c0e0044bad2f",
+    "keywing-smooth.json": "0217c2e34bea1bd361b421b105abf92388be65c243b31b4efa10af61136ac85e",
+    "shore.json": "b9b97c5e24be70baf468cec2d33349b9602e89825846fa0cfdef6328c549c02f",
+    "sole.json": "0bc081be26f654b8ce5fa52c2eb0c60e831c1478e8813111ce188c0497c2f1b4"
+  },
+  "sample_bundle_sha256": "cf2228f5a8d1b80288f8883985c615507f802fe77b5c2ed3c409fa65bbd3f875",
+  "bundle_runs": {
+    "Bellroot": {
+      "Live response": 175,
+      "Unload and return": 165
+    },
+    "Bellroot painted": {
+      "Live response": 175,
+      "Unload and return": 165
+    },
+    "Bellroot store": {
+      "Live response": 177,
+      "Unload and return": 167
+    },
+    "Keywing cliff": {
+      "Key delivery": 329,
+      "Move target": 334,
+      "Narrow gate": 331,
+      "Dislodge handle": 331
+    },
+    "Keywing grid": {
+      "Key delivery": 329,
+      "Move target": 334,
+      "Narrow gate": 331,
+      "Dislodge handle": 331
+    },
+    "Keywing paper": {
+      "Key delivery": 329,
+      "Move target": 334,
+      "Narrow gate": 331,
+      "Dislodge handle": 331
+    },
+    "Reef crawler": {
+      "Marsh crossing": 512
+    },
+    "Tide pools 2": {
+      "Marsh crossing": 512
+    }
+  },
+  "mask_import": {
+    "actor_custody": false,
+    "carved": 342,
+    "edits": 4129,
+    "material": "stone",
+    "occupancy_only": true,
+    "restored_hosts": 350,
+    "roles": 13,
+    "solid": 8,
+    "subcells": 44422
+  },
+  "provider_refusal": {
+    "actor_joint_error": "assembly_join: \"assembly_join: BadArgument\"",
+    "duplicate_refused": true,
+    "host_eighths": 256,
+    "joint_roundtrip": true,
+    "notch_ray": false,
+    "restored_mask": true,
+    "socket_gap_rejected": true,
+    "solid_ray": true,
+    "solver_observed": false,
+    "stale_release_refused": true,
+    "unchanged_after_refusal": true
+  },
+  "checkpoint_runs": {
+    "lift": {
+      "held": {
+        "Checkpoint": 1.0,
+        "Last holder": "ed514214577643c5997ca2af0fb3b483",
+        "Transfer count": 0.0
+      },
+      "delivered": {
+        "Transfer count": 1.0,
+        "Last holder": "ea0bef32b68c49dc86809553f1d883cc",
+        "Checkpoint": 2.0
+      },
+      "again": {
+        "Transfer count": 1.0,
+        "Last holder": "ea0bef32b68c49dc86809553f1d883cc",
+        "Checkpoint": 2.0
+      },
+      "migrated": {
+        "Checkpoint": 2.0,
+        "Last holder": "ea0bef32b68c49dc86809553f1d883cc",
+        "Transfer count": 1.0
+      }
+    },
+    "store": {
+      "held": {
+        "Checkpoint": 1.0,
+        "Transfer count": 0.0,
+        "Last holder": "b49046b919664dacbe17688057a86173"
+      },
+      "delivered": {
+        "Transfer count": 1.0,
+        "Checkpoint": 2.0,
+        "Last holder": "904dc3c1c8ac46c5b563c573cf152dbd"
+      },
+      "again": {
+        "Transfer count": 1.0,
+        "Checkpoint": 2.0,
+        "Last holder": "904dc3c1c8ac46c5b563c573cf152dbd"
+      },
+      "migrated": {
+        "Checkpoint": 2.0,
+        "Transfer count": 1.0,
+        "Last holder": "904dc3c1c8ac46c5b563c573cf152dbd"
+      }
+    }
+  },
+  "gallery_recheck": {
+    "all_stills_before_grid_spacing": {
+      "kit_sha256": "0057a6ca3ffad28a23acb464d09d2cd1e3d803a0712704007b1e4c11da34fa29",
+      "player_sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "views": [
+        "crawler/ink",
+        "crawler/portrait",
+        "crawler/still",
+        "crawler/still-1",
+        "crawler/still-25",
+        "crawler/still-5",
+        "crawler/still-control",
+        "keywing-grid/ink",
+        "keywing-grid/portrait",
+        "keywing-grid/signal",
+        "keywing-grid/still",
+        "keywing-grid/still-1",
+        "keywing-grid/still-25",
+        "keywing-grid/still-5",
+        "keywing-grid/still-control",
+        "keywing-paper/ink",
+        "keywing-paper/portrait",
+        "keywing-paper/signal",
+        "keywing-paper/still",
+        "keywing-paper/still-1",
+        "keywing-paper/still-25",
+        "keywing-paper/still-5",
+        "keywing-paper/still-control",
+        "keywing-smooth/ink",
+        "keywing-smooth/portrait",
+        "keywing-smooth/signal",
+        "keywing-smooth/still",
+        "keywing-smooth/still-1",
+        "keywing-smooth/still-25",
+        "keywing-smooth/still-5",
+        "keywing-smooth/still-control"
+      ]
+    },
+    "cubic_after_grid_spacing": {
+      "kit_sha256": "bde7a387fd4dfaec9c60e8ea7e789d2d2055928a39863a8945b95e435bb9e935",
+      "player_sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "views": [
+        "keywing-grid/far",
+        "keywing-grid/ink",
+        "keywing-grid/lod",
+        "keywing-grid/orbit",
+        "keywing-grid/play",
+        "keywing-grid/play-control",
+        "keywing-grid/portrait",
+        "keywing-grid/signal",
+        "keywing-grid/still",
+        "keywing-grid/still-1",
+        "keywing-grid/still-25",
+        "keywing-grid/still-5",
+        "keywing-grid/still-control"
+      ]
+    },
+    "cubic_repeat": {
+      "kit_sha256": "bde7a387fd4dfaec9c60e8ea7e789d2d2055928a39863a8945b95e435bb9e935",
+      "player_sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "views": [
+        "keywing-grid/ink",
+        "keywing-grid/portrait",
+        "keywing-grid/signal",
+        "keywing-grid/still",
+        "keywing-grid/still-1",
+        "keywing-grid/still-25",
+        "keywing-grid/still-5",
+        "keywing-grid/still-control"
+      ]
+    },
+    "frame_profiles": {
+      "kit_sha256": "bde7a387fd4dfaec9c60e8ea7e789d2d2055928a39863a8945b95e435bb9e935",
+      "player_sha256": "09f771ac18d37b30cc47167cf70f0852abdf337cce87f0511235ca1bad8daed2",
+      "views": [
+        "crawler/timing-authored-0",
+        "crawler/timing-authored-1",
+        "crawler/timing-authored-2",
+        "crawler/timing-control-0",
+        "crawler/timing-control-1",
+        "crawler/timing-control-2",
+        "keywing-grid/timing-authored-0",
+        "keywing-grid/timing-authored-1",
+        "keywing-grid/timing-authored-2",
+        "keywing-grid/timing-control-0",
+        "keywing-grid/timing-control-1",
+        "keywing-grid/timing-control-2",
+        "keywing-paper/timing-authored-0",
+        "keywing-paper/timing-authored-1",
+        "keywing-paper/timing-authored-2",
+        "keywing-paper/timing-control-0",
+        "keywing-paper/timing-control-1",
+        "keywing-paper/timing-control-2",
+        "keywing-smooth/timing-authored-0",
+        "keywing-smooth/timing-authored-1",
+        "keywing-smooth/timing-authored-2",
+        "keywing-smooth/timing-control-0",
+        "keywing-smooth/timing-control-1",
+        "keywing-smooth/timing-control-2"
+      ]
+    }
+  },
+  "scene_zero": {
+    "single": {
+      "red": 0,
+      "green": 4084,
+      "sha256": "b1f8eca95824b90ee1ecde9fd6dd92c2ec87b1f8efd80010b2d70821d3fef403"
+    },
+    "first": {
+      "red": 5152,
+      "green": 0,
+      "sha256": "514daa4eb47c0295cbb5c72bac7883e31e4d75263a77758f486ea2a66f3e4cf1"
+    },
+    "second": {
+      "red": 5152,
+      "green": 0,
+      "sha256": "514daa4eb47c0295cbb5c72bac7883e31e4d75263a77758f486ea2a66f3e4cf1"
+    }
+  }
+}
