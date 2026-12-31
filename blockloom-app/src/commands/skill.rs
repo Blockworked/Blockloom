@@ -62,20 +62,20 @@ impl Backend {
         Ok(base)
     }
 
-    /// The UI sends only the exact three reviewed actors from the frozen scene.
+    /// The UI sends only the reviewed worker or worker and stations from the frozen scene.
     pub fn skill_change(&self, base: &Json, actors: Vec<Actor>) -> Result<Json, String> {
         let mut s = lock(&self.state)?;
         if &snapshot(&s)? != base {
             return Err("Review expired: reopen Skill Lab and compare the current project".into());
         }
         let mut seen = std::collections::HashSet::new();
-        if actors.len() != 3
+        if !matches!(actors.len(), 1 | 3)
             || !actors.iter().any(|a| base["actor"] == a.id)
             || actors
                 .iter()
                 .any(|a| !seen.insert(&a.id) || s.project().unwrap().actor(&a.id).is_none())
         {
-            return Err("Missing actor: bind three distinct actors again".into());
+            return Err("Missing actor: check the worker and bindings again".into());
         }
         push_undo(&mut s);
         for a in actors {

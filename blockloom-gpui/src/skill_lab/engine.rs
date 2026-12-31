@@ -1,4 +1,5 @@
 //! A closed, single-worker projection of creator-selected scene data.
+pub mod routines;
 use super::skill::{self, Choice};
 use Choice::*;
 use anyhow::{Context, Result, ensure};
@@ -34,6 +35,8 @@ pub enum Role {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<routines::Binding>,
     pub ids: [String; 3],
     pub axis: Axis,
     pub rows: [Choice; 2],
@@ -54,17 +57,26 @@ pub fn marker(a: &Actor) -> bool {
 
 impl Draft {
     pub fn new(p: &Project, worker: &str) -> Self {
+        let binding = p
+            .actor(worker)
+            .filter(|a| !a.graph.strands.is_empty())
+            .map(routines::Binding::new);
         let mut targets = p
             .actors
             .iter()
             .filter(|a| a.id != worker && marker(a))
             .map(|a| a.id.clone());
         Self {
-            ids: [
-                worker.into(),
-                targets.next().unwrap_or_default(),
-                targets.next().unwrap_or_default(),
-            ],
+            ids: if binding.is_some() {
+                [worker.into(), String::new(), String::new()]
+            } else {
+                [
+                    worker.into(),
+                    targets.next().unwrap_or_default(),
+                    targets.next().unwrap_or_default(),
+                ]
+            },
+            binding,
             axis: Axis::X,
             rows: [Left, Right],
             fallback: Wait,
@@ -89,6 +101,8 @@ impl Draft {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Evidence {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine: Option<routines::Outcome>,
     pub choice: String,
     pub claim: String,
     pub arrival: String,
@@ -203,6 +217,9 @@ fn bind(p: &Project, s: &Scene, d: &Draft) -> Result<[String; 3]> {
         s.world.mode == p.world.mode && s.world.fixed_rate == 60.,
         "Unsupported scene: choose the same dimension at 60 Hz"
     );
+    if d.binding.is_some() {
+        return routines::ids(p, s, d);
+    }
     let mut ids = d.ids.clone();
     for id in &mut ids {
         let name = &p
@@ -277,7 +294,7 @@ fn project(p: &Project, s: &Scene, d: &Draft) -> Result<Project> {
             );
         }
         ensure!(
-            a.graph.strands.is_empty()
+            (d.binding.is_some() || a.graph.strands.is_empty())
                 && a.components.iter().all(|c| matches!(
                     c.name(),
                     "Place"
@@ -313,7 +330,7 @@ fn project(p: &Project, s: &Scene, d: &Draft) -> Result<Project> {
             a.components.job_spot().is_none() || ids[1..].contains(&a.id),
             "Other jobs in this scene: choose a layout with only the two bound jobs"
         );
-        if ids[1..].contains(&a.id) {
+        if d.binding.is_none() && ids[1..].contains(&a.id) {
             ensure!(
                 marker(a),
                 "Station {} moves on service: choose a marker without physics or behavior",
@@ -345,6 +362,9 @@ fn lower(
     rows: [Choice; 2],
     inspect: bool,
 ) -> Result<()> {
+    if d.binding.is_some() {
+        return routines::lower(doc, &ids[0], d, rows, inspect);
+    }
     let rate = 60.;
     let scale = if doc.world.mode.is_3d() { 1. } else { 60. };
     let shift = scale * if d.raise { 1. } else { -1. };
@@ -520,6 +540,9 @@ fn lower(
 pub fn changes(p: &Project, d: &Draft, rows: [Choice; 2]) -> Result<Vec<Actor>> {
     let mut doc = project(p, p.active_scene(), d)?;
     lower(&mut doc, &d.ids, d, rows, false)?;
+    if d.binding.is_some() {
+        return Ok(vec![doc.actor(&d.ids[0]).unwrap().clone()]);
+    }
     Ok(d.ids
         .iter()
         .map(|id| doc.actor(id).unwrap().clone())
@@ -529,6 +552,7 @@ pub fn changes(p: &Project, d: &Draft, rows: [Choice; 2]) -> Result<Vec<Actor>> 
 fn run(
     dir: &Path,
     doc: Project,
+    check: &str,
     worker: &str,
     pause: bool,
     ctl: &Control,
@@ -551,7 +575,7 @@ fn run(
         .current_dir(dir)
         .arg("--test")
         .arg(path)
-        .args(["--name", CHECK, "--ticks", "480"])
+        .args(["--name", check, "--ticks", "480"])
         .env("HOME", dir)
         .env("APPDATA", dir)
         .env("LOCALAPPDATA", dir)
@@ -607,7 +631,7 @@ fn run(
     let result = text
         .lines()
         .filter_map(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-        .find(|v| v["name"] == CHECK)
+        .find(|v| v["name"] == check)
         .with_context(|| {
             format!(
                 "Player failed: check the native build. {}",
@@ -635,10 +659,25 @@ fn attempt(
     let ids = bind(p, s, d)?;
     let mut doc = project(p, s, d)?;
     lower(&mut doc, &ids, d, rows, true)?;
-    let result = run(dir, doc, &ids[0], pause, ctl, progress)?;
+    let check = if d.binding.is_some() {
+        routines::TEST
+    } else {
+        CHECK
+    };
+    let result = run(dir, doc, check, &ids[0], pause, ctl, progress)?;
     let v: serde_json::Value = serde_json::from_str(&result)?;
     let reason = v["reason"].as_str().unwrap_or_default();
     let f: Vec<_> = reason.split('|').collect();
+    if d.binding.is_some() {
+        return routines::evaluate(
+            s,
+            &ids[0],
+            d,
+            rows,
+            &f,
+            v["ticks"].as_u64().context("Missing test clock")?,
+        );
+    }
     ensure!(
         f.len() == 11 && f[0] == "service" && f[10].is_empty(),
         "Incomplete or unreleased attempt: {reason}"
@@ -670,6 +709,7 @@ fn attempt(
         "Unexpected service effect: reject this review"
     );
     Ok(Evidence {
+        routine: None,
         choice: f[1].into(),
         claim: f[2].into(),
         arrival: f[3].into(),
@@ -739,7 +779,11 @@ fn geometry(scene: &Scene, ids: &[String; 3]) -> Result<Family> {
         .map(|(x, y)| (x - y).powi(2))
         .sum::<f32>()
         .sqrt();
-    let mut lineage = ids.to_vec();
+    let mut lineage = scene
+        .actors
+        .iter()
+        .map(|a| a.id.clone())
+        .collect::<Vec<_>>();
     lineage.push(scene.id.clone());
     Ok(Family {
         topology,
@@ -768,6 +812,13 @@ pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) ->
             && (p.world.mode.is_3d() || d.axis != Axis::Z),
         "Invalid saved choices: start a new comparison with the current scene"
     );
+    if let Some(b) = &d.binding {
+        ensure!(
+            b.approved && !d.pause,
+            "Review the allowed actions before comparing"
+        );
+        routines::preview(p, d)?;
+    }
     let dir = tempfile::Builder::new()
         .prefix("blockloom-practice-")
         .tempdir()?;
@@ -784,7 +835,7 @@ pub fn compare(p: &Project, d: &Draft, ctl: Arc<Control>, progress: Progress) ->
             for (prior, other) in &plans {
                 ensure!(
                     d.roles[*prior] == d.roles[i] || distinct(other, &geo),
-                    "Overlapping layouts: separate practice geometry, worker body and station positions"
+                    "Overlapping layouts: separate practice geometry, worker body and goals"
                 )
             }
             plans.push((i, geo));

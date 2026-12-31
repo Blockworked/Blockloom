@@ -6,6 +6,9 @@ Open a local project as its sole editor, stop Play and save your changes.
 Select an NPC in Actors and choose **Tools > Skill Lab**. The command palette
 also opens Skill Lab. Studio needs its matching native player beside it.
 
+For a worker with existing code, see [Binding routines](skill-routines.md).
+For a worker with an empty canvas use the station workflow below.
+
 1. Bind Station A and B to two different markers. Each button cycles through
    actors. Choose an axis, the effect on the receiving station, a tick budget
    and the speed of each approach. The input is the worker's own coordinate

@@ -9,6 +9,7 @@ use blockloom_core::{
 };
 use blockstitch_gpui::{controls::Kit, popups::StitchDialog};
 use blockstitch_view::popups::Dialog;
+use engine::routines;
 use engine::{Control, Draft, Report, Role};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -101,9 +102,12 @@ impl Panel {
             if self.pending.as_ref().is_some_and(|old| !old.is_empty()) {
                 draft = self.draft.clone().unwrap();
             }
+            let bound = draft.binding.is_some();
             self.draft = Some(draft);
             let path = file(&base);
-            self.status = if first {
+            self.status = if first && bound {
+                "Select your existing routines and review their effects before practice.".into()
+            } else if first {
                 "Choose two station actors. Practice uses copies of the selected layouts only."
                     .into()
             } else {
@@ -238,9 +242,9 @@ impl Panel {
                 let mut applied = d.clone();
                 applied.rows = rows;
                 self.pending = Some(
-                    d.ids
+                    actors
                         .iter()
-                        .map(|id| p.actor(id).unwrap().clone())
+                        .map(|a| p.actor(&a.id).unwrap().clone())
                         .collect(),
                 );
                 self.draft = Some(applied);
@@ -349,7 +353,11 @@ impl Panel {
             }
             s.report = None;
             s.status = "Draft changed. Run a fresh comparison before applying.".into();
-            f(s.draft.as_mut().unwrap(), s.doc.as_ref().unwrap());
+            let draft = s.draft.as_mut().unwrap();
+            if let Some(b) = &mut draft.binding {
+                b.approved = false
+            }
+            f(draft, s.doc.as_ref().unwrap());
         })
     }
 }
@@ -367,7 +375,17 @@ impl Render for Panel {
             .gap_2();
         let mut actions = row();
         if let (Some(p), Some(d)) = (&self.doc, &self.draft) {
+            let observation = if d.binding.as_ref().is_some_and(|b| b.proximity) {
+                "Audience range".to_string()
+            } else {
+                format!("Own {:?}", d.axis)
+            };
             let name = |i: usize| {
+                if i > 0
+                    && let Some(b) = &d.binding
+                {
+                    return b.names[i - 1].clone();
+                }
                 p.actor(&d.ids[i])
                     .map_or("Choose an actor", |a| a.name.as_str())
                     .to_string()
@@ -384,14 +402,14 @@ impl Render for Panel {
                     .child(
                         "This helper has an accepted skill. Roll back to edit the original actor.",
                     )
+                    .child(format!("Bound actions   A  {}     B  {}", name(1), name(2)))
                     .child(format!(
-                        "Bound stations   A  {}     B  {}",
-                        name(1),
-                        name(2)
-                    ))
-                    .child(format!(
-                        "Own {:?} position     negative {}     positive {}     zero {}     {} ticks",
-                        d.axis,label(d.rows[0]),label(d.rows[1]),label(d.fallback),d.budget
+                        "{}     negative {}     positive {}     zero {}     {} ticks",
+                        observation,
+                        label(d.rows[0]),
+                        label(d.rows[1]),
+                        label(d.fallback),
+                        d.budget
                     ));
                 actions = actions
                     .child(self.button("Roll back", false, cx, |s, _| {
@@ -443,14 +461,24 @@ impl Render for Panel {
                     label(d.fallback),
                     d.budget
                 ));
-                content = content.child(format!(
-                    "{}   A  {} at {}    B  {} at {}    Side chooses A below zero and B above.",
-                    if d.raise { "Raise" } else { "Lower" },
-                    name(1),
-                    d.speeds[0],
-                    name(2),
-                    d.speeds[1]
-                ));
+                if let Some(b) = &d.binding {
+                    content = content.child(format!(
+                        "A  {}   B  {}    {}   Range < {} m    Side uses A below zero, B above",
+                        name(1),
+                        name(2),
+                        observation,
+                        b.radius
+                    ));
+                } else {
+                    content = content.child(format!(
+                        "{}   A  {} at {}    B  {} at {}    Side chooses A below zero and B above.",
+                        if d.raise { "Raise" } else { "Lower" },
+                        name(1),
+                        d.speeds[0],
+                        name(2),
+                        d.speeds[1]
+                    ));
+                }
                 if let Some(t) = report.fit {
                     content = content.child(format!(
                         "Fit   negative {} to {}     positive {} to {}",
@@ -467,6 +495,29 @@ impl Render for Panel {
                             .child(p.scenes[pair.scene].name.clone()),
                     );
                     for (i, t) in pair.traces.iter().enumerate() {
+                        if let Some(out) = &t.routine {
+                            let action = match t.choice.as_str() {
+                                "left" => name(1),
+                                "right" => name(2),
+                                _ => "Wait".into(),
+                            };
+                            let proof = if t.choice == "left" {
+                                format!("{:.2} m from target", out.remaining)
+                            } else {
+                                out.receipts.join(", ")
+                            };
+                            content = content.child(div().flex_none().child(format!(
+                                "{}   {:.2}   {}   {}   {}   {}   {} ticks",
+                                engine::ARMS[i],
+                                t.observed,
+                                if out.near { "near" } else { "far" },
+                                action,
+                                out.terminal,
+                                proof,
+                                t.ticks
+                            )));
+                            continue;
+                        }
                         let k = usize::from(t.choice == "right");
                         content = content.child(div().flex_none().child(format!(
                             "{}   {} = {:.2}   {}   {}   {}   Y {:.2} to {:.2}   {} ticks   {}",
@@ -519,70 +570,179 @@ impl Render for Panel {
                     }
                 }));
             } else {
-                let mut binds = row();
-                for (i, title) in [(1, "Station A"), (2, "Station B")] {
-                    binds = binds
-                        .child(self.edit(title, cx, move |d, p| {
-                            let start = p.actors.iter().position(|a| a.id == d.ids[i]).unwrap_or(0);
-                            if let Some(a) = p
-                                .actors
-                                .iter()
-                                .cycle()
-                                .skip(start + 1)
-                                .take(p.actors.len())
-                                .find(|a| a.id != d.ids[0] && engine::marker(a))
-                            {
-                                d.ids[i] = a.id.clone()
+                let mut ready = true;
+                if let Some(b) = &d.binding {
+                    let mut entries = row();
+                    for (i, title) in [(0, "Walk A"), (1, "Send B")] {
+                        let values = routines::options(p.actor(&d.ids[0]).unwrap(), i);
+                        let shown = if values.is_empty() {
+                            "Missing".to_string()
+                        } else {
+                            b.names[i].clone()
+                        };
+                        entries = entries
+                            .child(self.edit(title, cx, move |d, _| {
+                                let b = d.binding.as_mut().unwrap();
+                                if !values.is_empty() {
+                                    let n = values
+                                        .iter()
+                                        .position(|name| name == &b.names[i])
+                                        .map_or(0, |n| (n + 1) % values.len());
+                                    b.names[i] = values[n].clone();
+                                }
+                            }))
+                            .child(shown);
+                    }
+                    let inputs = row()
+                        .child(self.edit("Observe", cx, |d, _| {
+                            let b = d.binding.as_mut().unwrap();
+                            if b.proximity {
+                                b.proximity = false;
+                                d.axis = Axis::X
+                            } else if d.axis == Axis::X {
+                                d.axis = Axis::Z
+                            } else {
+                                b.proximity = true
                             }
                         }))
-                        .child(name(i));
-                }
-                let options = row()
-                    .child(self.edit("Observe", cx, |d, p| {
-                        d.axis = match d.axis {
-                            Axis::X if p.world.mode.is_3d() => Axis::Z,
-                            Axis::X => Axis::Y,
-                            _ => Axis::X,
+                        .child(observation)
+                        .child(self.edit("Range", cx, |d, _| {
+                            let b = d.binding.as_mut().unwrap();
+                            b.radius = b.radius % 12 + 1
+                        }))
+                        .child(format!("< {} m", b.radius))
+                        .child(self.edit("Budget", cx, |d, _| {
+                            d.budget = if d.budget >= 300 { 60 } else { d.budget + 60 }
+                        }))
+                        .child(format!("{} ticks", d.budget));
+                    let rules = row()
+                        .child(self.edit(
+                            if b.proximity { "Far" } else { "Negative" },
+                            cx,
+                            |d, _| d.rows[0] = cycle(d.rows[0]),
+                        ))
+                        .child(label(d.rows[0]))
+                        .child(self.edit(
+                            if b.proximity { "Near" } else { "Positive" },
+                            cx,
+                            |d, _| d.rows[1] = cycle(d.rows[1]),
+                        ))
+                        .child(label(d.rows[1]))
+                        .child(self.edit("Zero or tied", cx, |d, _| d.fallback = cycle(d.fallback)))
+                        .child(label(d.fallback))
+                        .child(self.edit(
+                            if b.cancel_key {
+                                "X stops walk"
+                            } else {
+                                "No stop key"
+                            },
+                            cx,
+                            |d, _| {
+                                let b = d.binding.as_mut().unwrap();
+                                b.cancel_key = !b.cancel_key
+                            },
+                        ));
+                    content = content
+                        .child(entries.flex_none())
+                        .child(inputs.flex_none())
+                        .child(rules.flex_none())
+                        .child(div().flex_none().child("All recipients must be in range or sending is skipped. Failed or stopped walks end without a retry."));
+                    match routines::preview(p, d) {
+                        Err(e) => {
+                            ready = false;
+                            content = content.child(div().flex_none().child(format!("{e:#}")));
                         }
-                    }))
-                    .child(format!("Own {:?} position", d.axis))
-                    .child(self.edit("Goal", cx, |d, _| d.raise = !d.raise))
-                    .child(if d.raise {
-                        "Raise station"
-                    } else {
-                        "Lower station"
-                    })
-                    .child(self.edit("Budget", cx, |d, _| {
-                        d.budget = if d.budget == 300 { 60 } else { d.budget + 60 }
-                    }))
-                    .child(format!("{} ticks", d.budget));
-                let rules = row()
-                    .child(self.edit("Negative", cx, |d, _| d.rows[0] = cycle(d.rows[0])))
-                    .child(label(d.rows[0]))
-                    .child(self.edit("Positive", cx, |d, _| d.rows[1] = cycle(d.rows[1])))
-                    .child(label(d.rows[1]))
-                    .child(self.edit("Zero fallback", cx, |d, _| d.fallback = cycle(d.fallback)))
-                    .child(label(d.fallback));
-                let speeds = row()
-                    .child(self.edit("Speed A", cx, |d, _| d.speeds[0] = d.speeds[0] % 8 + 1))
-                    .child(d.speeds[0].to_string())
-                    .child(self.edit("Speed B", cx, |d, _| d.speeds[1] = d.speeds[1] % 8 + 1))
-                    .child(d.speeds[1].to_string())
-                    .child(if p.world.mode.is_3d() {
-                        "metres per second"
-                    } else {
-                        "units of 60 pixels per second"
-                    });
-                let pause = if d.pause {
-                    "Pause on claim: on"
+                        Ok(lines) => {
+                            for line in lines {
+                                content = content.child(div().flex_none().child(line));
+                            }
+                            ready = b.approved;
+                            let consent = if ready {
+                                "Revoke approval"
+                            } else {
+                                "Allow listed actions"
+                            };
+                            actions = actions.child(self.button(consent, false, cx, |s, _| {
+                                let binding = s.draft.as_mut().unwrap().binding.as_mut().unwrap();
+                                binding.approved = !binding.approved;
+                                s.status = if binding.approved {
+                                    "Actions and completion checks approved. Compare on private copies."
+                                } else {
+                                    "Approval removed."
+                                }.into();
+                            }));
+                        }
+                    }
                 } else {
-                    "Pause on claim: off"
-                };
-                content=content.child(binds)
+                    let mut binds = row();
+                    for (i, title) in [(1, "Station A"), (2, "Station B")] {
+                        binds = binds
+                            .child(self.edit(title, cx, move |d, p| {
+                                let start =
+                                    p.actors.iter().position(|a| a.id == d.ids[i]).unwrap_or(0);
+                                if let Some(a) = p
+                                    .actors
+                                    .iter()
+                                    .cycle()
+                                    .skip(start + 1)
+                                    .take(p.actors.len())
+                                    .find(|a| a.id != d.ids[0] && engine::marker(a))
+                                {
+                                    d.ids[i] = a.id.clone()
+                                }
+                            }))
+                            .child(name(i));
+                    }
+                    let options = row()
+                        .child(self.edit("Observe", cx, |d, p| {
+                            d.axis = match d.axis {
+                                Axis::X if p.world.mode.is_3d() => Axis::Z,
+                                Axis::X => Axis::Y,
+                                _ => Axis::X,
+                            }
+                        }))
+                        .child(format!("Own {:?} position", d.axis))
+                        .child(self.edit("Goal", cx, |d, _| d.raise = !d.raise))
+                        .child(if d.raise {
+                            "Raise station"
+                        } else {
+                            "Lower station"
+                        })
+                        .child(self.edit("Budget", cx, |d, _| {
+                            d.budget = if d.budget == 300 { 60 } else { d.budget + 60 }
+                        }))
+                        .child(format!("{} ticks", d.budget));
+                    let rules = row()
+                        .child(self.edit("Negative", cx, |d, _| d.rows[0] = cycle(d.rows[0])))
+                        .child(label(d.rows[0]))
+                        .child(self.edit("Positive", cx, |d, _| d.rows[1] = cycle(d.rows[1])))
+                        .child(label(d.rows[1]))
+                        .child(
+                            self.edit("Zero fallback", cx, |d, _| d.fallback = cycle(d.fallback)),
+                        )
+                        .child(label(d.fallback));
+                    let speeds = row()
+                        .child(self.edit("Speed A", cx, |d, _| d.speeds[0] = d.speeds[0] % 8 + 1))
+                        .child(d.speeds[0].to_string())
+                        .child(self.edit("Speed B", cx, |d, _| d.speeds[1] = d.speeds[1] % 8 + 1))
+                        .child(d.speeds[1].to_string())
+                        .child(if p.world.mode.is_3d() {
+                            "metres per second"
+                        } else {
+                            "units of 60 pixels per second"
+                        });
+                    let pause = if d.pause {
+                        "Pause on claim: on"
+                    } else {
+                        "Pause on claim: off"
+                    };
+                    content=content.child(binds)
                     .child("Each routine claims its own job, walks to the station and requests service on arrival.")
                     .child(options).child(rules).child(speeds)
                     .child(self.edit(pause,cx,|d,_|d.pause=!d.pause))
                     .child("Use only your own scenes. Match actor names across independent practice and check layouts.");
+                }
+                let mut roles = row();
                 for (i, scene) in p.scenes.iter().enumerate() {
                     let mut line = row().child(scene.name.clone());
                     if scene.id == p.active_scene {
@@ -596,7 +756,13 @@ impl Render for Panel {
                         line = line.child(
                             frame::action_button(&self.kit, format!("role{i}"), role, false, true)
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    let r = &mut s.draft.as_mut().unwrap().roles[i];
+                                    let draft = s.draft.as_mut().unwrap();
+                                    if let Some(b) = &mut draft.binding {
+                                        b.approved = false
+                                    }
+                                    s.status =
+                                        "Layout selection changed. Review before comparing.".into();
+                                    let r = &mut draft.roles[i];
                                     *r = match r {
                                         Role::Skip => Role::Practice,
                                         Role::Practice => Role::Check,
@@ -606,21 +772,30 @@ impl Render for Panel {
                                 })),
                         );
                     }
-                    content = content.child(line.flex_none());
+                    if d.binding.is_some() {
+                        roles = roles.child(line.flex_none())
+                    } else {
+                        content = content.child(line.flex_none())
+                    }
                 }
-                actions = actions
-                    .child(self.button("Run comparison", true, cx, |s, cx| s.run(false, cx)))
-                    .child(self.button("Save draft", false, cx, |s, _| {
-                        let path = file(&s.base).with_extension("draft");
-                        let data = serde_json::to_vec(&(key(&s.base["disk"]), &s.draft)).unwrap();
-                        s.status = match fs::create_dir_all(path.parent().unwrap())
-                            .map_err(|e| e.to_string())
-                            .and_then(|_| blockloom_core::files::write_atomic(&path, data))
-                        {
-                            Ok(_) => "Draft saved locally for this scene revision.".into(),
-                            Err(e) => e,
-                        }
-                    }));
+                if d.binding.is_some() {
+                    content = content.child(roles.flex_none())
+                }
+                if ready {
+                    actions = actions
+                        .child(self.button("Run comparison", true, cx, |s, cx| s.run(false, cx)))
+                }
+                actions = actions.child(self.button("Save draft", false, cx, |s, _| {
+                    let path = file(&s.base).with_extension("draft");
+                    let data = serde_json::to_vec(&(key(&s.base["disk"]), &s.draft)).unwrap();
+                    s.status = match fs::create_dir_all(path.parent().unwrap())
+                        .map_err(|e| e.to_string())
+                        .and_then(|_| blockloom_core::files::write_atomic(&path, data))
+                    {
+                        Ok(_) => "Draft saved locally for this scene revision.".into(),
+                        Err(e) => e,
+                    }
+                }));
             }
         }
         div()
