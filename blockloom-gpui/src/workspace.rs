@@ -431,6 +431,13 @@ impl Editor {
     }
 
     pub(super) fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = if !self.state["project"]["checkpoint"].is_null()
+            && matches!(tab, Tab::Interface | Tab::Devices)
+        {
+            Tab::Code
+        } else {
+            tab
+        };
         self.workspace.tab = tab;
         if self.workspace.game_shown() {
             self.open_game(window, cx);
@@ -601,7 +608,9 @@ impl Editor {
             .unwrap_or("Blockloom")
             .to_owned();
         let running = self.state["running"] == true;
-        let paused = running && self.state["paused"] == true;
+        let checkpoint = !self.state["project"]["checkpoint"].is_null();
+        let can_pause = running && !checkpoint;
+        let paused = can_pause && self.state["paused"] == true;
         let width = f64::from(window.viewport_size().width)
             - 2. * frame::inset(window)
             - if frame::client(window) { 134. } else { 0. };
@@ -610,12 +619,12 @@ impl Editor {
         // Reserve the title drag area and playback before expanding optional controls.
         let mut room = width
             - 33.
-                * [close, running, paused, multiplayer]
+                * [close, can_pause, paused, multiplayer]
                     .into_iter()
                     .filter(|v| *v)
                     .count() as f64;
         let sharing = !self.state["coedit"].is_null();
-        let collaboration = room >= if sharing { 830. } else { 1130. };
+        let collaboration = !checkpoint && room >= if sharing { 830. } else { 1130. };
         if collaboration {
             room -= if sharing { 280. } else { 210. };
         }
@@ -667,7 +676,10 @@ impl Editor {
                 ),
             )
             .child(self.menu_button(Menu::Project, cx))
-            .child(self.menu_button(Menu::Create, cx))
+            .when(
+                !checkpoint || (!running && crate::sidebar::checkpoint_scene(&self.state)),
+                |r| r.child(self.menu_button(Menu::Create, cx)),
+            )
             .child(self.search_commands(room, cx))
             .child(divider(kit));
 
@@ -678,7 +690,9 @@ impl Editor {
             ("editor.build", "Build", "package", 645.),
             ("editor.publish", "Publish", "upload", 645.),
         ] {
-            if room < minimum || (id == "editor.publish" && !crate::publish::enabled()) {
+            if room < minimum
+                || (id == "editor.publish" && (checkpoint || !crate::publish::enabled()))
+            {
                 continue;
             }
             let enabled = crate::commands::enabled(id, &self.state, self.game.is_some());
@@ -733,7 +747,7 @@ impl Editor {
                     })),
             );
         }
-        if running {
+        if can_pause {
             row = row.child(
                 tool(
                     kit,
@@ -823,13 +837,18 @@ impl Editor {
             .bg(kit.c("panel"))
             .border_b_1()
             .border_color(kit.c("borderSoft"));
+        let checkpoint = !self.state["project"]["checkpoint"].is_null();
         for (tab, label, glyph) in VIEWS {
+            if checkpoint && matches!(tab, Tab::Interface | Tab::Devices) {
+                continue;
+            }
             let active = self.workspace.tab == tab
                 || (self.workspace.split
                     && self.workspace.editor_shown()
                     && matches!(tab, Tab::Game | Tab::Code));
             let tip = match tab {
                 Tab::Code => "Edit blocks for the selected actor",
+                Tab::Game if checkpoint => "Preview the checkpoint room",
                 Tab::Game => "Arrange actors and edit the scene",
                 Tab::Interface => "Design menus and game screens",
                 Tab::Devices => "Run on Android devices and emulators",
@@ -888,6 +907,11 @@ impl Editor {
                     width >= 1020.,
                 ),
             ] {
+                if crate::sidebar::fixed_room(&self.state)
+                    && matches!(id, "editor.actors" | "editor.inspector")
+                {
+                    continue;
+                }
                 if id == "editor.blocks" && (!self.workspace.code_shown() || self.editor.is_none())
                 {
                     continue;
@@ -939,9 +963,19 @@ impl Editor {
                 );
             }
         }
-        row = self.scene_selector(row, width, cx);
+        if checkpoint {
+            row = row.child(divider(kit)).child(
+                tool(kit, "Checkpoints", "settings", false, width >= 760.)
+                    .tab_index(0)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_project_settings(window, cx)),
+                    ),
+            );
+        } else {
+            row = self.scene_selector(row, width, cx);
+        }
         row.child(divider(kit))
-            .when(width >= 825., |r| {
+            .when(!checkpoint && width >= 825., |r| {
                 r.child(
                     tool(kit, "AI", "plug-zap", false, width >= 1090.)
                         .tab_index(0)
@@ -986,6 +1020,9 @@ impl Editor {
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
         ] {
+            if !self.panel_available(&panel) {
+                continue;
+            }
             let active = self.panel_visible_anywhere(&panel);
             let tone = if active { "accent" } else { "textDim" };
             let btn = handle(
@@ -1039,7 +1076,10 @@ impl Editor {
             }
             row = row.child(plugins);
         }
-        if quick_art && !self.panel_visible_anywhere(&PanelId::Assets) {
+        if quick_art
+            && self.panel_available(&PanelId::Assets)
+            && !self.panel_visible_anywhere(&PanelId::Assets)
+        {
             for (id, label, glyph) in [
                 ("editor.newImage", "Draw", "brush"),
                 ("editor.newModel", "Build model", "box"),
@@ -1216,6 +1256,14 @@ impl Editor {
             .bg(kit.c("canvas"))
             .relative();
         let Some((_, editor)) = &self.editor else {
+            if crate::sidebar::fixed_room(&self.state) {
+                return pane.p_4().child(
+                    "Controls are unavailable: reopen the room or undo the last actor change.",
+                );
+            }
+            if crate::sidebar::checkpoint_scene(&self.state) && self.state["running"] == true {
+                return pane.p_4().child("Stop Play to add an actor.");
+            }
             if let Some(preview) = self.arena_preview(layout.code as f32, cx) {
                 return pane.child(preview);
             }
@@ -1253,7 +1301,7 @@ impl Editor {
             editor.read(cx),
             kit,
             layout.palette as f32,
-            self.start_panel_hidden,
+            self.start_panel_hidden || !self.state["project"]["checkpoint"].is_null(),
             cx,
         );
         if layout.palette == 0. {
@@ -1288,6 +1336,38 @@ impl Editor {
             .flex()
             .flex_col()
             .overflow_hidden();
+        if !self.state["project"]["checkpoint"].is_null() {
+            let running = self.state["running"] == true;
+            return pane
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_4()
+                .text_size(px(13.))
+                .child(if running {
+                    "The checkpoint room is open in its own window."
+                } else {
+                    "Play opens this room in a separate offline window."
+                })
+                .child(
+                    frame::button(
+                        &self.kit,
+                        if running { "Stop room" } else { "Play room" },
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_action(
+                            if running {
+                                "stop_project"
+                            } else {
+                                "run_project"
+                            },
+                            window,
+                            cx,
+                        )
+                    })),
+                );
+        }
         let Some(game) = &self.game else {
             return pane
                 .items_center()

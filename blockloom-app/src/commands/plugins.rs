@@ -148,9 +148,20 @@ pub(crate) fn load_active(dir: &Path) -> ActivePlugins {
     active
 }
 
+pub(crate) fn for_project(project: &Project, dir: &Path) -> ActivePlugins {
+    if project.checkpoint.is_some() {
+        blockloom_core::shader_lib::set_extra(Default::default());
+        return ActivePlugins::default();
+    }
+    load_active(dir)
+}
+
 /// The open project's folder, refusing a copy that only shares another
 /// editor's files: package changes would race the owner's.
 fn owned_dir(s: &AppState) -> Result<PathBuf, String> {
+    if s.project().is_some_and(|p| p.checkpoint.is_some()) {
+        return Err("Checkpoint projects do not load plugins: use a regular project".into());
+    }
     let Some(open) = &s.open else {
         return Err("No project is open: open or create one on the Dashboard".to_string());
     };
@@ -189,7 +200,7 @@ pub(crate) fn loadout(s: &AppState) -> blockloom_plugin_api::loadout::Loadout {
 /// made, which also keeps it from reloading its own change.
 pub(crate) fn reload(s: &mut AppState, bump: bool) {
     if let Some(open) = s.open.as_mut() {
-        open.plugins = load_active(&open.dir);
+        open.plugins = for_project(&open.project, &open.dir);
         open.modules.retain(&open.plugins);
         if bump {
             let revision = blockloom_core::sync::bump_revision(&open.dir);

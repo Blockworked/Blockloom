@@ -1912,6 +1912,7 @@ fn project_with_headers(
         systems: Vec::new(),
         living: Default::default(),
         simulation: None,
+        checkpoint: None,
         workbench: Default::default(),
         settings: Default::default(),
     }

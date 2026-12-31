@@ -1,5 +1,10 @@
 use super::{Editor, Pick};
-use blockloom_core::{physics::sample, project::folder_name, scene::Mode};
+use blockloom_core::{
+    checkpoint_room::{Scenario, Spec},
+    physics::sample,
+    project::folder_name,
+    scene::Mode,
+};
 use blockstitch_gpui::controls::{ControlEvent, EditAction, StitchControl};
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Check, Control, Field};
@@ -32,10 +37,26 @@ struct Starter {
     sample: &'static str,
 }
 
+fn checkpoint(sample: &str) -> Option<Scenario> {
+    match sample {
+        "checkpoint-bridge" => Some(Scenario::Bridge),
+        "checkpoint-supply" => Some(Scenario::Supply),
+        _ => None,
+    }
+}
+
+fn compatible(sample: &str, mode: Mode) -> bool {
+    if checkpoint(sample).is_some() {
+        mode == Mode::TwoD
+    } else {
+        sample::modes(sample).contains(&mode)
+    }
+}
+
 impl Starter {
     fn switch(&mut self, mode: Mode) {
         self.mode = mode;
-        if !sample::modes(self.sample).contains(&mode) {
+        if !compatible(self.sample, mode) {
             self.sample = "";
         }
     }
@@ -43,6 +64,16 @@ impl Starter {
     fn args(&self, name: &str, location: &str) -> Option<Value> {
         let name = name.trim();
         (!name.is_empty()).then(|| {
+            if let Some(scenario) = checkpoint(self.sample) {
+                let spec = Spec {
+                    scenario,
+                    archive: true,
+                    import: true,
+                    travel: true,
+                    export_archive: false,
+                };
+                return json!({"name": name, "location": location.trim(), "spec": spec});
+            }
             json!({
                 "name": name, "location": location.trim(), "mode": self.mode, "sample": self.sample
             })
@@ -52,6 +83,14 @@ impl Starter {
 
 fn sample_info(key: &'static str) -> (&'static str, &'static str) {
     match key {
+        "checkpoint-bridge" => (
+            "Checkpoint bridge",
+            "Fork an intact bridge and choose the cart's route in each branch. Offline turns, no physics.",
+        ),
+        "checkpoint-supply" => (
+            "Checkpoint supply",
+            "Advance deliveries one turn at a time. Fork a branch while cargo is on the way. Offline only.",
+        ),
         "physics-playground" => (
             "Physics playground",
             "Experiment with crates, a pendulum, a motor wheel, a breakable joint and a trigger zone.",
@@ -230,7 +269,12 @@ impl Editor {
             .args(&text(&draft.name, cx), &text(&draft.location, cx))
         {
             draft.busy = true;
-            self.request("create_project", args, cx);
+            let command = if checkpoint(draft.starter.sample).is_some() {
+                "create_checkpoint_project"
+            } else {
+                "create_project"
+            };
+            self.request(command, args, cx);
         } else {
             self.error = Some("Give the project a name".into());
         }
@@ -313,8 +357,9 @@ impl Editor {
         }
         let mut choices = div().flex().flex_wrap().gap_2();
         for sample in std::iter::once("")
+            .chain(["checkpoint-bridge", "checkpoint-supply"])
             .chain(sample::SAMPLES)
-            .filter(|s| sample::modes(s).contains(&starter.mode))
+            .filter(|s| compatible(s, starter.mode))
         {
             choices = choices.child(
                 self.library_button(sample_info(sample).0, starter.sample == sample)
@@ -352,7 +397,9 @@ impl Editor {
             )
             .child(caption("Dimension"))
             .child(modes)
-            .child(caption(if starter.mode.is_3d() {
+            .child(caption(if checkpoint(starter.sample).is_some() {
+                "A fixed 2D room. Set archive and travel permissions in Project settings."
+            } else if starter.mode.is_3d() {
                 "Meshes and 3D physics, measured in metres. You can switch later."
             } else {
                 "Sprites and flat physics, measured in pixels. You can switch later."
@@ -494,6 +541,29 @@ mod tests {
     use blockloom_core::{hub, project};
     use serde_json::{Value, json};
     use std::{env, fs, path::Path, process::Command};
+
+    #[test]
+    fn checkpoint_rooms_are_explicit_2d_starters() {
+        for (sample, scenario) in [
+            ("checkpoint-bridge", "Bridge"),
+            ("checkpoint-supply", "Supply"),
+        ] {
+            let mut starter = Starter {
+                sample,
+                mode: Mode::TwoD,
+            };
+            assert!(super::compatible(sample, Mode::TwoD));
+            assert!(!super::compatible(sample, Mode::ThreeD));
+            assert_eq!(
+                starter.args(" Test ", " /games ").unwrap(),
+                json!({"name":"Test","location":"/games","spec":{"scenario":scenario,
+                    "archive":true,"import":true,"travel":true,"export_archive":false}})
+            );
+            starter.switch(Mode::ThreeD);
+            assert_eq!(starter.sample, "");
+            assert!(starter.args("Test", "").unwrap().get("spec").is_none());
+        }
+    }
 
     #[test]
     fn dimension_changes_keep_only_compatible_templates() {

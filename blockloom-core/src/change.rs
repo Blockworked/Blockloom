@@ -423,6 +423,7 @@ pub fn header_of(p: &Project) -> Project {
         systems,
         living,
         simulation,
+        checkpoint,
         settings,
     } = p;
     Project {
@@ -444,6 +445,7 @@ pub fn header_of(p: &Project) -> Project {
         systems: systems.clone(),
         living: living.clone(),
         simulation: simulation.clone(),
+        checkpoint: checkpoint.clone(),
         settings: settings.clone(),
     }
 }
@@ -468,6 +470,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         systems,
         living,
         simulation,
+        checkpoint,
         settings,
     } = a;
     *id == b.id
@@ -487,6 +490,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         && *systems == b.systems
         && *living == b.living
         && *simulation == b.simulation
+        && *checkpoint == b.checkpoint
         && *settings == b.settings
 }
 
@@ -554,6 +558,20 @@ mod tests {
         change.apply(&mut back, false);
         assert_eq!(&back, before, "backward");
         change
+    }
+
+    #[test]
+    fn checkpoint_room_changes_only_the_project_header() {
+        let before = project();
+        let mut after = before.clone();
+        after.checkpoint = Some(Default::default());
+        let change = round_trip(&before, &after);
+        assert!(change.touches_index());
+        assert!(change.scenes.is_empty());
+        let mut edited = after.clone();
+        edited.checkpoint.as_mut().unwrap().archive = true;
+        assert!(round_trip(&after, &edited).touches_index());
+        assert!(round_trip(&edited, &before).touches_index());
     }
 
     #[test]

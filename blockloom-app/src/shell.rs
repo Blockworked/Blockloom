@@ -137,6 +137,75 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "create-checkpoint-project",
+        cmd: "create_checkpoint_project",
+        aliases: &["create_checkpoint_project"],
+        summary: "Create an offline checkpoint project. Supply spec with scenario (Bridge or Supply), archive, import, travel and export_archive.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "location",
+                ty: "parent folder",
+                required: false,
+            },
+            ArgSpec {
+                name: "spec",
+                ty: "object",
+                required: true,
+            },
+            ArgSpec {
+                name: "discard",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "enable-checkpoint-scene",
+        cmd: "enable_checkpoint_scene",
+        aliases: &["enable_checkpoint_scene"],
+        summary: "Enable offline checkpoints on the owner's saved ordinary 2D scene. Supply the absolute project path and id. Keeps the scene and clears edit undo.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "folder path",
+                required: true,
+            },
+            ArgSpec {
+                name: "projectId",
+                ty: "string",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "set-checkpoint-room",
+        cmd: "set_checkpoint_room",
+        aliases: &["set_checkpoint_room"],
+        summary: "Edit permissions on a stopped checkpoint project. Supply the open path, expected current spec and replacement spec with the same scenario.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "folder path",
+                required: true,
+            },
+            ArgSpec {
+                name: "expected",
+                ty: "object",
+                required: true,
+            },
+            ArgSpec {
+                name: "spec",
+                ty: "object",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
         name: "layout-status",
         cmd: "layout_status",
         aliases: &["layout_status"],

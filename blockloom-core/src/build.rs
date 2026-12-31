@@ -14,6 +14,9 @@
 //! carries what linking them needs. [`targets`] answers both questions at
 //! once, which is what the Build dialog shows.
 
+mod checkpoint;
+pub use checkpoint::check_checkpoint_target;
+
 use crate::android;
 use crate::codegen;
 use crate::distribution;
@@ -432,6 +435,8 @@ fn staged_player(target: &Target, fallback: &Path) -> Option<PathBuf> {
 /// What a build carries beyond the project itself.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct BuildOptions {
+    /// Pin a queued checkpoint build to its initiating editor, revision and controls.
+    pub checkpoint_receipt: Option<String>,
     /// Package the headless host and its game data as a separate distribution.
     pub dedicated: bool,
     /// Ship the blocks as one native library as well as the document.
@@ -698,6 +703,14 @@ pub fn build(
     parent: &Path,
     options: BuildOptions,
 ) -> Result<Build, String> {
+    check_checkpoint_target(project, target, options.dedicated)?;
+    let prepared;
+    let project = if project.checkpoint.is_some() {
+        prepared = crate::checkpoint_room::prepare(project, project_dir)?;
+        &prepared
+    } else {
+        project
+    };
     pack::validate_native_physics_target(project, !target.is_web() && !target.is_android())?;
     crate::terrain::store::check_supports(project, Some(project_dir))?;
     if options.dedicated {
@@ -722,6 +735,9 @@ pub fn build(
             "Build destination is inside the game assets: choose an output folder outside assets"
                 .into(),
         );
+    }
+    if project.checkpoint.is_some() {
+        return checkpoint::build_room(project, project_dir, target, player, parent, options);
     }
     check_script_languages(project, target)?;
     check_score_target(project, target)?;
@@ -1817,6 +1833,7 @@ struct Layout {
 }
 
 pub fn check_dedicated(project: &Project, target: &Target) -> Result<(), String> {
+    check_checkpoint_target(project, target, true)?;
     if !is_host(target) {
         return Err(
             "Unsupported server platform: build on the desktop OS that will run this server".into(),

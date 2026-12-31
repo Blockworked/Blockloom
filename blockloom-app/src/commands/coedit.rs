@@ -16,6 +16,7 @@ pub(crate) fn share_edit(
     bind: String,
 ) -> Result<CoEditStatus, String> {
     let mut s = lock(state)?;
+    super::checkpoint::require_world(&s)?;
     let bind = if bind.trim().is_empty() {
         let ip =
             lan_address().ok_or("No LAN address found: connect to a network or give IP:port")?;
@@ -37,6 +38,7 @@ pub(crate) fn join_edit(
     invite: String,
 ) -> Result<CoEditStatus, String> {
     let mut s = lock(state)?;
+    super::checkpoint::require_world(&s)?;
     start(&mut s, app, |project| CoEdit::join(&invite, project))
 }
 

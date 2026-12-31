@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schema)]
+#[cfg_attr(not(target_arch = "wasm32"), serde(deny_unknown_fields))]
 pub struct SaveData {
     #[serde(default)]
     pub globals: HashMap<String, Evaluated>,
@@ -281,9 +282,10 @@ pub fn list_slots(project_id: &str) -> Vec<String> {
 /// Deletes one named slot's file in `branch`. Answers whether a file was there.
 pub fn delete_slot_in(project_id: &str, branch: Option<&str>, slot: &str) -> Result<bool, String> {
     let file = slot_path_in(project_id, branch, slot)?;
-    // Its living world is part of the save.
+    // Refuse an unreadable slot before removing its living world.
+    let had_file = read_existing(&file)?.is_some();
     let had_world = crate::living::store::delete(&crate::living::store::dir_for(&file))?;
-    if !file.is_file() {
+    if !had_file {
         return Ok(had_world);
     }
     std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -295,15 +297,38 @@ pub fn delete_slot(project_id: &str, slot: &str) -> Result<bool, String> {
     delete_slot_in(project_id, None, slot)
 }
 
-pub fn read(path: &Path) -> Result<SaveData, String> {
-    if !path.is_file() {
-        return Ok(SaveData::default());
+/// Only a missing entry starts fresh. A dangling link is still an entry.
+fn read_existing(path: &Path) -> Result<Option<SaveData>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!(
+                "{} is not a save file: restore a regular file",
+                path.display()
+            ));
+        }
+        Ok(_) => {}
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    if !text.trim_start().starts_with('{') {
+        return Err(format!(
+            "Invalid save at {}: restore a JSON object",
+            path.display()
+        ));
+    }
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub fn read(path: &Path) -> Result<SaveData, String> {
+    Ok(read_existing(path)?.unwrap_or_default())
 }
 
 pub fn write(path: &Path, data: &SaveData) -> Result<(), String> {
+    // The destination may have become unreadable since Play began.
+    read_existing(path)?;
     let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
     crate::files::write_atomic(path, json)
 }
@@ -312,6 +337,34 @@ pub fn write(path: &Path, data: &SaveData) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::scene::Mode;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn ordinary_save_guard_distinguishes_missing_files_from_failed_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("game.json");
+        let empty = SaveData::default();
+        assert_eq!(read(&file).unwrap(), empty);
+        std::fs::write(&file, r#"{"globals":{},"actors":{}}"#).unwrap();
+        assert_eq!(read(&file).unwrap(), empty);
+        write(&file, &empty).unwrap();
+        for bad in ["", "{", "[]", r#"{"actors":null}"#, r#"{"future":1}"#] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(read(&file).is_err());
+            assert!(write(&file, &empty).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+        }
+        assert!(read(dir.path()).is_err());
+        assert!(write(dir.path(), &empty).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("dangling.json");
+            std::os::unix::fs::symlink(dir.path().join("missing.json"), &link).unwrap();
+            assert!(read(&link).is_err());
+            assert!(write(&link, &empty).is_err());
+            assert!(link.is_symlink());
+        }
+    }
 
     #[test]
     fn only_declared_slots_are_restored() {

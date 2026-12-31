@@ -13,7 +13,7 @@
 //! for both kinds.
 
 use crate::codegen::LOGIC_ABI_VERSION;
-use crate::pack::PACK_VERSION;
+use crate::pack::CROSS_PACK_VERSION;
 use crate::script::abi::ABI_VERSION;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ impl Manifest {
             target: platform.triple.into(),
             rust_target: platform.rust_target.into(),
             rustc: rustc.into(),
-            pack: PACK_VERSION,
+            pack: CROSS_PACK_VERSION,
             script_abi: ABI_VERSION,
             logic_abi: LOGIC_ABI_VERSION,
         })
