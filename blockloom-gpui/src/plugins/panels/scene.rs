@@ -2,6 +2,7 @@
 use super::*;
 use blockstitch_gpui::controls::{ControlEvent, StitchControl};
 use blockstitch_view::controls::{Control, Slider};
+use blockstitch_view::property_form::{Input, Target, What};
 
 #[derive(Default)]
 pub(super) struct Inspector {
@@ -26,6 +27,39 @@ pub(super) fn inspector(panel: &Value) -> Option<(usize, &str)> {
 
 pub(super) fn is_read(call: &Call) -> bool {
     inspector(&call.panel).is_some_and(|(j, _)| j == call.index)
+}
+
+fn take_field(form: &mut PropertyForm, target: &Target, value: String) -> Result<(), String> {
+    if value == PropertyForm::shown_text(target) {
+        return Ok(());
+    }
+    if target.what == What::Number && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+        let name = target.names().join(".");
+        return Err(format!(
+            "Invalid {name}: enter a finite number before applying"
+        ));
+    }
+    if let Some(next) = form.input(target, Input::Text(value)) {
+        form.value = next;
+    }
+    Ok(())
+}
+
+// A click can reach Apply before EditingFinished reaches the last input.
+// Read only mounted scalar fields. Keep unedited values at full precision.
+pub(super) fn arguments(
+    view: &mut StitchPropertyForm,
+    cx: &mut Context<StitchPropertyForm>,
+) -> Result<Value, String> {
+    let mut snapshot = view.form.clone();
+    for (_, target, _) in view.paint().controls {
+        if matches!(target.what, What::Number | What::Text | What::Multiline)
+            && let Some(value) = view.control(&target.key()).and_then(|c| c.read(cx).text())
+        {
+            take_field(&mut snapshot, &target, value)?;
+        }
+    }
+    Ok(snapshot.value)
 }
 
 fn binding(panel: &Value, action: &Value) -> Option<Call> {
@@ -140,6 +174,14 @@ fn button(
 }
 
 impl Plugins {
+    pub(in crate::plugins) fn scene_slider_focused(&self, window: &Window, cx: &App) -> bool {
+        self.panels
+            .scene
+            .slider
+            .as_ref()
+            .is_some_and(|slider| slider.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     pub(in crate::plugins) fn scene_slider(
         &mut self,
         width: f64,
@@ -365,8 +407,46 @@ impl Plugins {
 
 #[cfg(test)]
 mod tests {
-    use super::{Inspector, binding};
+    use super::{Inspector, PropertyForm, Target, What, binding, take_field};
+    use blockstitch_view::property_form::Step;
     use serde_json::{Value, json};
+
+    #[test]
+    fn apply_reads_both_angles_and_the_last_typed_name() {
+        let mut form = PropertyForm::new(
+            Vec::new(),
+            json!({"object":"A","angle":15,"degrees":0,"x":1.23456789}),
+        );
+        let field = |name: &str, what, value| {
+            let schema = json!({"name":name,"type":if what == What::Text {"text"} else {"number"}});
+            Target {
+                steps: vec![Step::Field(schema.clone())],
+                field: schema,
+                value,
+                what,
+            }
+        };
+        let x = field("x", What::Number, form.value["x"].clone());
+        take_field(&mut form, &x, PropertyForm::shown_text(&x)).unwrap();
+        for (name, old, value) in [("angle", 15, "45"), ("degrees", 0, "30")] {
+            let target = field(name, What::Number, json!(old));
+            for bad in ["", "-", "NaN", "1e999"] {
+                assert!(take_field(&mut form, &target, bad.into()).is_err());
+                assert_eq!(form.value[name], old);
+            }
+            take_field(&mut form, &target, value.into()).unwrap();
+        }
+        take_field(
+            &mut form,
+            &field("object", What::Text, json!("A")),
+            "B".into(),
+        )
+        .unwrap();
+        assert_eq!(form.value["object"], "B");
+        assert_eq!(form.value["angle"].as_f64(), Some(45.));
+        assert_eq!(form.value["degrees"].as_f64(), Some(30.));
+        assert_eq!(form.value["x"], 1.23456789);
+    }
 
     fn panel() -> Value {
         json!({"plugin":"org.example.space",

@@ -201,7 +201,10 @@ impl Plugins {
     }
 
     pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
-        self.records.focus.contains_focused(window, cx) && !self.records.focus.is_focused(window)
+        // The slider consumes its arrow keys but should leave Undo and Save to Studio.
+        self.records.focus.contains_focused(window, cx)
+            && !self.records.focus.is_focused(window)
+            && !self.scene_slider_focused(window, cx)
     }
 
     pub(crate) fn sync_dock(&mut self, state: &Value, cx: &mut Context<Self>) {

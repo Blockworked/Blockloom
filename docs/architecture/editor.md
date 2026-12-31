@@ -164,6 +164,9 @@ its own commands to the actor that holds the component.
 including undo and redo. Inspection tokens exclude older answers.
 The dock stays in place while the slider submits the most recent value.
 One pointer drag has one history session, scoped to the owner and command.
+The slider handles arrow keys and leaves the editor shortcuts available.
+Apply reads mounted number and text fields before transferring focus,
+including the last field if its edit event has yet to arrive.
 The [Four space](../../plugins/four-space) panel uses this path to scrub
 a section without storing its meshes in project history.
 

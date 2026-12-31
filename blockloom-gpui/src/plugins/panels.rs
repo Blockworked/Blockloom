@@ -533,7 +533,21 @@ impl Plugins {
             return;
         };
         let form = draft.view.clone();
-        // Flush the active field before reading the arguments, as for resource saves.
+        let panel = &self.panels.definitions[i];
+        let scene_args = if scene::inspector(panel).is_some() && !output(panel, j) {
+            match form.update(cx, scene::arguments) {
+                Ok(args) => Some(args),
+                Err(error) => {
+                    self.message.clear();
+                    self.error = error;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // Commit pending edits to the underlying draft, as for resource saves.
         self.records.focus.focus(window, cx);
         let handle = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
@@ -557,7 +571,8 @@ impl Plugins {
                     cx.notify();
                     return;
                 }
-                let mut call = Call::new(panel, j, form.read(cx).form.value.clone());
+                let args = scene_args.unwrap_or_else(|| form.read(cx).form.value.clone());
+                let mut call = Call::new(panel, j, args);
                 if let Some(expected) = apply {
                     let offer = panels.drafts[&(i, j)].offer.as_ref();
                     if !offer.is_some_and(|o| o.review == expected) {
