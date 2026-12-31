@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Exercise the public editor workflow in disposable projects. Play needs a display."""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import argparse
 import json
 import os
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from build import ID, HERE, blank, create, editor
+from build import HERE, ID, blank, create, editor
 
 
 def refuse(sh, message, cmd, **args):
@@ -137,6 +137,16 @@ def workflow(base):
     print("Workshop passed edits, undo branches, picks, cold reopen and refusals", flush=True)
 
 
+def stop(sh):
+    sh("stop-project")
+    for _ in range(100):
+        status = sh("get-state")["status"] or {}
+        if not status.get("running") and not status.get("paused"):
+            return
+        time.sleep(0.05)
+    raise RuntimeError("Play did not stop: check the runtime log")
+
+
 def play(project, sample):
     with editor() as sh:
         sh("open-project", path=str(project))
@@ -180,7 +190,7 @@ def play(project, sample):
                 flush=True,
             )
         finally:
-            sh("stop-project")
+            stop(sh)
         if sample:
             assert sh(ID + "/inspect") == saved
         sh("close-project")
