@@ -77,7 +77,10 @@ fn xyz(p: V4) -> V3 {
 
 impl Volume {
     pub fn flat() -> Self {
-        Self { k: 0.0, radius: 1.0 }
+        Self {
+            k: 0.0,
+            radius: 1.0,
+        }
     }
 
     /// The space all round a ball in four dimensions, `radius` metres big.
@@ -311,8 +314,7 @@ impl Volume {
     pub fn turn_between(&self, a: &Pose, b: &Pose) -> Option<Quat> {
         let over = self.times(&self.back(a), b);
         let log = self.log(over.at());
-        (log.way != Way::Every)
-            .then(|| self.times(&self.back(&self.go(log.along)), &over).turn())
+        (log.way != Way::Every).then(|| self.times(&self.back(&self.go(log.along)), &over).turn())
     }
 
     /// Somewhere along the motion from `a` to `b`: straight, and turning
@@ -377,7 +379,11 @@ impl Volume {
         // The gradient of y, kept within the space.
         let g: V4 = std::array::from_fn(|i| {
             let e = f64::from(u8::from(i == 1));
-            if self.k == 0.0 { e } else { e - self.k * p[1] * p[i] }
+            if self.k == 0.0 {
+                e
+            } else {
+                e - self.k * p[1] * p[i]
+            }
         });
         let local = [0, 1, 2].map(|i| self.dot(pose.0[i], g));
         let n = len3(local);
@@ -527,10 +533,5 @@ fn slerp(q: Quat, share: f64) -> Quat {
     }
     let half = libm::atan2(n, q[3]);
     let s = libm::sin(half * share) / n;
-    [
-        q[0] * s,
-        q[1] * s,
-        q[2] * s,
-        libm::cos(half * share),
-    ]
+    [q[0] * s, q[1] * s, q[2] * s, libm::cos(half * share)]
 }

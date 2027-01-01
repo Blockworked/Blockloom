@@ -4,9 +4,12 @@
 //! curved ground without knowing would be wrong without a word. So this names
 //! what is known to work and turns down everything else.
 
+pub mod space;
+
 use super::ground::{is_round_floor, shape_of};
 use super::{Geometry, kernel};
 use crate::components::ActorComponent;
+use crate::physics::BodyType;
 use crate::physics::{PhysicsPlan, PhysicsSettings};
 use crate::project::{Actor, Project, Scene};
 use crate::quality::Upscaler;
@@ -118,10 +121,15 @@ pub fn scene_problems(project: &Project, scene: &Scene) -> Vec<Problem> {
                     "a Needle only keeps its direction on a curved world's ground: set the scene's Geometry to Flat, Spherical or Hyperbolic",
                 );
             }
+            space::strays(&mut found, actor);
         }
         return found.out;
     }
     world(&mut found, project, &geometry);
+    if geometry.is_space() {
+        space::scene(&mut found, project, &geometry);
+        return found.out;
+    }
     for actor in &scene.actors {
         components(&mut found, actor);
         place(&mut found, actor, &geometry);
@@ -139,7 +147,9 @@ fn world(found: &mut Found, project: &Project, geometry: &Geometry) {
         );
     }
     let space = geometry.space();
-    if f64::from(geometry.edge) > space.limit() {
+    if geometry.is_space() {
+        space::limits(found, geometry);
+    } else if f64::from(geometry.edge) > space.limit() {
         found.no(
             None,
             format!(
@@ -149,12 +159,12 @@ fn world(found: &mut Found, project: &Project, geometry: &Geometry) {
             ),
         );
     }
-    if space.is_sphere() && f64::from(geometry.sight) > 4.0 * space.half_turn() {
+    if space.is_sphere() && f64::from(geometry.sight) > 2.0 * space.half_turn() {
         found.no(
             None,
             format!(
-                "Sight goes round this ball more than twice: set it to {:.0} or less",
-                4.0 * space.half_turn()
+                "Sight goes round this ball more than once: set it to {:.1} or less",
+                2.0 * space.half_turn() - 0.05
             ),
         );
     }
@@ -192,8 +202,8 @@ fn world(found: &mut Found, project: &Project, geometry: &Geometry) {
         );
     }
     let [x, _, z] = world.lighting.light_direction;
-    if x != 0.0 || z != 0.0 {
-        found.mind(None, "The sun casts shadows only from straight overhead (0, 1, 0): a slanted one just shades faces");
+    if !geometry.is_space() && (x != 0.0 || z != 0.0) {
+        found.mind(None, "The sun casts shadows only from straight overhead (0, 1, 0): a slanted one only tints faces");
     }
 }
 
@@ -209,6 +219,13 @@ fn components(found: &mut Found, actor: &Actor) {
             ActorComponent::Body { .. } => {
                 "the older Body component doesn't know curved ground: give it a Collider instead"
             }
+            // Every player preset brings one, and the controller moves it.
+            ActorComponent::Rigidbody { rigidbody }
+                if rigidbody.body_type == BodyType::Kinematic
+                    && actor.components.character_controller().is_some() =>
+            {
+                continue;
+            }
             ActorComponent::Rigidbody { .. } => {
                 "nothing tumbles or rides on curved ground yet: remove its Rigidbody and keep the Collider"
             }
@@ -217,6 +234,10 @@ fn components(found: &mut Found, actor: &Actor) {
                 "nothing can hang off another actor on curved ground: detach it from its parent"
             }
             _ if KNOWN.contains(&name) => continue,
+            ActorComponent::SpaceMover { .. } | ActorComponent::SpaceProp { .. } => {
+                space::strays(found, actor);
+                continue;
+            }
             _ => {
                 found.no(
                     Some(actor),
@@ -257,10 +278,17 @@ fn components(found: &mut Found, actor: &Actor) {
         }
     }
     match actor.visual() {
-        Some(Visual::Cuboid { .. } | Visual::Plane { .. } | Visual::Model { .. }) | None => {}
+        Some(
+            Visual::Cuboid { .. }
+            | Visual::Plane { .. }
+            | Visual::Model { .. }
+            | Visual::Capsule { .. }
+            | Visual::Sphere { .. },
+        )
+        | None => {}
         Some(_) => found.no(
             Some(actor),
-            "only boxes, planes and models can be drawn on curved ground: change its look",
+            "only boxes, planes, models, capsules and balls can be drawn on curved ground: change its look",
         ),
     }
 }

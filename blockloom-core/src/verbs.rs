@@ -147,6 +147,12 @@ const PART: VerbArg = VerbArg {
     default: "Door",
 };
 
+const PROP: VerbArg = VerbArg {
+    name: "actor",
+    ty: ArgType::Actor,
+    default: "myself",
+};
+
 const NEEDLE: VerbArg = VerbArg {
     name: "needle",
     ty: ArgType::Actor,
@@ -2290,6 +2296,223 @@ pub static VERBS: &[VerbSpec] = &[
             read: read_ground_bearing,
         },
     },
+    VerbSpec {
+        name: "space_grab",
+        label: "pick up what I look at",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Picks up the prop in reach that this mover looks at most directly. It keeps the direction it has. Put it under a key on the mover.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_drop",
+        label: "let go of what I hold",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Lets go of what this mover holds. It goes on as fast as the mover does.",
+        icon: "arrow-down-to-line",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_throw",
+        label: "throw what I hold at {speed} m/s",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Lets go of what this mover holds and sends it ahead.",
+        icon: "send",
+        args: &[number("speed", "6")],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_steer",
+        label: "steer right {right} up {up} ahead {ahead}",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Where a mover that is steered by a script wants to go, each from -1 to 1. It keeps going that way until told otherwise.",
+        icon: "move-3d",
+        args: &[
+            number("right", "0"),
+            number("up", "0"),
+            number("ahead", "1"),
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_push",
+        label: "send me right {right} up {up} ahead {ahead} m/s",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Sets how fast this mover or prop goes now, in its own directions.",
+        icon: "fast-forward",
+        args: &[
+            number("right", "0"),
+            number("up", "0"),
+            number("ahead", "3"),
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_spin",
+        label: "spin me {x} {y} {z} degrees a second",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Sets how fast this prop turns about its own right, up and back.",
+        icon: "rotate-3d",
+        args: &[number("x", "0"), number("y", "45"), number("z", "0")],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_go",
+        label: "take me straight right {right} up {up} ahead {ahead} m in {seconds} s",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Takes this actor along one straight line of the space, in its own directions. What is in the way is pushed. 0 seconds puts it there at once.",
+        icon: "route",
+        args: &[
+            number("right", "0"),
+            number("up", "0"),
+            number("ahead", "4"),
+            number("seconds", "2"),
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_start_over",
+        label: "put movers and props back",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Puts every mover and prop of this space back where the scene has them, and forgets where the save had them.",
+        icon: "rotate-ccw",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "space_held",
+        label: "what I hold",
+        category: "motion",
+        section: "Curved space",
+        purpose: "The prop this mover holds now, or empty.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_space_held,
+        },
+    },
+    VerbSpec {
+        name: "space_near",
+        label: "what I could pick up",
+        category: "motion",
+        section: "Curved space",
+        purpose: "The prop that 'pick up what I look at' would pick up now, or empty.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_space_near,
+        },
+    },
+    VerbSpec {
+        name: "space_distance",
+        label: "metres straight to {target}",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Metres of the straight way through curved space to another actor.",
+        icon: "ruler",
+        args: &[SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_space_distance,
+        },
+    },
+    VerbSpec {
+        name: "space_way",
+        label: "metres {side} on the straight way to {target}",
+        category: "motion",
+        section: "Curved space",
+        purpose: "How far right, up or ahead of this actor the straight way to another one goes, in this actor's own directions.",
+        icon: "move-3d",
+        args: &[
+            VerbArg {
+                name: "side",
+                ty: ArgType::Choice(&["right", "up", "ahead"]),
+                default: "ahead",
+            },
+            SPOT,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_space_way,
+        },
+    },
+    VerbSpec {
+        name: "space_off",
+        label: "degrees {actor} points away from {target}",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Degrees between where the front of one actor points and the straight way from it to another. 0 points right at it.",
+        icon: "crosshair",
+        args: &[PROP, SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_space_off,
+        },
+    },
+    VerbSpec {
+        name: "space_turned",
+        label: "degrees {actor} is turned against {target}",
+        category: "motion",
+        section: "Curved space",
+        purpose: "How far one actor is turned against another, once it is brought straight to it. 0 is the same way round.",
+        icon: "rotate-3d",
+        args: &[PROP, SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_space_turned,
+        },
+    },
+    VerbSpec {
+        name: "space_carried",
+        label: "metres {actor} was carried",
+        category: "motion",
+        section: "Curved space",
+        purpose: "How far a prop was carried since it was last picked up.",
+        icon: "footprints",
+        args: &[PROP],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_space_carried,
+        },
+    },
+    VerbSpec {
+        name: "space_speed",
+        label: "my speed in m/s",
+        category: "motion",
+        section: "Curved space",
+        purpose: "How fast this mover or prop goes.",
+        icon: "gauge",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_space_speed,
+        },
+    },
+    VerbSpec {
+        name: "space_grounded",
+        label: "am I standing on something?",
+        category: "motion",
+        section: "Curved space",
+        purpose: "Whether a mover that walks has something under its feet.",
+        icon: "footprints",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Bool,
+            read: read_space_grounded,
+        },
+    },
 ];
 
 /// The verb called `name`.
@@ -2692,9 +2915,6 @@ fn read_part_why(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     part_of(args, |part| Evaluated::Text(part.why.clone()))
 }
 
-const NOT_CURVED: &str =
-    "This scene isn't a curved world: set its Geometry to Flat, Spherical or Hyperbolic";
-
 fn needle_of<R>(
     at: &Evaluated,
     f: impl FnOnce(&crate::curved::CurvedSense, &crate::curved::needle::View) -> Result<R, String>,
@@ -2702,7 +2922,7 @@ fn needle_of<R>(
     let at = at.as_text();
     sense::read(|s| match s.curved.needles.get(&at) {
         Some(view) => f(&s.curved, view),
-        None if s.curved.space.is_none() => Err(NOT_CURVED.into()),
+        None if s.curved.space.is_none() => Err(crate::curved::NOT_CURVED.into()),
         None => Err(format!("\"{at}\" is no Needle: pick an actor with one")),
     })
 }
@@ -2756,6 +2976,66 @@ fn read_ground_distance(me: &str, args: &[Evaluated]) -> Result<Evaluated, Strin
 fn read_ground_bearing(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     let (from, to) = (spot_of(&Evaluated::Text(me.into()))?, spot_of(&args[0])?);
     sense::read(|s| s.curved.way(from, to)).map(|(bearing, _)| Evaluated::Number(bearing))
+}
+
+use crate::curved::frame;
+
+/// What the running actor's own mover shows, or why it has none.
+fn mover_view<R>(me: &str, f: impl FnOnce(&frame::MoverView) -> R) -> Result<R, String> {
+    frame::read(|frame| match frame.movers.get(me) {
+        Some(view) => Ok(f(view)),
+        None => Err("Only an actor with a SpaceMover can ask this: add one to it".into()),
+    })
+}
+
+fn read_space_held(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    mover_view(me, |m| Evaluated::Text(m.holding.clone()))
+}
+
+fn read_space_near(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    mover_view(me, |m| Evaluated::Text(m.near.clone()))
+}
+
+fn read_space_grounded(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    mover_view(me, |m| Evaluated::Bool(m.grounded))
+}
+
+fn read_space_distance(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    frame::read(|f| f.apart(me, &args[0].as_text())).map(Evaluated::Number)
+}
+
+fn read_space_way(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let side = match args[0].as_text().as_str() {
+        "right" => 0,
+        "up" => 1,
+        _ => 2,
+    };
+    frame::read(|f| f.way(me, &args[1].as_text())).map(|(way, _)| Evaluated::Number(way[side]))
+}
+
+fn read_space_off(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    frame::read(|f| f.off(&args[0].as_text(), &args[1].as_text())).map(Evaluated::Number)
+}
+
+fn read_space_turned(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    frame::read(|f| f.turned(&args[0].as_text(), &args[1].as_text())).map(Evaluated::Number)
+}
+
+fn read_space_carried(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let prop = args[0].as_text();
+    frame::read(|frame| match frame.props.get(&prop) {
+        Some(view) => Ok(Evaluated::Number(view.carried)),
+        None => Err(format!("\"{prop}\" can't be carried: give it a SpaceProp")),
+    })
+}
+
+fn read_space_speed(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    frame::read(|frame| {
+        let mover = frame.movers.get(me).map(|m| m.speed);
+        (mover.or_else(|| frame.props.get(me).map(|p| p.speed)))
+            .map(Evaluated::Number)
+            .ok_or_else(|| "Only a SpaceMover or a SpaceProp has a speed here: add one".into())
+    })
 }
 
 fn read_corridor_length(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {

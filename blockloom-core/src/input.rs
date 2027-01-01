@@ -592,6 +592,27 @@ impl InputConfig {
         added
     }
 
+    /// Roll, for who flies any way up: Z and X, or the pad's shoulders.
+    /// Returns its name if it wasn't there.
+    pub fn add_roll_action(&mut self) -> Option<String> {
+        if self.find("Roll").is_some() {
+            return None;
+        }
+        let mut action = InputAction::vector2(
+            "Roll",
+            [
+                &["z", "gamepad:lefttrigger"],
+                &["x", "gamepad:righttrigger"],
+                &[],
+                &[],
+            ],
+            Vec::new(),
+        );
+        action.map = "Gameplay".to_string();
+        self.actions.push(action);
+        Some("Roll".to_string())
+    }
+
     /// The nth local player's copy of a player action: the same shape,
     /// named `Move P2` and fed only by pad n-1 (`player` is 1-based past the
     /// first).

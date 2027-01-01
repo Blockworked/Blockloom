@@ -109,7 +109,10 @@ fn two_solids_are_as_near_as_their_nearest_spots() {
             let (at, on) = (dice.pose(&space, 4.0), dice.pose(&space, 4.0));
             let found = gap(&space, &a, &at, &b, &on).distance;
             let turned = gap(&space, &b, &on, &a, &at).distance;
-            assert!((found - turned).abs() < 2e-5 || found < 0.0, "{found} {turned}");
+            assert!(
+                (found - turned).abs() < 2e-5 || found < 0.0,
+                "{found} {turned}"
+            );
             if found < 0.0 {
                 continue;
             }
@@ -168,8 +171,11 @@ fn sight_enters_where_small_steps_do() {
             match (met.first(), least) {
                 (Some(met), Some((t, _))) => {
                     hits += 1;
-                    assert!((-1e-6..reach / f64::from(n) + 1e-6).contains(&(t - met.distance)),
-                        "{} {t}", met.distance);
+                    assert!(
+                        (-1e-6..reach / f64::from(n) + 1e-6).contains(&(t - met.distance)),
+                        "{} {t}",
+                        met.distance
+                    );
                     assert!(inside(met.distance).abs() < 1e-5);
                 }
                 (Some(met), None) => assert!(inside(met.distance).abs() < 1e-5),
@@ -197,7 +203,10 @@ fn on_a_sphere_a_thing_is_seen_both_ways_round() {
         let far = seen([0.0, 0.0, 1.0]);
         assert!((near[0].distance - 5.5).abs() < 1e-5 && near[0].pass == 0);
         let round = 2.0 * PI * R - 6.5;
-        assert!((far[0].distance - round).abs() < 1e-5 && far[0].pass == 1, "{far:?}");
+        assert!(
+            (far[0].distance - round).abs() < 1e-5 && far[0].pass == 1,
+            "{far:?}"
+        );
     }
 }
 
@@ -262,9 +271,19 @@ fn turned_a_quarter_it_all_goes_the_same() {
             }
             space.type_out(&at).0
         };
-        let side = run([[2.0, 0.3, 0.1], [4.0, 1.0, 0.0], [-1.0, 3.0, 2.0], [0.0, 0.5, 4.0]]);
+        let side = run([
+            [2.0, 0.3, 0.1],
+            [4.0, 1.0, 0.0],
+            [-1.0, 3.0, 2.0],
+            [0.0, 0.5, 4.0],
+        ]);
         // x to y, y to z, z to x.
-        let up = run([[0.1, 2.0, 0.3], [0.0, 4.0, 1.0], [2.0, -1.0, 3.0], [4.0, 0.0, 0.5]]);
+        let up = run([
+            [0.1, 2.0, 0.3],
+            [0.0, 4.0, 1.0],
+            [2.0, -1.0, 3.0],
+            [4.0, 0.0, 0.5],
+        ]);
         for i in 0..3 {
             assert!((side[i] - up[(i + 1) % 3]).abs() < 1e-6, "{side:?} {up:?}");
         }
@@ -279,7 +298,9 @@ fn a_gap_a_little_wider_than_the_body_lets_it_by_and_no_narrower() {
             for side in [1.0, -1.0] {
                 let between = space.go([0.0, 0.0, -2.0]);
                 let pose = space.travel(&between, [side * (1.0 + wide * 0.5), 0.0, 0.0]);
-                world.others.push(Other::still(Shape::block([1.0, 2.5, 0.2]), pose));
+                world
+                    .others
+                    .push(Other::still(Shape::block([1.0, 2.5, 0.2]), pose));
             }
             let moved = world.go(&BODY, &Pose::MIDDLE, [0.0, 0.0, -4.0], &no);
             let gone = space.log(moved.pose.at()).along[2];
@@ -313,7 +334,9 @@ fn a_wall_that_comes_pushes_and_never_passes() {
         for speed in [0.02, 0.4, 3.0] {
             let mut world = World::new(space);
             let wall = |x: f64| space.go([x, 0.0, 0.0]);
-            world.others.push(Other::still(Shape::block([0.1, 2.0, 2.0]), wall(-6.0)));
+            world
+                .others
+                .push(Other::still(Shape::block([0.1, 2.0, 2.0]), wall(-6.0)));
             let mut at = Pose::MIDDLE;
             let mut x = -6.0;
             while x < 5.0 {
@@ -335,7 +358,9 @@ fn sliding_keeps_to_the_wall_and_loses_only_what_goes_into_it() {
     for space in all() {
         let mut world = World::new(space);
         let pose = space.go([0.0, -1.0, 0.0]);
-        world.others.push(Other::still(Shape::block([6.0, 0.2, 6.0]), pose));
+        world
+            .others
+            .push(Other::still(Shape::block([6.0, 0.2, 6.0]), pose));
         let mut at = Pose::MIDDLE;
         let mut v = [1.0, -1.0, 0.0];
         for _ in 0..30 {

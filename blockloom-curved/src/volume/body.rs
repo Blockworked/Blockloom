@@ -86,7 +86,11 @@ impl Other {
         let (along, turn) = space.type_out(&space.times(&space.back(before), &self.pose));
         let reach = self.shape.reach(space) / space.radius;
         let wide = if space.k < 0.0 { space.cs(reach) } else { 1.0 };
-        let round = if space.k > 0.0 { reach } else { space.sn(reach) };
+        let round = if space.k > 0.0 {
+            reach
+        } else {
+            space.sn(reach)
+        };
         len3(along) * wide + super::angle(turn) * round * space.radius
     }
 }
@@ -191,7 +195,11 @@ impl World {
                 let into = against(along, found.away);
                 // Something coming at it meets it whichever way it goes.
                 let comes = self.others[i].before.is_some();
-                if into > 1e-9 * length.max(1e-9) || comes {
+                // A straight way along a face bends toward it or away. A
+                // little of what is kept clear is there to be used up so.
+                let deep =
+                    into * (1.0 - gone) > body.clear * 0.25 || found.distance <= body.clear * 0.5;
+                if (deep && into > 1e-9 * length.max(1e-9)) || comes {
                     return Swept {
                         gone,
                         met: Some((i, found)),
@@ -202,12 +210,9 @@ impl World {
             if gone >= 1.0 {
                 return Swept::clear(1.0);
             }
-            let clear = if found.distance > body.clear * 1.001 {
-                found.distance - body.clear
-            } else {
-                // Already along it: as much again as it is from touching.
-                found.distance.max(body.clear * 0.25)
-            };
+            // Up to where it touches, or a little into what it keeps clear:
+            // along a face that bends toward it that is most of the way.
+            let clear = (found.distance - body.clear).max(body.clear * 0.25);
             gone = (gone + clear.max(1e-9) / most).min(1.0);
         }
         Swept {
@@ -215,6 +220,23 @@ impl World {
             met: None,
             unsure: true,
         }
+    }
+
+    /// How far of a straight way a shape gets before it touches something, as
+    /// a share of it, and what that is.
+    pub fn meets(
+        &self,
+        shape: &Shape,
+        from: &Pose,
+        along: V3,
+        skip: &dyn Fn(usize) -> bool,
+    ) -> (f64, Option<(usize, Gap)>) {
+        let body = Body {
+            shape: *shape,
+            clear: 1e-4,
+        };
+        let swept = self.sweep(&body, from, along, 1.0, 0.0, skip);
+        (swept.gone, swept.met)
     }
 
     /// Takes a body out of whatever it is in, or nearer to than it keeps.
@@ -238,8 +260,18 @@ impl World {
                 at: found.at,
                 gone: 0.0,
             });
-            let out = body.clear - found.distance;
-            pose = self.space.travel(&pose, mul3(found.away, out * 1.0001));
+            // Out of it, but never through something else to get there.
+            let out = mul3(found.away, (body.clear - found.distance) * 1.0001);
+            let blocked = |i: usize| i == other || skip(i);
+            let thin = Body {
+                shape: body.shape,
+                clear: body.clear * 0.5,
+            };
+            let gone = self.sweep(&thin, &pose, out, share, 0.0, &blocked).gone;
+            pose = self.space.travel(&pose, mul3(out, gone));
+            if gone <= 0.0 {
+                return (pose, false, touches);
+            }
         }
         (pose, false, touches)
     }
@@ -247,13 +279,7 @@ impl World {
     /// Moves a body by `along` metres in its own directions, sliding along
     /// what it meets. Its own directions are carried straight, so a velocity
     /// in them is the same numbers before and after.
-    pub fn go(
-        &self,
-        body: &Body,
-        pose: &Pose,
-        along: V3,
-        skip: &dyn Fn(usize) -> bool,
-    ) -> Moved {
+    pub fn go(&self, body: &Body, pose: &Pose, along: V3, skip: &dyn Fn(usize) -> bool) -> Moved {
         let space = &self.space;
         let (start, free, mut touches) = self.free(body, pose, 0.0, skip);
         let mut out = Moved {
@@ -324,13 +350,7 @@ impl World {
     }
 
     /// Whether a body could turn from one pose to another where it is.
-    pub fn turns(
-        &self,
-        body: &Body,
-        from: &Pose,
-        to: &Pose,
-        skip: &dyn Fn(usize) -> bool,
-    ) -> bool {
+    pub fn turns(&self, body: &Body, from: &Pose, to: &Pose, skip: &dyn Fn(usize) -> bool) -> bool {
         let space = &self.space;
         let (_, turn) = space.type_out(&space.times(&space.back(from), to));
         let reach = body.shape.reach(space);

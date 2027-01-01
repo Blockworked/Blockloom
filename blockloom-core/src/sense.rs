@@ -264,6 +264,10 @@ pub struct Sensors {
     /// pointer moves right, y as it moves down. What a first-person camera
     /// wants, where `mouse` is a place an actor can stand.
     pub mouse_delta: [f32; 2],
+    /// How far the pointer was ever moved, in the same pixels. A reader that
+    /// keeps what it last saw misses nothing between two steps.
+    #[serde(skip)]
+    pub look: [f64; 2],
     /// Whether the pointer is grabbed and hidden for first-person play.
     pub mouse_locked: bool,
     pub mouse_down: bool,

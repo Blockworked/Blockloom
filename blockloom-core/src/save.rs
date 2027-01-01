@@ -42,6 +42,9 @@ pub struct SaveData {
     /// Where walkers and needles of curved worlds are, by scene.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub curved: BTreeMap<String, crate::curved::needle::Saved>,
+    /// The same for scenes whose whole space curves, with what moves there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spaces: BTreeMap<String, crate::curved::motion::Saved>,
 }
 
 impl SaveData {

@@ -74,6 +74,8 @@ pub const COMPONENTS: &[&str] = &[
     "Captured",
     "Machine",
     "Needle",
+    "SpaceMover",
+    "SpaceProp",
     "Fracture",
     "Water",
     "Buoyancy",
@@ -103,6 +105,8 @@ fn label(name: &str) -> &str {
         "DeckStop" => "Deck stop",
         "Worldgen" => "World generator",
         "Captured" => "Captured place",
+        "SpaceMover" => "Curved space mover",
+        "SpaceProp" => "Curved space prop",
         other => other,
     }
 }
@@ -110,10 +114,9 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Corridor" | "Captured" | "Machine" | "Needle" | "Fracture" | "Grabbable" | "VrPlayer"
-        | "VrSticks" | "VrWorn" | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => {
-            Some("3d")
-        }
+        "Corridor" | "Captured" | "Machine" | "Needle" | "SpaceMover" | "SpaceProp"
+        | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" | "Pathfinder"
+        | "Crossing" | "MovingDeck" | "DeckStop" => Some("3d"),
         _ => None,
     }
 }
@@ -155,6 +158,8 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Captured" => "captured",
         "Machine" => "machine",
         "Needle" => "needle",
+        "SpaceMover" => "mover",
+        "SpaceProp" => "prop",
         "Sprite" => "sprite",
         "Water" => "water",
         "Buoyancy" => "buoyancy",

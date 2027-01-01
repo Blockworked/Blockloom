@@ -805,6 +805,18 @@ impl Scene {
             {
                 job_spot.normalize();
             }
+            if let Some(ActorComponent::Needle { needle }) = actor.components.get_mut("Needle") {
+                needle.normalize();
+            }
+            if let Some(ActorComponent::SpaceMover { mover }) =
+                actor.components.get_mut("SpaceMover")
+            {
+                mover.normalize();
+            }
+            if let Some(ActorComponent::SpaceProp { prop }) = actor.components.get_mut("SpaceProp")
+            {
+                prop.normalize();
+            }
             if let Some(ActorComponent::Passage { passage }) = actor.components.get_mut("Passage") {
                 passage.normalize();
             }

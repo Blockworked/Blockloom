@@ -51,7 +51,11 @@ impl Shape {
     pub fn capsule(radius: f64, height: f64) -> Self {
         let half = (height * 0.5 - radius).max(0.0);
         Self {
-            core: if half > 1e-6 { Core::Line(half) } else { Core::Point },
+            core: if half > 1e-6 {
+                Core::Line(half)
+            } else {
+                Core::Point
+            },
             skin: radius,
         }
     }
@@ -160,10 +164,7 @@ fn on_block(space: &Volume, cut: &Cut, p: V4) -> V4 {
             let off = space.dot(q, normal);
             std::array::from_fn(|c| q[c] - off * normal[c])
         };
-        if on[3] > 1e-12
-            && on[j].abs() <= k[j] * on[3]
-            && on[l].abs() <= k[l] * on[3]
-        {
+        if on[3] > 1e-12 && on[j].abs() <= k[j] * on[3] && on[l].abs() <= k[l] * on[3] {
             offer(space.settle(on));
         }
         // The edge along axis i, at the top of the other two.

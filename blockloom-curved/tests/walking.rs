@@ -553,8 +553,21 @@ fn put_down_too_deep_it_comes_up() {
             feet: -0.3,
             grounded: false,
         };
-        let step = walk(&space, &[floor], &|_| false, 12.0, &body, stand, [0.0; 2], -0.01);
+        let step = walk(
+            &space,
+            &[floor],
+            &|_| false,
+            12.0,
+            &body,
+            stand,
+            [0.0; 2],
+            -0.01,
+        );
         assert!(space.distance(step.stand.at, at) < 1e-9);
-        assert!(step.stand.feet.abs() < 1e-9 && step.stand.grounded, "{:?}", step.stand);
+        assert!(
+            step.stand.feet.abs() < 1e-9 && step.stand.grounded,
+            "{:?}",
+            step.stand
+        );
     }
 }

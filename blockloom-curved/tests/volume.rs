@@ -114,7 +114,10 @@ fn straight_ways_part_the_same_in_every_plane() {
                 let b = space.travel(&from, times(in_plane(u, v, by), s));
                 let apart = space.distance(a.at(), b.at());
                 let want = law(&space, s, by);
-                assert!((apart - want).abs() < 1e-6, "{name} {s} {by}: {apart} {want}");
+                assert!(
+                    (apart - want).abs() < 1e-6,
+                    "{name} {s} {by}: {apart} {want}"
+                );
             }
         }
     }
@@ -154,7 +157,14 @@ fn side_by_side_rails_part_or_meet_whichever_way_they_run() {
 
 /// Goes round a triangle from a corner with sides `a` and `b` and angle `by`
 /// between them, and says how it comes home turned.
-fn round(space: &Volume, from: &Pose, u: V3, v: V3, (a, b, by): (f64, f64, f64), pieces: u32) -> Quat {
+fn round(
+    space: &Volume,
+    from: &Pose,
+    u: V3,
+    v: V3,
+    (a, b, by): (f64, f64, f64),
+    pieces: u32,
+) -> Quat {
     let corner = space.travel(from, times(u, a)).at();
     let last = space.travel(from, times(in_plane(u, v, by), b)).at();
     let mut at = *from;
@@ -190,7 +200,11 @@ fn a_triangle_turns_what_goes_round_it_about_its_own_plane() {
     let mut dice = Dice(23);
     for space in curved() {
         for (name, u, v) in planes(&mut dice) {
-            let sides = (dice.within(3.0, 10.0), dice.within(3.0, 10.0), dice.within(0.4, 2.0));
+            let sides = (
+                dice.within(3.0, 10.0),
+                dice.within(3.0, 10.0),
+                dice.within(0.4, 2.0),
+            );
             let from = space.typed(times(dice.way(), 5.0), dice.turn());
             let want = excess(&space, sides);
             let normal = cross(u, v);

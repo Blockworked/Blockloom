@@ -106,8 +106,8 @@ impl Ray {
         for (t, i, s) in roots {
             let (sn, cs) = (space.sn(t), space.cs(t));
             let p: V4 = std::array::from_fn(|c| cs * self.from[c] + sn * self.ahead[c]);
-            let in_all = p[3] > 0.0
-                && (0..3).all(|j| j == i || p[j].abs() <= cut.0[j] * p[3] + 1e-12);
+            let in_all =
+                p[3] > 0.0 && (0..3).all(|j| j == i || p[j].abs() <= cut.0[j] * p[3] + 1e-12);
             if in_all {
                 let mut normal = [0.0; 3];
                 normal[i] = s;

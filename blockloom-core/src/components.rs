@@ -77,6 +77,8 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Captured",
     "Machine",
     "Needle",
+    "SpaceMover",
+    "SpaceProp",
     "Sprite",
     "Fracture",
     "Water",
@@ -547,6 +549,14 @@ pub enum ActorComponent {
     /// On a free pivot: it keeps its direction whoever carries it, so in a
     /// curved world the way taken shows in where it points. 3D only.
     Needle { needle: crate::curved::NeedleSpec },
+    /// Flies or walks through a scene whose whole space curves, with a size
+    /// and a camera. 3D only.
+    SpaceMover {
+        mover: crate::curved::free::MoverSpec,
+    },
+    /// Drifts, spins and bounces in a scene whose whole space curves, and can
+    /// be carried. 3D only.
+    SpaceProp { prop: crate::curved::free::PropSpec },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -639,6 +649,8 @@ impl ActorComponent {
             ActorComponent::Captured { .. } => "Captured",
             ActorComponent::Machine { .. } => "Machine",
             ActorComponent::Needle { .. } => "Needle",
+            ActorComponent::SpaceMover { .. } => "SpaceMover",
+            ActorComponent::SpaceProp { .. } => "SpaceProp",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1231,6 +1243,22 @@ impl Components {
     pub fn needle(&self) -> Option<&crate::curved::NeedleSpec> {
         match first!(self, Needle) {
             Some(ActorComponent::Needle { needle }) => Some(needle),
+            _ => None,
+        }
+    }
+
+    /// How it goes through curved space, if it does.
+    pub fn space_mover(&self) -> Option<&crate::curved::free::MoverSpec> {
+        match first!(self, SpaceMover) {
+            Some(ActorComponent::SpaceMover { mover }) => Some(mover),
+            _ => None,
+        }
+    }
+
+    /// How it drifts in curved space, if it does.
+    pub fn space_prop(&self) -> Option<&crate::curved::free::PropSpec> {
+        match first!(self, SpaceProp) {
+            Some(ActorComponent::SpaceProp { prop }) => Some(prop),
             _ => None,
         }
     }

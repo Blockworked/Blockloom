@@ -21,7 +21,6 @@ use crate::physics::{
 };
 use crate::project::Actor;
 use crate::scene::{Mode, Visual};
-use glam::Quat;
 use std::collections::HashMap;
 
 /// One solid of the scene and whose it is.
@@ -87,7 +86,7 @@ pub(super) fn shape_of(
     if position[0].abs() > 1e-4 || position[2].abs() > 1e-4 {
         return Err("center its collider on the actor: only the height may be offset");
     }
-    let (turn, up) = upright(Quat::from_array(rotation));
+    let (turn, up) = upright(rotation);
     if !up || turn.abs() > 1e-4 {
         return Err("turn the actor instead of its collider");
     }
@@ -376,19 +375,7 @@ impl Ground {
         reach: f64,
         filter: &QueryFilter,
     ) -> Vec<Look> {
-        let [x, up, z] = ahead.map(f64::from);
-        let over = x.hypot(z).max(1e-9);
-        let sight = Sight {
-            from: self.place(eye, 0.0).at,
-            height: f64::from(eye[1]),
-            along: if x == 0.0 && z == 0.0 {
-                [1.0, 0.0]
-            } else {
-                [x / over, -z / over]
-            },
-            climb: up / over,
-            reach: reach / (1.0 + (up / over).powi(2)).sqrt(),
-        };
+        let sight = self.sight(eye, ahead, reach);
         self.met(&sight, filter)
             .into_iter()
             .map(|met| Look {
@@ -399,6 +386,24 @@ impl Ground {
                 point: self.at(&sight, met.over),
             })
             .collect()
+    }
+
+    /// The line of sight from an eye. `ahead` points as it would at the eye's
+    /// own spot.
+    pub fn sight(&self, eye: [f32; 3], ahead: [f32; 3], reach: f64) -> Sight {
+        let [x, up, z] = ahead.map(f64::from);
+        let over = x.hypot(z).max(1e-9);
+        Sight {
+            from: self.place(eye, 0.0).at,
+            height: f64::from(eye[1]),
+            along: if x == 0.0 && z == 0.0 {
+                [1.0, 0.0]
+            } else {
+                [x / over, -z / over]
+            },
+            climb: up / over,
+            reach: reach / (1.0 + (up / over).powi(2)).sqrt(),
+        }
     }
 
     fn met(&self, sight: &Sight, filter: &QueryFilter) -> Vec<Met> {
@@ -498,10 +503,14 @@ impl Ground {
             return None;
         };
         let filter = self.things[i].filter;
+        let people = |i: usize| {
+            let who = self.of(&self.things[i].actor);
+            who.iter().any(|&i| self.things[i].walker)
+        };
         kernel::drop_onto(
             &self.space,
             &self.solids,
-            &|other| self.things[other].walker || self.lets_by(actor, &filter, other),
+            &|other| people(other) || self.lets_by(actor, &filter, other),
             &self.solids[i],
         )
     }
@@ -687,7 +696,7 @@ impl Ground {
                 radius,
                 half_height,
                 rotation,
-            } if upright(Quat::from_array(*rotation)).1 => {
+            } if upright(*rotation).1 => {
                 Ok((f64::from(*radius), f64::from(*half_height)))
             }
             _ => Err("Only a ball or an upright capsule can be swept over curved ground: use one of those".into()),
@@ -722,7 +731,7 @@ impl Ground {
                 let spot = self.place(*at, 0.0).at;
                 let y = f64::from(at[1]);
                 if let QueryShape::Box { half, rotation } = shape {
-                    let (turn, up) = upright(Quat::from_array(*rotation));
+                    let (turn, up) = upright(*rotation);
                     if !up {
                         return Err(
                             "A box over curved ground stands upright: turn it about y only".into(),
