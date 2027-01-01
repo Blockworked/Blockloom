@@ -38,6 +38,7 @@ const STRING_KINDS = new Set([
   "piece id",
   "piece id of before",
   "id or name of an actor in the scene",
+  "id or name of a glow",
   "offer id",
   "wire id",
   "part.input, such as gate.drive",
@@ -62,6 +63,8 @@ function proseToSchema(ty: string): z.ZodType {
   if (ty === "bool" || ty.startsWith("boolean")) return z.boolean();
   if (ty === "#RRGGBB") return z.string().regex(/^#[0-9a-fA-F]{6}$/);
   if (ty === "[x, y, z]") return z.array(z.number());
+  if (ty === "[latitude, longitude] in degrees, 0 0 its front") return z.array(z.number());
+  if (ty === "[[latitude, longitude], ...] in degrees") return z.array(z.array(z.number()));
   if (ty === "[[u, v]]" || ty === "[[x0, y0, x1, y1]]") return z.array(z.array(z.number()));
   if (ty === "[source paths]" || ty === "[actor ids]" || ty === "[plugin ids]" || ty === "[piece ids]" || ty === "[key sequences]") return z.array(z.string());
   if (ty === "[slot values]") return z.array(z.union([z.string(), z.number(), z.boolean()]));
