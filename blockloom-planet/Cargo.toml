@@ -1,0 +1,13 @@
+[package]
+name = "blockloom-planet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Round worlds: checked positions, a cube sphere with shared edges, land from a recipe, levels of detail, a bounded volume to dig in, gravity and the boundary to whatever moves the body. No engine, no files, wasm-safe."
+
+[dependencies]
+glam = { workspace = true, features = ["serde"] }
+# The same sine on every computer, so a seed is the same land everywhere.
+libm = "0.2"
+serde.workspace = true
+serde_json.workspace = true
