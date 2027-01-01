@@ -626,4 +626,144 @@ impl Actor {
     pub fn part_why(&self, part: &str, machine: &str) -> Option<String> {
         self.verb_text("part_why", &[PluginArg::from(part), PluginArg::from(machine)])
     }
+
+    /// Picks up the nearest Needle this actor can reach. It goes on pointing where it did, whichever way this actor turns. Put it under a key on the player.
+    pub fn take_needle(&self) {
+        self.verb("take_needle", &[]);
+    }
+
+    /// Lets the carried Needle straight down where this actor stands. It says no where it would tip or get stuck.
+    pub fn lay_needle(&self) {
+        self.verb("lay_needle", &[]);
+    }
+
+    /// Puts every walker and needle of this curved world back where the scene has them, and forgets where the save had them.
+    pub fn needle_start_over(&self) {
+        self.verb("needle_start_over", &[]);
+    }
+
+    /// The Needle this actor carries now, or empty.
+    pub fn needle_carried(&self) -> Option<String> {
+        self.verb_text("needle_carried", &[])
+    }
+
+    /// The Needle that 'pick up the needle in reach' would pick up now, or empty.
+    pub fn needle_near(&self) -> Option<String> {
+        self.verb_text("needle_near", &[])
+    }
+
+    /// Where a Needle points, in degrees from 0 to 360, counterclockwise from above. 0 is straight away from the map's near side, as an actor with no turn faces.
+    pub fn needle_bearing(&self, needle: &str) -> Option<f64> {
+        self.verb_number("needle_bearing", &[PluginArg::from(needle)])
+    }
+
+    /// How many degrees a Needle turned since it was last picked up. Only the way it was carried turns it.
+    pub fn needle_turned(&self, needle: &str) -> Option<f64> {
+        self.verb_number("needle_turned", &[PluginArg::from(needle)])
+    }
+
+    /// How far a Needle was carried since it was last picked up.
+    pub fn needle_way(&self, needle: &str) -> Option<f64> {
+        self.verb_number("needle_way", &[PluginArg::from(needle)])
+    }
+
+    /// Degrees from 0 to 180 between where a Needle points and the straight way from it to another actor.
+    pub fn needle_off(&self, needle: &str, target: &str) -> Option<f64> {
+        self.verb_number("needle_off", &[PluginArg::from(needle), PluginArg::from(target)])
+    }
+
+    /// Metres of the shortest way over the ground to another actor, height left out.
+    pub fn ground_distance(&self, target: &str) -> Option<f64> {
+        self.verb_number("ground_distance", &[PluginArg::from(target)])
+    }
+
+    /// The direction the shortest way to another actor starts in, in the same degrees as a needle's bearing.
+    pub fn ground_bearing(&self, target: &str) -> Option<f64> {
+        self.verb_number("ground_bearing", &[PluginArg::from(target)])
+    }
+
+    /// Picks up the prop in reach that this mover looks at most directly. It keeps the direction it has. Put it under a key on the mover.
+    pub fn space_grab(&self) {
+        self.verb("space_grab", &[]);
+    }
+
+    /// Lets go of what this mover holds. It goes on as fast as the mover does.
+    pub fn space_drop(&self) {
+        self.verb("space_drop", &[]);
+    }
+
+    /// Lets go of what this mover holds and sends it ahead.
+    pub fn space_throw(&self, speed: f64) {
+        self.verb("space_throw", &[PluginArg::from(speed)]);
+    }
+
+    /// Where a mover that is steered by a script wants to go, each from -1 to 1. It keeps going that way until told otherwise.
+    pub fn space_steer(&self, right: f64, up: f64, ahead: f64) {
+        self.verb("space_steer", &[PluginArg::from(right), PluginArg::from(up), PluginArg::from(ahead)]);
+    }
+
+    /// Sets how fast this mover or prop goes now, in its own directions.
+    pub fn space_push(&self, right: f64, up: f64, ahead: f64) {
+        self.verb("space_push", &[PluginArg::from(right), PluginArg::from(up), PluginArg::from(ahead)]);
+    }
+
+    /// Sets how fast this prop turns about its own right, up and back.
+    pub fn space_spin(&self, x: f64, y: f64, z: f64) {
+        self.verb("space_spin", &[PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
+    }
+
+    /// Takes this actor along one straight line of the space, in its own directions. What is in the way is pushed. 0 seconds puts it there at once.
+    pub fn space_go(&self, right: f64, up: f64, ahead: f64, seconds: f64) {
+        self.verb("space_go", &[PluginArg::from(right), PluginArg::from(up), PluginArg::from(ahead), PluginArg::from(seconds)]);
+    }
+
+    /// Puts every mover and prop of this space back where the scene has them, and forgets where the save had them.
+    pub fn space_start_over(&self) {
+        self.verb("space_start_over", &[]);
+    }
+
+    /// The prop this mover holds now, or empty.
+    pub fn space_held(&self) -> Option<String> {
+        self.verb_text("space_held", &[])
+    }
+
+    /// The prop that 'pick up what I look at' would pick up now, or empty.
+    pub fn space_near(&self) -> Option<String> {
+        self.verb_text("space_near", &[])
+    }
+
+    /// Metres of the straight way through curved space to another actor.
+    pub fn space_distance(&self, target: &str) -> Option<f64> {
+        self.verb_number("space_distance", &[PluginArg::from(target)])
+    }
+
+    /// How far right, up or ahead of this actor the straight way to another one goes, in this actor's own directions.
+    pub fn space_way(&self, side: &str, target: &str) -> Option<f64> {
+        self.verb_number("space_way", &[PluginArg::from(side), PluginArg::from(target)])
+    }
+
+    /// Degrees between where the front of one actor points and the straight way from it to another. 0 points right at it.
+    pub fn space_off(&self, actor: &str, target: &str) -> Option<f64> {
+        self.verb_number("space_off", &[PluginArg::from(actor), PluginArg::from(target)])
+    }
+
+    /// How far one actor is turned against another, once it is brought straight to it. 0 is the same way round.
+    pub fn space_turned(&self, actor: &str, target: &str) -> Option<f64> {
+        self.verb_number("space_turned", &[PluginArg::from(actor), PluginArg::from(target)])
+    }
+
+    /// How far a prop was carried since it was last picked up.
+    pub fn space_carried(&self, actor: &str) -> Option<f64> {
+        self.verb_number("space_carried", &[PluginArg::from(actor)])
+    }
+
+    /// How fast this mover or prop goes.
+    pub fn space_speed(&self) -> Option<f64> {
+        self.verb_number("space_speed", &[])
+    }
+
+    /// Whether a mover that walks has something under its feet.
+    pub fn space_grounded(&self) -> Option<bool> {
+        self.verb_number("space_grounded", &[]).map(|n| n != 0.0)
+    }
 }
