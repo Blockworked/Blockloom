@@ -3,7 +3,7 @@ name = "blockloom-curved"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Ground that curves on its own: distance, straight lines, carried directions, footprints and sight on a sphere or a hyperbolic plane. No engine, no files, wasm-safe."
+description = "Ground and space that curve on their own: distance, straight lines, carried directions, solids and sight on a sphere or in hyperbolic space. No engine, no files, wasm-safe."
 
 [dependencies]
 # The same sine on every computer, so a walk ends in the same place everywhere.

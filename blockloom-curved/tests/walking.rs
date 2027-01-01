@@ -529,3 +529,32 @@ fn walking_back_undoes_what_the_way_out_did() {
     assert!(wrap(arrow - 0.3).abs() < 1e-7, "{arrow}");
     let _ = (FRAC_PI_2, PI);
 }
+
+/// Typed in a little too low, a body comes up onto the floor. It isn't thrown
+/// off the side of it, however wide that is.
+#[test]
+fn put_down_too_deep_it_comes_up() {
+    for space in [Space::hyperbolic(12.0), Space::sphere(9.0)] {
+        let floor = Solid {
+            place: Place::new(&space, [0.0, 0.0], 0.0),
+            outline: Outline::Disc { radius: 12.0 },
+            low: -0.2,
+            high: 0.0,
+        };
+        let body = Body {
+            radius: 0.35,
+            height: 1.8,
+            step: 0.3,
+            skin: 0.01,
+        };
+        let at = space.point([4.0, 1.0]);
+        let stand = Stand {
+            at,
+            feet: -0.3,
+            grounded: false,
+        };
+        let step = walk(&space, &[floor], &|_| false, 12.0, &body, stand, [0.0; 2], -0.01);
+        assert!(space.distance(step.stand.at, at) < 1e-9);
+        assert!(step.stand.feet.abs() < 1e-9 && step.stand.grounded, "{:?}", step.stand);
+    }
+}

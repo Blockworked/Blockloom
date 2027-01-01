@@ -240,9 +240,18 @@ pub fn walk(
 
     // Out of whatever it is stuck in, or closer to than its skin.
     for _ in 0..4 {
-        let (gap, _, away) = ground.nearest(at, body.radius, feet + climb, feet + body.height);
+        let (gap, stuck, away) =
+            ground.nearest(at, body.radius, feet + climb, feet + body.height);
         if gap >= body.skin * 0.9 {
             break;
+        }
+        // Put down a little too deep it comes up, where that is the nearer way.
+        if let Some(top) = stuck.map(|i| solids[i].high)
+            && top - feet < (body.skin - gap).min(body.height * 0.5)
+            && (ground.ceiling(at, body.radius, top)).is_none_or(|(low, _)| low >= top + body.height)
+        {
+            feet = top;
+            continue;
         }
         let out = (body.skin - gap).min(body.radius.max(0.05));
         let (next, turned) = space.travel(at, [away[0] * out, away[1] * out]);
