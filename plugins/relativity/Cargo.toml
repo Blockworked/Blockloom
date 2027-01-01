@@ -1,0 +1,22 @@
+[package]
+name = "blockloom-relativity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "An optional clock gallery with an invented signal speed: lamps, clocks and observers on a rail, and puzzles about what was sent first and what arrived first."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64.workspace = true
+blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
+blockloom-plugin-host = { path = "../../blockloom-plugin-host" }
+blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk", features = ["testing"] }
+tempfile.workspace = true

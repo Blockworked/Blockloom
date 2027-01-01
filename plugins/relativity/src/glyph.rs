@@ -1,0 +1,132 @@
+//! Plain capitals and figures, five dots by seven, for the writing in the
+//! scene. Anything else shows as a box; the screen layer has the real words.
+
+/// Each letter is five columns, the top dot in the lowest bit.
+const LETTERS: &[(char, [u8; 5])] = &[
+    (' ', [0x00, 0x00, 0x00, 0x00, 0x00]),
+    ('!', [0x00, 0x00, 0x5F, 0x00, 0x00]),
+    ('%', [0x23, 0x13, 0x08, 0x64, 0x62]),
+    ('&', [0x36, 0x49, 0x56, 0x20, 0x50]),
+    ('\'', [0x00, 0x04, 0x03, 0x00, 0x00]),
+    ('(', [0x00, 0x1C, 0x22, 0x41, 0x00]),
+    (')', [0x00, 0x41, 0x22, 0x1C, 0x00]),
+    ('+', [0x08, 0x08, 0x3E, 0x08, 0x08]),
+    (',', [0x00, 0x40, 0x30, 0x00, 0x00]),
+    ('-', [0x08, 0x08, 0x08, 0x08, 0x08]),
+    ('.', [0x00, 0x60, 0x60, 0x00, 0x00]),
+    ('/', [0x20, 0x10, 0x08, 0x04, 0x02]),
+    ('0', [0x3E, 0x51, 0x49, 0x45, 0x3E]),
+    ('1', [0x00, 0x42, 0x7F, 0x40, 0x00]),
+    ('2', [0x72, 0x49, 0x49, 0x49, 0x46]),
+    ('3', [0x21, 0x41, 0x49, 0x4D, 0x33]),
+    ('4', [0x18, 0x14, 0x12, 0x7F, 0x10]),
+    ('5', [0x27, 0x45, 0x45, 0x45, 0x39]),
+    ('6', [0x3C, 0x4A, 0x49, 0x49, 0x31]),
+    ('7', [0x41, 0x21, 0x11, 0x09, 0x07]),
+    ('8', [0x36, 0x49, 0x49, 0x49, 0x36]),
+    ('9', [0x46, 0x49, 0x49, 0x29, 0x1E]),
+    (':', [0x00, 0x36, 0x36, 0x00, 0x00]),
+    ('=', [0x14, 0x14, 0x14, 0x14, 0x14]),
+    ('?', [0x02, 0x01, 0x59, 0x09, 0x06]),
+    ('A', [0x7C, 0x12, 0x11, 0x12, 0x7C]),
+    ('B', [0x7F, 0x49, 0x49, 0x49, 0x36]),
+    ('C', [0x3E, 0x41, 0x41, 0x41, 0x22]),
+    ('D', [0x7F, 0x41, 0x41, 0x41, 0x3E]),
+    ('E', [0x7F, 0x49, 0x49, 0x49, 0x41]),
+    ('F', [0x7F, 0x09, 0x09, 0x09, 0x01]),
+    ('G', [0x3E, 0x41, 0x41, 0x51, 0x72]),
+    ('H', [0x7F, 0x08, 0x08, 0x08, 0x7F]),
+    ('I', [0x00, 0x41, 0x7F, 0x41, 0x00]),
+    ('J', [0x20, 0x40, 0x41, 0x3F, 0x01]),
+    ('K', [0x7F, 0x08, 0x14, 0x22, 0x41]),
+    ('L', [0x7F, 0x40, 0x40, 0x40, 0x40]),
+    ('M', [0x7F, 0x02, 0x1C, 0x02, 0x7F]),
+    ('N', [0x7F, 0x04, 0x08, 0x10, 0x7F]),
+    ('O', [0x3E, 0x41, 0x41, 0x41, 0x3E]),
+    ('P', [0x7F, 0x09, 0x09, 0x09, 0x06]),
+    ('Q', [0x3E, 0x41, 0x51, 0x21, 0x5E]),
+    ('R', [0x7F, 0x09, 0x19, 0x29, 0x46]),
+    ('S', [0x26, 0x49, 0x49, 0x49, 0x32]),
+    ('T', [0x01, 0x01, 0x7F, 0x01, 0x01]),
+    ('U', [0x3F, 0x40, 0x40, 0x40, 0x3F]),
+    ('V', [0x1F, 0x20, 0x40, 0x20, 0x1F]),
+    ('W', [0x3F, 0x40, 0x38, 0x40, 0x3F]),
+    ('X', [0x63, 0x14, 0x08, 0x14, 0x63]),
+    ('Y', [0x03, 0x04, 0x78, 0x04, 0x03]),
+    ('Z', [0x61, 0x51, 0x49, 0x45, 0x43]),
+];
+const BOX: [u8; 5] = [0x7F, 0x41, 0x41, 0x41, 0x7F];
+
+/// How many dots a letter takes across, its gap included.
+pub const STEP: i32 = 6;
+pub const TALL: i32 = 7;
+
+pub fn width(text: &str) -> i32 {
+    (text.chars().count() as i32 * STEP - 1).max(0)
+}
+
+/// Every block of dots in the text, as column, row, width and height, row 0
+/// on top. Alike runs one under the other make one block.
+pub fn blocks(text: &str, mut each: impl FnMut(i32, i32, i32, i32)) {
+    for (i, letter) in text.chars().enumerate() {
+        let up = letter.to_uppercase().next().unwrap_or(letter);
+        let columns = LETTERS
+            .iter()
+            .find(|(c, _)| *c == up)
+            .map_or(BOX, |(_, columns)| *columns);
+        let left = i as i32 * STEP;
+        // Runs still growing downward: first column, length, first row.
+        let mut open: Vec<(i32, i32, i32)> = Vec::new();
+        for row in 0..=TALL {
+            let mut runs = Vec::new();
+            let mut from = None;
+            for column in 0..=5 {
+                let on = column < 5 && row < TALL && columns[column as usize] >> row & 1 == 1;
+                match (on, from) {
+                    (true, None) => from = Some(column),
+                    (false, Some(start)) => {
+                        runs.push((start, column - start));
+                        from = None;
+                    }
+                    _ => {}
+                }
+            }
+            open.retain(|(column, long, top)| {
+                let goes_on = runs.contains(&(*column, *long));
+                if !goes_on {
+                    each(left + column, *top, *long, row - top);
+                }
+                goes_on
+            });
+            runs.retain(|run| !open.iter().any(|o| (o.0, o.1) == *run));
+            open.extend(runs.into_iter().map(|(column, long)| (column, long, row)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_stay_in_their_box() {
+        for (letter, _) in LETTERS {
+            let mut dots = 0;
+            blocks(&letter.to_string(), |x, y, long, tall| {
+                assert!(x >= 0 && x + long <= 5 && y >= 0 && y + tall <= TALL);
+                dots += long * tall;
+            });
+            let all: u32 = LETTERS
+                .iter()
+                .find(|(c, _)| c == letter)
+                .map_or(0, |(_, columns)| {
+                    columns.iter().map(|c| c.count_ones()).sum()
+                });
+            assert_eq!(dots as u32, all, "{letter}");
+        }
+        let mut dots = 0;
+        blocks("\u{e9}", |_, _, long, tall| dots += long * tall);
+        assert_eq!(dots, 20, "a letter it lacks is a box");
+        assert_eq!((width("AB"), width("")), (11, 0));
+    }
+}

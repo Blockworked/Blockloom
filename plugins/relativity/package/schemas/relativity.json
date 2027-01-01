@@ -1,0 +1,1584 @@
+{
+  "components": [
+    {
+      "type_id": "exhibit",
+      "display_name": "Relativity exhibit",
+      "version": 1,
+      "fields": [
+        {
+          "name": "signal_speed",
+          "type": "number",
+          "min": 0.01,
+          "max": 100,
+          "default": 1.0,
+          "description": "How far a signal gets in one beat. Nothing else here goes as fast.",
+          "ui": {
+            "label": "Signal speed",
+            "unit": "tiles/beat"
+          }
+        },
+        {
+          "name": "tile",
+          "type": "number",
+          "min": 0.05,
+          "max": 100,
+          "default": 1.0,
+          "description": "How long a tile is in the scene.",
+          "ui": {
+            "label": "Tile",
+            "unit": "m"
+          }
+        },
+        {
+          "name": "length",
+          "type": "number",
+          "min": 1,
+          "max": 200,
+          "default": 20.0,
+          "description": "Beats until the exhibit ends. Every flash has to reach everyone by then.",
+          "ui": {
+            "label": "Length",
+            "unit": "beats"
+          }
+        },
+        {
+          "name": "pace",
+          "type": "number",
+          "min": 0.1,
+          "max": 20,
+          "default": 1.0,
+          "description": "Beats a second while it runs. Only the watching goes faster, nothing that happens changes.",
+          "ui": {
+            "label": "Pace",
+            "unit": "beats/s"
+          }
+        },
+        {
+          "name": "autoplay",
+          "type": "bool",
+          "default": false,
+          "ui": {
+            "label": "Starts by itself"
+          }
+        },
+        {
+          "name": "stop_on_arrival",
+          "type": "bool",
+          "default": false,
+          "description": "Stops each time something reaches the observer looked from, so nobody has to be quick.",
+          "ui": {
+            "label": "Stops when a signal comes"
+          }
+        },
+        {
+          "name": "beat_depth",
+          "type": "number",
+          "min": 0.05,
+          "max": 10,
+          "default": 0.5,
+          "description": "How deep a beat is on the floor.",
+          "ui": {
+            "label": "Beat depth",
+            "unit": "m",
+            "group": "Looks"
+          }
+        },
+        {
+          "name": "trails",
+          "type": "choice",
+          "options": [
+            "always",
+            "after_answer"
+          ],
+          "default": "always",
+          "description": "Whether a signal that came shows the way back to its flash at once, or only when the question is solved.",
+          "ui": {
+            "label": "Trails",
+            "group": "Looks"
+          }
+        },
+        {
+          "name": "start_view",
+          "type": "actor",
+          "description": "Who the player looks from first. Empty for the first by name.",
+          "ui": {
+            "label": "Looks from",
+            "group": "Looks"
+          }
+        },
+        {
+          "name": "variant",
+          "type": "int",
+          "min": 0,
+          "max": 9999,
+          "default": 0,
+          "description": "0 plays the flashes as you placed them. Any other number makes its own set, the same one every time.",
+          "ui": {
+            "label": "Puzzle",
+            "group": "Puzzle"
+          }
+        },
+        {
+          "name": "save",
+          "type": "choice",
+          "options": [
+            "off",
+            "auto"
+          ],
+          "default": "off",
+          "description": "auto saves as it goes and opens where it was left.",
+          "ui": {
+            "label": "Saving",
+            "group": "Saving"
+          }
+        },
+        {
+          "name": "slot",
+          "type": "text",
+          "max_len": 40,
+          "default": "observatory",
+          "description": "The name its saves go under.",
+          "ui": {
+            "label": "Slot",
+            "group": "Saving"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "lamp",
+      "display_name": "Signal lamp",
+      "version": 1,
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "max_len": 24,
+          "default": "Lamp",
+          "description": "What questions and blocks call it.",
+          "ui": {
+            "label": "Name"
+          }
+        },
+        {
+          "name": "color",
+          "type": "color",
+          "default": "#F2B84B",
+          "ui": {
+            "label": "Color"
+          }
+        },
+        {
+          "name": "glyph",
+          "type": "choice",
+          "options": [
+            "circle",
+            "square",
+            "triangle",
+            "diamond",
+            "bar",
+            "cross"
+          ],
+          "default": "circle",
+          "description": "Tells it apart without its color.",
+          "ui": {
+            "label": "Shape"
+          }
+        },
+        {
+          "name": "flash",
+          "type": "number",
+          "min": 0,
+          "max": 200,
+          "default": 0.0,
+          "description": "When it flashes, by the hall's clocks.",
+          "ui": {
+            "label": "Flashes at",
+            "unit": "beat"
+          }
+        },
+        {
+          "name": "more",
+          "type": "list",
+          "max_len": 7,
+          "item": {
+            "type": "number",
+            "min": 0,
+            "max": 200
+          },
+          "default": [],
+          "description": "More flashes, if it has them.",
+          "ui": {
+            "label": "Also at"
+          }
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "min": 0.05,
+          "max": 50,
+          "default": 1.0,
+          "description": "How long the light of a flash is seen for. Only looks.",
+          "ui": {
+            "label": "Glow",
+            "unit": "beats"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "observer",
+      "display_name": "Observer",
+      "version": 1,
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "max_len": 24,
+          "default": "Observer",
+          "description": "What questions and blocks call it.",
+          "ui": {
+            "label": "Name"
+          }
+        },
+        {
+          "name": "color",
+          "type": "color",
+          "default": "#8FD3FF",
+          "ui": {
+            "label": "Color"
+          }
+        },
+        {
+          "name": "leaves",
+          "type": "number",
+          "min": 0,
+          "max": 200,
+          "default": 0.0,
+          "description": "The beat its first leg starts.",
+          "ui": {
+            "label": "Leaves at",
+            "unit": "beat",
+            "group": "Journey"
+          }
+        },
+        {
+          "name": "legs",
+          "type": "list",
+          "max_len": 8,
+          "item": {
+            "type": "struct",
+            "fields": [
+              {
+                "name": "beats",
+                "type": "number",
+                "min": 0,
+                "max": 200,
+                "default": 5.0,
+                "description": "How long it takes.",
+                "ui": {
+                  "label": "Beats"
+                }
+              },
+              {
+                "name": "tiles",
+                "type": "number",
+                "min": -500,
+                "max": 500,
+                "default": 0.0,
+                "description": "How far it goes, left below zero. Less than a signal would in that time.",
+                "ui": {
+                  "label": "Tiles"
+                }
+              }
+            ]
+          },
+          "default": [],
+          "description": "Where it goes, one straight leg after another. None for someone who stays.",
+          "ui": {
+            "label": "Legs",
+            "group": "Journey"
+          }
+        },
+        {
+          "name": "log_from",
+          "type": "number",
+          "min": 0,
+          "max": 200,
+          "default": 0.0,
+          "description": "Signals from before this beat aren't on its record.",
+          "ui": {
+            "label": "Record starts at",
+            "unit": "beat",
+            "group": "Record"
+          }
+        },
+        {
+          "name": "log_keeps",
+          "type": "number",
+          "min": 0,
+          "max": 200,
+          "default": 0.0,
+          "description": "How many beats back the record goes. 0 keeps all of it.",
+          "ui": {
+            "label": "Record keeps",
+            "unit": "beats",
+            "group": "Record"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "question",
+      "display_name": "Signal question",
+      "version": 1,
+      "fields": [
+        {
+          "name": "title",
+          "type": "text",
+          "max_len": 24,
+          "default": "Question",
+          "description": "What blocks call it. Questions go by title, in order.",
+          "ui": {
+            "label": "Title"
+          }
+        },
+        {
+          "name": "ask",
+          "type": "choice",
+          "options": [
+            "sent_first",
+            "arrived_first",
+            "clock_ahead"
+          ],
+          "default": "sent_first",
+          "description": "sent_first: which lamp flashed first. arrived_first: which signal came first. clock_ahead: whose clock counted more between two meetings.",
+          "ui": {
+            "label": "Asks"
+          }
+        },
+        {
+          "name": "at",
+          "type": "actor",
+          "description": "The observer who has to tell, from what has reached it.",
+          "ui": {
+            "label": "Answered from"
+          }
+        },
+        {
+          "name": "about",
+          "type": "list",
+          "max_len": 8,
+          "item": {
+            "type": "actor"
+          },
+          "default": [],
+          "description": "The lamps to compare. None means all of them.",
+          "ui": {
+            "label": "About",
+            "visible_when": {
+              "field": "ask",
+              "not_equals": "clock_ahead"
+            }
+          }
+        },
+        {
+          "name": "flash",
+          "type": "int",
+          "min": 1,
+          "max": 8,
+          "default": 1,
+          "description": "Which of each lamp's flashes.",
+          "ui": {
+            "label": "Flash",
+            "visible_when": {
+              "field": "ask",
+              "not_equals": "clock_ahead"
+            }
+          }
+        },
+        {
+          "name": "chart",
+          "type": "actor",
+          "description": "Whose idea of the same moment decides what came first. Empty for the hall.",
+          "ui": {
+            "label": "Same moment for",
+            "visible_when": {
+              "field": "ask",
+              "equals": "sent_first"
+            }
+          }
+        },
+        {
+          "name": "leg",
+          "type": "int",
+          "min": 1,
+          "max": 8,
+          "default": 1,
+          "description": "Which of that observer's legs.",
+          "ui": {
+            "label": "On leg",
+            "visible_when": {
+              "field": "ask",
+              "equals": "sent_first"
+            }
+          }
+        },
+        {
+          "name": "other",
+          "type": "actor",
+          "description": "Whose clock to compare with.",
+          "ui": {
+            "label": "Other clock",
+            "visible_when": {
+              "field": "ask",
+              "equals": "clock_ahead"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "run",
+      "summary": "Lets the beat go on, or a replay play.",
+      "action": {
+        "do": "module",
+        "op": "run"
+      }
+    },
+    {
+      "name": "pause",
+      "summary": "Holds the beat. The game goes on.",
+      "action": {
+        "do": "module",
+        "op": "pause"
+      }
+    },
+    {
+      "name": "restart",
+      "summary": "Back to beat 0, with no answers.",
+      "action": {
+        "do": "module",
+        "op": "restart"
+      }
+    },
+    {
+      "name": "advance",
+      "summary": "Moves the beat on at once, and everything that falls in between happens.",
+      "args": [
+        {
+          "name": "beats",
+          "type": "number",
+          "default": 1,
+          "min": 0,
+          "max": 1000
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "advance"
+      }
+    },
+    {
+      "name": "next_arrival",
+      "summary": "Moves on to the next signal or meeting that reaches whoever is looked from, or to the end.",
+      "action": {
+        "do": "module",
+        "op": "next_arrival"
+      }
+    },
+    {
+      "name": "look_from",
+      "summary": "Changes only what is shown: what has happened and what anyone has received stay as they are.",
+      "args": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "look_from"
+      }
+    },
+    {
+      "name": "look_next",
+      "summary": "Goes round the observers by name.",
+      "action": {
+        "do": "module",
+        "op": "look_next"
+      }
+    },
+    {
+      "name": "compare_by",
+      "summary": "Slants the lines on the floor the way this observer calls things simultaneous now. Empty for the hall.",
+      "args": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "compare_by"
+      }
+    },
+    {
+      "name": "answer",
+      "summary": "Takes a name or a number for both. Only what has reached the question's observer counts, and only while looking from it.",
+      "args": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        },
+        {
+          "name": "answer",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "answer"
+      }
+    },
+    {
+      "name": "replay",
+      "summary": "Plays what has happened again. Nothing can be answered or changed in a replay.",
+      "action": {
+        "do": "module",
+        "op": "replay"
+      }
+    },
+    {
+      "name": "replay_to",
+      "summary": "Holds the replay at one beat.",
+      "args": [
+        {
+          "name": "beat",
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 1000
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "replay_to"
+      }
+    },
+    {
+      "name": "end_replay",
+      "summary": "Ends a replay.",
+      "action": {
+        "do": "module",
+        "op": "end_replay"
+      }
+    },
+    {
+      "name": "save",
+      "summary": "Saves the beat, what has come and every answer. Empty for the exhibit's own slot.",
+      "args": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "save"
+      }
+    },
+    {
+      "name": "load",
+      "summary": "Runs the exhibit to the saved beat and refuses a save that doesn't match it.",
+      "args": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "load"
+      }
+    },
+    {
+      "name": "erase",
+      "summary": "Removes a save.",
+      "args": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "erase"
+      }
+    },
+    {
+      "name": "set_pace",
+      "summary": "How fast it is watched.",
+      "args": [
+        {
+          "name": "pace",
+          "type": "number",
+          "default": 1,
+          "min": 0.1,
+          "max": 20
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "set_pace"
+      }
+    },
+    {
+      "name": "set_puzzle",
+      "summary": "Starts again with other flashes that still make every question work. 0 is the one you placed.",
+      "args": [
+        {
+          "name": "number",
+          "type": "int",
+          "min": 0,
+          "max": 9999,
+          "default": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "set_puzzle"
+      }
+    },
+    {
+      "name": "beat",
+      "summary": "The beat on show.",
+      "action": {
+        "do": "module",
+        "op": "beat"
+      }
+    },
+    {
+      "name": "length",
+      "summary": "The beat it ends on.",
+      "action": {
+        "do": "module",
+        "op": "length"
+      }
+    },
+    {
+      "name": "running",
+      "summary": "Whether the beat, or a replay, is going on.",
+      "action": {
+        "do": "module",
+        "op": "running"
+      }
+    },
+    {
+      "name": "replaying",
+      "summary": "Whether a replay is on show.",
+      "action": {
+        "do": "module",
+        "op": "replaying"
+      }
+    },
+    {
+      "name": "looking_from",
+      "summary": "Their name.",
+      "action": {
+        "do": "module",
+        "op": "looking_from"
+      }
+    },
+    {
+      "name": "clock",
+      "summary": "What this observer's own clock counts at the beat on show. Nobody elsewhere can see it yet.",
+      "args": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "clock"
+      }
+    },
+    {
+      "name": "clock_seen",
+      "summary": "What the light now reaching the second one shows. -1 before any has.",
+      "args": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "by",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "clock_seen"
+      }
+    },
+    {
+      "name": "arrival",
+      "summary": "From that observer's record: -1 when it isn't on it.",
+      "args": [
+        {
+          "name": "lamp",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "arrival"
+      }
+    },
+    {
+      "name": "transcript",
+      "summary": "Its record and the clocks it can see, in words.",
+      "args": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "transcript"
+      }
+    },
+    {
+      "name": "message",
+      "summary": "The last thing it said, such as why an answer is right.",
+      "action": {
+        "do": "module",
+        "op": "message"
+      }
+    },
+    {
+      "name": "questions",
+      "summary": "On this exhibit.",
+      "action": {
+        "do": "module",
+        "op": "questions"
+      }
+    },
+    {
+      "name": "solved",
+      "summary": "How many are answered right.",
+      "action": {
+        "do": "module",
+        "op": "solved"
+      }
+    },
+    {
+      "name": "question_title",
+      "summary": "By its place on the list.",
+      "args": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "question_title"
+      }
+    },
+    {
+      "name": "question_text",
+      "summary": "The whole question.",
+      "args": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "question_text"
+      }
+    },
+    {
+      "name": "question_observer",
+      "summary": "The observer to look from.",
+      "args": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "question_observer"
+      }
+    },
+    {
+      "name": "question_state",
+      "summary": "open, wrong, too late or solved.",
+      "args": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "question_state"
+      }
+    },
+    {
+      "name": "option",
+      "summary": "The words of one answer, empty past the last.",
+      "args": [
+        {
+          "name": "number",
+          "type": "int",
+          "min": 1,
+          "max": 12,
+          "default": 1
+        },
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "option"
+      }
+    },
+    {
+      "name": "variant_number",
+      "summary": "0 for the one you placed.",
+      "action": {
+        "do": "module",
+        "op": "variant_number"
+      }
+    },
+    {
+      "name": "check",
+      "summary": "Check the exhibit in this scene, or one of its made puzzles: what each question comes to, when it can be told, and what gives it away.",
+      "args": [
+        {
+          "name": "puzzle",
+          "type": "int",
+          "min": 0,
+          "max": 9999,
+          "default": 0,
+          "description": "0 for the flashes as placed, any other number for a made set."
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "check"
+      }
+    }
+  ],
+  "blocks": [
+    {
+      "type_id": "run",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "run the exhibit",
+      "command": "run",
+      "help": "Lets the beat go on, or a replay play."
+    },
+    {
+      "type_id": "pause",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "pause the exhibit",
+      "command": "pause",
+      "help": "Holds the beat. The game goes on."
+    },
+    {
+      "type_id": "restart",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "start the exhibit again",
+      "command": "restart",
+      "help": "Back to beat 0, with no answers."
+    },
+    {
+      "type_id": "advance",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "go on {beats} beats",
+      "slots": [
+        {
+          "name": "beats",
+          "type": "number",
+          "default": 1,
+          "min": 0,
+          "max": 1000
+        }
+      ],
+      "command": "advance",
+      "help": "Moves the beat on at once, and everything that falls in between happens."
+    },
+    {
+      "type_id": "next_arrival",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "go on to the next thing that comes",
+      "command": "next_arrival",
+      "help": "Moves on to the next signal or meeting that reaches whoever is looked from, or to the end."
+    },
+    {
+      "type_id": "look_from",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "look from {observer}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "look_from",
+      "help": "Changes only what is shown: what has happened and what anyone has received stay as they are."
+    },
+    {
+      "type_id": "look_next",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "look from the next observer",
+      "command": "look_next",
+      "help": "Goes round the observers by name."
+    },
+    {
+      "type_id": "compare_by",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "show the same moment for {observer}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "compare_by",
+      "help": "Slants the lines on the floor the way this observer calls things simultaneous now. Empty for the hall."
+    },
+    {
+      "type_id": "answer",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "answer question {question} with {answer}",
+      "slots": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        },
+        {
+          "name": "answer",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "command": "answer",
+      "help": "Takes a name or a number for both. Only what has reached the question's observer counts, and only while looking from it."
+    },
+    {
+      "type_id": "replay",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "replay from the start",
+      "command": "replay",
+      "help": "Plays what has happened again. Nothing can be answered or changed in a replay."
+    },
+    {
+      "type_id": "replay_to",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "show beat {beat} again",
+      "slots": [
+        {
+          "name": "beat",
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 1000
+        }
+      ],
+      "command": "replay_to",
+      "help": "Holds the replay at one beat."
+    },
+    {
+      "type_id": "end_replay",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "go back to now",
+      "command": "end_replay",
+      "help": "Ends a replay."
+    },
+    {
+      "type_id": "save",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "save the exhibit to {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "save",
+      "help": "Saves the beat, what has come and every answer. Empty for the exhibit's own slot."
+    },
+    {
+      "type_id": "load",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "open the exhibit from {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "load",
+      "help": "Runs the exhibit to the saved beat and refuses a save that doesn't match it."
+    },
+    {
+      "type_id": "erase",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "erase the save in {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "erase",
+      "help": "Removes a save."
+    },
+    {
+      "type_id": "set_pace",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "set the exhibit's pace to {pace} beats a second",
+      "slots": [
+        {
+          "name": "pace",
+          "type": "number",
+          "default": 1,
+          "min": 0.1,
+          "max": 20
+        }
+      ],
+      "command": "set_pace",
+      "help": "How fast it is watched."
+    },
+    {
+      "type_id": "set_puzzle",
+      "kind": "statement",
+      "category": "Relativity",
+      "label": "set up puzzle {number}",
+      "slots": [
+        {
+          "name": "number",
+          "type": "int",
+          "min": 0,
+          "max": 9999,
+          "default": 1
+        }
+      ],
+      "command": "set_puzzle",
+      "help": "Starts again with other flashes that still make every question work. 0 is the one you placed."
+    },
+    {
+      "type_id": "beat",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "exhibit beat",
+      "returns": {
+        "type": "number"
+      },
+      "command": "beat",
+      "help": "The beat on show."
+    },
+    {
+      "type_id": "length",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "exhibit length",
+      "returns": {
+        "type": "number"
+      },
+      "command": "length",
+      "help": "The beat it ends on."
+    },
+    {
+      "type_id": "running",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "exhibit is running",
+      "returns": {
+        "type": "bool"
+      },
+      "command": "running",
+      "help": "Whether the beat, or a replay, is going on."
+    },
+    {
+      "type_id": "replaying",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "exhibit is replaying",
+      "returns": {
+        "type": "bool"
+      },
+      "command": "replaying",
+      "help": "Whether a replay is on show."
+    },
+    {
+      "type_id": "looking_from",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "observer looked from",
+      "returns": {
+        "type": "text"
+      },
+      "command": "looking_from",
+      "help": "Their name."
+    },
+    {
+      "type_id": "clock",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "clock of {observer}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "clock",
+      "help": "What this observer's own clock counts at the beat on show. Nobody elsewhere can see it yet."
+    },
+    {
+      "type_id": "clock_seen",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "clock of {observer} seen from {by}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "by",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "clock_seen",
+      "help": "What the light now reaching the second one shows. -1 before any has."
+    },
+    {
+      "type_id": "arrival",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "beat {lamp} reached {observer}",
+      "slots": [
+        {
+          "name": "lamp",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "arrival",
+      "help": "From that observer's record: -1 when it isn't on it."
+    },
+    {
+      "type_id": "transcript",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "what {observer} knows",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "transcript",
+      "help": "Its record and the clocks it can see, in words."
+    },
+    {
+      "type_id": "message",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "exhibit message",
+      "returns": {
+        "type": "text"
+      },
+      "command": "message",
+      "help": "The last thing it said, such as why an answer is right."
+    },
+    {
+      "type_id": "questions",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "how many questions",
+      "returns": {
+        "type": "int"
+      },
+      "command": "questions",
+      "help": "On this exhibit."
+    },
+    {
+      "type_id": "solved",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "questions solved",
+      "returns": {
+        "type": "int"
+      },
+      "command": "solved",
+      "help": "How many are answered right."
+    },
+    {
+      "type_id": "question_title",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "title of question {question}",
+      "slots": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "question_title",
+      "help": "By its place on the list."
+    },
+    {
+      "type_id": "question_text",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "question {question} in words",
+      "slots": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "question_text",
+      "help": "The whole question."
+    },
+    {
+      "type_id": "question_observer",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "who answers question {question}",
+      "slots": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "question_observer",
+      "help": "The observer to look from."
+    },
+    {
+      "type_id": "question_state",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "state of question {question}",
+      "slots": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "question_state",
+      "help": "open, wrong, too late or solved."
+    },
+    {
+      "type_id": "option",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "answer {number} to question {question}",
+      "slots": [
+        {
+          "name": "number",
+          "type": "int",
+          "min": 1,
+          "max": 12,
+          "default": 1
+        },
+        {
+          "name": "question",
+          "type": "text",
+          "default": "1"
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "option",
+      "help": "The words of one answer, empty past the last."
+    },
+    {
+      "type_id": "variant_number",
+      "kind": "reporter",
+      "category": "Relativity",
+      "label": "puzzle number",
+      "returns": {
+        "type": "int"
+      },
+      "command": "variant_number",
+      "help": "0 for the one you placed."
+    },
+    {
+      "type_id": "when_received",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when {lamp} reaches {observer}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "lamp",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "received",
+      "help": "A signal has come. Leave a name empty to hear about every one."
+    },
+    {
+      "type_id": "when_together",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when two signals reach {observer} together",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "together",
+      "help": "They came on the same beat, in no order."
+    },
+    {
+      "type_id": "when_flashed",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when {lamp} flashes",
+      "slots": [
+        {
+          "name": "lamp",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "flashed",
+      "help": "The flash itself. Nobody away from the lamp has seen it yet, so don't let the player know."
+    },
+    {
+      "type_id": "when_met",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when {observer} meets {other}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "other",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "met",
+      "help": "Two observers are in one place."
+    },
+    {
+      "type_id": "when_answered",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when question {question} is answered {result}",
+      "slots": [
+        {
+          "name": "question",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "result",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "answered",
+      "help": "right, wrong, too late or not yet."
+    },
+    {
+      "type_id": "when_all_solved",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when every question is solved",
+      "event": "all_solved"
+    },
+    {
+      "type_id": "when_view_changed",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when looking from {observer}",
+      "slots": [
+        {
+          "name": "observer",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "view_changed",
+      "help": "The player has switched observers."
+    },
+    {
+      "type_id": "when_ended",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when the exhibit ends",
+      "event": "ended",
+      "help": "The last beat has passed."
+    },
+    {
+      "type_id": "when_saved",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when the exhibit is saved to {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "saved"
+    },
+    {
+      "type_id": "when_opened",
+      "kind": "hat",
+      "category": "Relativity",
+      "label": "when the exhibit is opened from {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "opened"
+    }
+  ],
+  "hooks": [
+    {
+      "name": "keep_beat",
+      "stage": "fixed_simulation"
+    },
+    {
+      "name": "show_hall",
+      "stage": "presentation"
+    }
+  ],
+  "panels": [
+    {
+      "name": "gallery",
+      "title": "Clock gallery",
+      "description": "Checks the exhibit in the open scene.",
+      "items": [
+        {
+          "kind": "text",
+          "text": "Put Relativity exhibit on one actor, then Signal lamp, Observer and Signal question on others. An actor's place left or right of the exhibit is its place on the rail. Their fields are under Plugins, Project data, for the actor you have selected: press Enter after typing a number, then Save."
+        },
+        {
+          "kind": "command",
+          "command": "check",
+          "label": "Check this exhibit"
+        },
+        {
+          "kind": "text",
+          "text": "Puzzle 0 is the one you placed. Try other numbers for made sets of flashes, then put the number you like in the exhibit's Puzzle field."
+        }
+      ]
+    }
+  ]
+}

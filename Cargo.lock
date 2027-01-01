@@ -3173,6 +3173,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-relativity"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "blockloom-plugin-api",
+ "blockloom-plugin-host",
+ "blockloom-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "blockloom-runtime"
 version = "0.0.1"
 dependencies = [

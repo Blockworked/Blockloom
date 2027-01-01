@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "id": "com.blockworked.relativity",
+  "name": "Relativity",
+  "version": "0.1.0",
+  "description": "A clock gallery with an invented signal speed: lamps, moving observers and their clocks, and puzzles about what was sent first and what arrived first. An exhibit keeps its own beat and leaves the game's time alone.",
+  "license": "AGPL-3.0-or-later",
+  "engine": ">=0.0.1",
+  "tier": "portable",
+  "abi": 1,
+  "sdk": "^0.0",
+  "runtime": {
+    "portable": {
+      "module": "portable/relativity.wasm",
+      "memory_limit_mib": 32,
+      "call_limit_ms": 2000
+    }
+  },
+  "editor": {
+    "preview": true
+  },
+  "contributions": [
+    "schemas/relativity.json"
+  ],
+  "capabilities": [
+    "project-storage"
+  ]
+}

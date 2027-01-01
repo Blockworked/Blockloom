@@ -27,6 +27,7 @@ members = [
     "plugins/examples/tally-engine/engine",
     "plugins/examples/palette",
     "plugins/meta-room/engine",
+    "plugins/relativity",
     "plugins/voxel",
     "experiments/024-materials",
 ]

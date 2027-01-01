@@ -550,6 +550,24 @@ voxel-plugin-archive: voxel-plugin
     rm -rf target/plugins/voxel-registry
     cargo run -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-publish path=target/plugins/com.blockworked.voxel registry=target/plugins/voxel-registry'
 
+# Build, stage and seal the relativity plugin into
+# target/plugins/com.blockworked.relativity, where its samples look for it.
+relativity-plugin:
+    rustup target add wasm32-unknown-unknown
+    cargo build --release -p blockloom-relativity --target wasm32-unknown-unknown
+    rm -rf target/plugins/com.blockworked.relativity
+    mkdir -p target/plugins/com.blockworked.relativity/portable
+    cp -r plugins/relativity/package/. target/plugins/com.blockworked.relativity/
+    cp LICENSE target/plugins/com.blockworked.relativity/LICENSE
+    cp target/wasm32-unknown-unknown/release/blockloom_relativity.wasm target/plugins/com.blockworked.relativity/portable/relativity.wasm
+    cargo run -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-seal path=target/plugins/com.blockworked.relativity'
+
+# Make the relativity observatory and its plain-blocks twin as projects in
+# `folder`, which must not hold them yet.
+relativity-samples folder: relativity-plugin
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/relativity/samples/observatory/setup.py '{{folder}}'
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/relativity/samples/authored/setup.py '{{folder}}'
+
 # The SDK example plugin (com.example.tally) as a sealed portable package in
 # target/plugins/, ready for `plugin-install source=path:...`.
 example-plugin:

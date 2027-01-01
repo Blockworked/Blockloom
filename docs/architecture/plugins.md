@@ -297,8 +297,9 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   before fitting the form. Omit it for ordinary pictures.
   A `module` command run from the editor has no running
   world, so `plugin_call` also hands it the plugin's own resources as
-  `$project.resources`, shaped as `world.start` takes them; no argument name
-  can start with `$`. An answer with `nodes` (cards, each with an `id`, `type`,
+  `$project.resources` and, when the open scene has any, its components as
+  `$project.records`, both shaped as `world.start` takes them; no argument
+  name can start with `$`. An answer with `nodes` (cards, each with an `id`, `type`,
   optional `label`, `family`, `fields` of `name`, `path` and `value`, and
   `inputs` of `port` and `from` or `missing`, plus an optional `problem`) is
   drawn as a node board (`blockloom-gpui/src/node_canvas.rs` places, culls and
@@ -1389,6 +1390,20 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   `engine/Cargo.toml`. The [catalog workflow](../../.github/workflows/meta-room-plugin.yml)
   publishes changes under `plugins/meta-room/` on pushes to `master` or
   a manual run. It checks the returned ID, version and ZIP checksum.
+- **Relativity plugin** (`plugins/relativity`, `com.blockworked.relativity`,
+  study 528): an optional portable plugin for a clock gallery with an invented
+  signal speed. An exhibit, lamps, observers and questions are components on
+  ordinary actors. `model.rs` reads them into one checked `Model` with every
+  flash, arrival and meeting worked out in exact fractions (`exact.rs`,
+  `path.rs`); `run.rs` keeps the accepted history (`Run`) apart from who is
+  looking (`View`), so a view switch can't reach it; `puzzle.rs` answers a
+  question only from an observer's own log. Its beat is its own: it reads the
+  hook's `dt` and never touches game time. A save holds the beat and the
+  answers, and opening one works the history out again and compares it.
+  `draw.rs` sends a mesh only when what it was drawn from changed. The editor
+  preview draws the whole plan, and the Clock gallery panel checks a setup.
+  `just relativity-plugin` stages and seals it. See its
+  [README](../../plugins/relativity/README.md).
 - **Engine plugins** (tier `adapter`, Tier E in the review): a package whose
   `runtime.adapter` names a crate (`crate_dir`) implementing
   `BlockloomModule` against `blockloom-engine` (the facade: Bevy, core and

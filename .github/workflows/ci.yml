@@ -65,7 +65,7 @@ jobs:
           -p blockloom-corridor
           -p blockloom-worldgen --features blockloom-worldgen/fit
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
-          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel -p blockloom-relativity
           -p blockloom-meta-room
           -p blockloom-physics-probes
           -p blockloom-net
@@ -81,7 +81,7 @@ jobs:
           -p blockloom-corridor
           -p blockloom-worldgen --features blockloom-worldgen/fit
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
-          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel -p blockloom-relativity
           -p blockloom-meta-room
           -p blockloom-physics-probes
           -p blockloom-net
@@ -222,11 +222,11 @@ jobs:
       # The plugin SDK's wasm half: lint it for the target, then run the
       # example plugin's module through the portable executor.
       - name: Plugin SDK (wasm32)
-        run: cargo clippy -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel --target wasm32-unknown-unknown
+        run: cargo clippy -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel -p blockloom-relativity --target wasm32-unknown-unknown
       - name: Example plugins as wasm modules
         env:
           BLOCKLOOM_REQUIRE_WASM: 1
-        run: cargo test -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+        run: cargo test -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel -p blockloom-relativity
 
   # The Android player (Phase 6.5): the runtime has to keep checking for both
   # Android triples, with and without the native multiplayer transport.
