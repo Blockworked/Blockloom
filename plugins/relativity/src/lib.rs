@@ -15,6 +15,7 @@ pub mod path;
 pub mod picture;
 pub mod puzzle;
 pub mod run;
+pub mod space;
 
 use blockloom_plugin_sdk::{Error, Host, Plugin, Value, export_plugin, json};
 use exact::{Ratio, TooFine};
