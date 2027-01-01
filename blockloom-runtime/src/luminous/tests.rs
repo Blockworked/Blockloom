@@ -719,44 +719,76 @@ fn whatever_turns_the_body_turns_its_glows() {
     }
 }
 
-/// What working the light out costs here. `cargo test -p blockloom-runtime
-/// --release -- --ignored --nocapture scars_cost`.
+/// What a frame and a tick of it cost here, for more bodies, more glows on each
+/// and more places that see them. `cargo test -p blockloom-runtime --release
+/// -- --ignored --nocapture glows_cost`.
 #[test]
 #[ignore = "a measurement, not a check"]
-fn scars_cost() {
-    for count in [1usize, 8, 64] {
+fn glows_cost() {
+    use bevy::ecs::system::RunSystemOnce;
+    println!("bodies glows places: first frame, median, p95 ms; tick median ms; spots");
+    for (bodies, glows, places) in [
+        (0, 0, 2),
+        (1, 1, 1),
+        (1, 1, 2),
+        (1, 8, 2),
+        (8, 1, 1),
+        (8, 1, 2),
+        (8, 1, 8),
+        (64, 1, 2),
+        (64, 1, 8),
+    ] {
         let mut project = night(|_| {});
-        let moon = (project.actors.iter())
-            .find(|a| a.name == "Moon")
-            .cloned()
-            .unwrap();
-        for i in 1..count {
-            let mut more = Actor::new(format!("Moon {i}"), moon.visual().unwrap().clone());
-            more.components = moon.components.clone();
-            let turn = i as f32 * 0.35;
-            more.components.placement_mut().position =
-                [60.0 * turn.sin(), i as f32 * 5.0, 60.0 * turn.cos()];
-            project.active_scene_mut().add_actor(more);
+        let scene = project.active_scene_mut();
+        let named = |name: &str| scene.actors.iter().find(|a| a.name == name).cloned();
+        let (mut moon, front) = (named("Moon").unwrap(), named("Front").unwrap());
+        scene.actors.clear();
+        if let Some(body) = moon.components.luminous_mut() {
+            for i in 1..glows {
+                let mut more = body.events[0].clone();
+                (more.id, more.name) = (format!("more{i}"), format!("More {i}"));
+                more.strokes[0].points[0] = [0.0, i as f32 * 8.0];
+                body.events.push(more);
+            }
+        }
+        // All on rings about the middle, so that most see most.
+        let ring = |mut actor: Actor, i: usize, of: usize, name: &str, away: f32, up: f32| {
+            let turn = i as f32 / of as f32 * std::f32::consts::TAU;
+            (actor.id, actor.name) = (format!("{name}{i}"), format!("{name} {i}"));
+            actor.components.placement_mut().position =
+                [away * turn.sin(), i as f32 * up, away * turn.cos()];
+            actor
+        };
+        for i in 0..bodies {
+            scene.add_actor(ring(moon.clone(), i, bodies, "moon", 400.0, 5.0));
+        }
+        for i in 0..places {
+            scene.add_actor(ring(front.clone(), i, places, "place", 60.0, 0.0));
         }
         let mut stage = Stage::of(project);
-        stage.engine().paused = true;
-        let system = stage.app.world_mut().register_system(light);
-        let mut first = None;
-        let mut took: Vec<f64> = (0..400)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                stage.app.world_mut().run_system(system).unwrap();
-                let took = started.elapsed().as_secs_f64() * 1e3;
-                first.get_or_insert(took);
-                took
-            })
-            .collect();
-        took.sort_by(f64::total_cmp);
+        let world = stage.app.world_mut();
+        let (frame, step) = (world.register_system(light), world.register_system(tick));
+        let (mut first, mut frames, mut ticks) = (None, vec![], vec![]);
+        for _ in 0..300 {
+            let started = std::time::Instant::now();
+            world.run_system(step).unwrap();
+            ticks.push(started.elapsed().as_secs_f64() * 1e3);
+            let started = std::time::Instant::now();
+            world.run_system(frame).unwrap();
+            frames.push(started.elapsed().as_secs_f64() * 1e3);
+            first.get_or_insert(frames[0]);
+        }
+        frames.sort_by(f64::total_cmp);
+        ticks.sort_by(f64::total_cmp);
+        let spots = world
+            .run_system_once(|spots: Query<&SpotLight>| spots.iter().count())
+            .unwrap();
         println!(
-            "{count} bodies, 2 places: first {:.3} ms, median {:.3} ms, p95 {:.3} ms",
+            "{bodies:>6} {glows:>5} {places:>6}: {:.3}, {:.3}, {:.3}; {:.4}; {spots}",
             first.unwrap(),
-            took[200],
-            took[380]
+            frames[150],
+            frames[285],
+            ticks[150],
         );
     }
 }

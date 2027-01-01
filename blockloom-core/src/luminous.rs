@@ -438,33 +438,38 @@ fn free_id(taken: &[String]) -> String {
 }
 
 /// A body at one moment: all that the light of its events is worked out from.
+/// Named as the planets' own samples are (study 470): an orbit, a solver or a
+/// ship can fill one in, in the scene's axes. Longitude 0 is the body's -Z
+/// here, which is where an actor faces, and theirs is +Z: half a turn apart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BodyFrame {
-    pub id: String,
-    /// Metres, in the world.
-    pub center: DVec3,
+    /// Which body, the same for as long as its events are to be remembered.
+    pub body: String,
+    /// Its middle, in metres, in the scene.
+    pub at: DVec3,
+    /// In metres.
     pub radius: f64,
-    /// From the body's own frame to the world's.
-    pub rotation: DQuat,
-    /// The clock its events go by.
+    /// From the body's axes to the scene's.
+    pub turn: DQuat,
+    /// The clock its events go by: whole steps over their rate.
     pub seconds: f64,
 }
 
 impl BodyFrame {
     /// Of plain numbers: metres, and a quaternion as x, y, z, w.
-    pub fn new(id: &str, center: [f64; 3], radius: f64, rotation: [f64; 4], seconds: f64) -> Self {
+    pub fn new(body: &str, at: [f64; 3], radius: f64, turn: [f64; 4], seconds: f64) -> Self {
         Self {
-            id: id.to_string(),
-            center: center.into(),
+            body: body.to_string(),
+            at: at.into(),
             radius,
-            rotation: DQuat::from_array(rotation),
+            turn: DQuat::from_array(turn),
             seconds,
         }
     }
 
     pub fn ball(&self) -> Ball {
         Ball {
-            center: self.center,
+            center: self.at,
             radius: self.radius,
         }
     }
@@ -560,7 +565,7 @@ pub const NEAREST: f64 = 1.05;
 /// What an event of `shape` on `body` sends to `eye`, past the other `bodies`.
 pub fn arriving(body: &BodyFrame, shape: &Shape, eye: DVec3, bodies: &[Ball]) -> Arriving {
     let ball = body.ball();
-    let inward = body.rotation.normalize().inverse();
+    let inward = body.turn.normalize().inverse();
     let blockers: Vec<Ball> = (bodies.iter())
         .filter(|b| b.overlaps(&ball, eye))
         // Everything else happens in the body's own frame.
@@ -579,7 +584,7 @@ pub fn arriving(body: &BodyFrame, shape: &Shape, eye: DVec3, bodies: &[Ball]) ->
 /// What the same event would send there if its middle faced `eye` with nothing
 /// in the way: what "how much of it shows" is a share of.
 pub fn face_on(body: &BodyFrame, shape: &Shape, eye: DVec3) -> f64 {
-    let distance = (eye - body.center).length();
+    let distance = (eye - body.at).length();
     sum(shape, body.radius, shape.region.middle * distance, &[]).lux
 }
 

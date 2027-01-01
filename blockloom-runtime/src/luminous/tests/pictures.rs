@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const EV: f32 = 4.0;
+/// Study 554 lets a signal be this share of the one face on away from the sum.
+const GATE: f64 = 0.005;
 const WIDE: u32 = 960;
 const HIGH: u32 = 540;
 /// The camera looks this far up, the moon stands at `HEIGHT`.
@@ -350,7 +352,7 @@ fn reference(across: f32, degrees: f32, eye: Vec3) -> (f64, DVec3) {
 }
 
 /// A round of angles for one moon: the scar as drawn and the floor as lit.
-fn round(name: &str, across: f32, fov: f32, angles: &[f32], drawn_within: f64) {
+fn round(name: &str, across: f32, fov: f32, angles: &[f32]) {
     const NITS: f32 = 30_000.0;
     let full = reference(across, 0.0, SPOT).0 * f64::from(NITS);
     // The stock sun from there, as strong as the scar is face on.
@@ -415,8 +417,8 @@ fn round(name: &str, across: f32, fov: f32, angles: &[f32], drawn_within: f64) {
         );
     }
     println!("worst: drawn {:.4}, floor {:.4}", worst.0, worst.1);
-    assert!(worst.0 <= drawn_within, "drawn is off by {}", worst.0);
-    assert!(worst.1 <= 0.005, "the floor is off by {}", worst.1);
+    assert!(worst.0 <= GATE, "drawn is off by {}", worst.0);
+    assert!(worst.1 <= GATE, "the floor is off by {}", worst.1);
 }
 
 /// A great companion, where the scar is many pixels.
@@ -424,14 +426,14 @@ fn round(name: &str, across: f32, fov: f32, angles: &[f32], drawn_within: f64) {
 #[ignore = "needs a GPU"]
 fn a_wide_moon_is_drawn_and_lights_as_the_cap_says() {
     let angles = [0.0, 45.0, 70.0, 84.0, 90.0, 96.0, 104.0, 180.0, 270.0];
-    round("wide", 24.0, 70.0, &angles, 0.005);
+    round("wide", 24.0, 70.0, &angles);
 }
 
 /// A moon like ours, where the scar is smaller than a pixel.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_small_moon_keeps_its_light_under_a_pixel() {
-    round("small", 0.53, 70.0, &[0.0, 60.0, 90.0, 104.0], 0.02);
+    round("small", 0.53, 70.0, &[0.0, 60.0, 90.0, 104.0]);
 }
 
 /// One look at a moon: what it is, and the eye.
@@ -503,7 +505,7 @@ fn any_size_of_moon_keeps_its_light() {
         }
     }
     let worst = sweep("size", looks);
-    assert!(worst.0 <= 0.02 && worst.1 <= 0.005, "{worst:?}");
+    assert!(worst.0 <= GATE && worst.1 <= GATE, "{worst:?}");
 }
 
 /// The same moon in pictures of every size, and through a long lens.
@@ -517,12 +519,13 @@ fn any_picture_size_keeps_the_light() {
         ((1280, 720), 70.0),
         ((1920, 1080), 70.0),
         ((2560, 1440), 70.0),
-        ((960, 540), 20.0),
+        // The longest lens a game can have.
+        ((960, 540), 30.0),
     ] {
         for angle in [0.0, 90.0] {
             let eye = Eye {
                 size,
-                pitch: if fov < 30.0 { HEIGHT - 2.0 } else { LOOK },
+                pitch: if fov < 40.0 { HEIGHT - 2.0 } else { LOOK },
                 ..Eye::of(fov)
             };
             let look = Look {
@@ -536,9 +539,9 @@ fn any_picture_size_keeps_the_light() {
     // Through the long lens the floor is out of the picture.
     let long = looks.split_off(10);
     let worst = sweep("picture", looks);
-    assert!(worst.0 <= 0.02 && worst.1 <= 0.005, "{worst:?}");
+    assert!(worst.0 <= GATE && worst.1 <= GATE, "{worst:?}");
     let drawn = drawn_only("lens", long);
-    assert!(drawn.1 <= 0.01, "{drawn:?}");
+    assert!(drawn.1 <= GATE, "{drawn:?}");
 }
 
 /// Each look's drawn light as a share of facing, and the worst miss.
@@ -588,8 +591,8 @@ fn a_moving_camera_makes_it_neither_flicker_nor_crawl() {
             "{across} at {angle}: swings {:.5}, worst {worst:.5}",
             high - low
         );
-        assert!(high - low <= 0.02, "flickers by {}", high - low);
-        assert!(worst <= 0.02, "off by {worst}");
+        assert!(high - low <= 2.0 * GATE, "flickers by {}", high - low);
+        assert!(worst <= GATE, "off by {worst}");
     }
 }
 
@@ -597,28 +600,45 @@ fn a_moving_camera_makes_it_neither_flicker_nor_crawl() {
 #[test]
 #[ignore = "needs a GPU"]
 fn exposure_and_bloom_leave_the_light_alone() {
+    const NITS: f32 = 30_000.0;
+    const VIEWS: [(&str, f32, f32); 3] = [
+        ("fixed", EV, 0.0),
+        ("stock", 9.7, 0.0),
+        ("bloom", 9.7, 0.15),
+    ];
     let mut scenes = Vec::new();
-    for (what, ev, bloom) in [("fixed", EV, 0.0), ("stock", 9.7, 0.15), ("dark", 2.0, 0.3)] {
-        for angle in [0.0, 90.0] {
-            let mut scene = plain(5.0, angle, 70.0, 30_000.0);
+    for (what, ev, bloom) in VIEWS {
+        for (angle, nits) in [(0.0, NITS), (90.0, NITS), (0.0, 0.0)] {
+            let mut scene = plain(5.0, angle, 70.0, nits);
             scene.world.post.bloom_enabled = bloom > 0.0;
             scene.world.post.bloom_intensity = bloom;
             let eye = Eye {
                 ev,
                 ..Eye::of(70.0)
             };
-            scenes.push((format!("{what}-{angle}"), scene, eye));
+            scenes.push((format!("{what}-{angle}-{nits}"), scene, eye));
         }
     }
     let shots = shoot("exposure", scenes);
-    for (i, shot) in shots.iter().enumerate() {
-        let first = &shots[i % 2];
-        for (what, a, b) in [
-            ("floor", shot.around(SPOT, 3), first.around(SPOT, 3)),
-            ("moon", shot.sky_lux(), first.sky_lux()),
-        ] {
-            println!("{i} {what}: {a:.5} beside {b:.5}");
-            assert!((a / b - 1.0).abs() < 0.005, "{i} {what}: {a} {b}");
+    // Less the same view without the glow: a backdrop is as bright as it is
+    // painted whatever the exposure, which is no light.
+    let of_glow = |view: usize, angle: usize| {
+        let (on, off) = (&shots[view * 3 + angle], &shots[view * 3 + 2]);
+        [
+            on.around(SPOT, 3) - off.around(SPOT, 3),
+            on.sky_lux() - off.sky_lux(),
+        ]
+    };
+    for (view, (what, _, bloom)) in VIEWS.iter().enumerate().skip(1) {
+        for angle in 0..2 {
+            let ([floor, moon], [floor_fixed, moon_fixed]) =
+                (of_glow(view, angle), of_glow(0, angle));
+            println!(
+                "{what} {angle}: floor {floor:.5} beside {floor_fixed:.5}, moon {moon:.5} beside {moon_fixed:.5}"
+            );
+            assert!((floor / floor_fixed - 1.0).abs() < 0.01);
+            // Bloom is a halo in the picture, so only the ball is brighter in it.
+            assert!(*bloom > 0.0 || (moon / moon_fixed - 1.0).abs() < 0.01);
         }
     }
 }

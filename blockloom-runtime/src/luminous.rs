@@ -29,7 +29,7 @@ use blockloom_core::luminous::{
 };
 use blockloom_core::scene::Visual;
 use blockloom_core::sense;
-use blockloom_protocol::RuntimeMessage;
+use blockloom_protocol::{RuntimeMessage, SceneTool};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -148,8 +148,11 @@ fn frame_of(id: &str, at: &Transform, radius: f32, seconds: f64) -> BodyFrame {
     )
 }
 
-fn has_bodies(engine: &Engine) -> bool {
-    (engine.entities.keys()).any(|id| engine.has_component(id, "LuminousBody"))
+/// Everything that carries `component`, with its entity. Nothing here walks
+/// the other actors, so a world without luminous bodies pays for none.
+fn carriers<'a>(engine: &'a Engine, component: &str) -> impl Iterator<Item = (&'a String, Entity)> {
+    (engine.attached.carriers(component))
+        .filter_map(|id| Some((id, *engine.entities.get(id.as_str())?)))
 }
 
 /// Moves the clock on, turns the bodies to it and writes it down.
@@ -158,7 +161,7 @@ fn tick(
     mut engine: NonSendMut<Engine>,
     effects: Res<PendingEffects>,
     fixed: Res<Time<Fixed>>,
-    mut bodies: Query<(&ActorId, &mut Transform)>,
+    mut bodies: Query<&mut Transform, With<ActorId>>,
 ) {
     if !engine.running {
         if *clock != GlowClock::default() {
@@ -169,7 +172,7 @@ fn tick(
     if engine.rebuild {
         return;
     }
-    if clock.run.is_none() && !has_bodies(&engine) {
+    if clock.run.is_none() && !engine.attached.any("LuminousBody") {
         return;
     }
     let run = (engine.started_at.to_bits(), engine.save_serial);
@@ -213,12 +216,15 @@ fn tick(
         }
     }
     let mut keep = false;
-    for (id, mut transform) in &mut bodies {
-        let Some((body, _, rest)) = body_of(&engine, &id.0) else {
+    for (id, entity) in carriers(&engine, "LuminousBody") {
+        let Some((body, _, rest)) = body_of(&engine, id) else {
+            continue;
+        };
+        let Ok(mut transform) = bodies.get_mut(entity) else {
             continue;
         };
         keep |= body.saves;
-        news |= history.reach(&id.0, body);
+        news |= history.reach(id, body);
         let Some(turned) = body.turned(history.clock) else {
             continue;
         };
@@ -276,7 +282,7 @@ fn saved(engine: &Engine, history: &History) -> History {
 fn publish(
     clock: Res<GlowClock>,
     engine: NonSend<Engine>,
-    bodies: Query<(&ActorId, &Transform)>,
+    bodies: Query<&Transform, With<ActorId>>,
     mut shapes: ResMut<Shapes>,
     mut told: Local<bool>,
 ) {
@@ -292,24 +298,24 @@ fn publish(
         return;
     };
     *told = true;
-    let mut found: Vec<SensedBody> = bodies
-        .iter()
-        .filter_map(|(id, at)| {
-            let (body, radius, _) = body_of(&engine, &id.0)?;
+    // In the order of their ids, as the carriers are.
+    let found: Vec<SensedBody> = carriers(&engine, "LuminousBody")
+        .filter_map(|(id, entity)| {
+            let at = bodies.get(entity).ok()?;
+            let (body, radius, _) = body_of(&engine, id)?;
             let glows = body.events.iter().map(|event| SensedGlow {
                 id: event.id.clone(),
                 name: event.name.clone(),
                 nits: event.nits.into(),
-                heat: history.heat(&id.0, event),
-                shape: shapes.of(&id.0, event),
+                heat: history.heat(id, event),
+                shape: shapes.of(id, event),
             });
             Some(SensedBody {
-                frame: frame_of(&id.0, at, radius, history.clock),
+                frame: frame_of(id, at, radius, history.clock),
                 glows: glows.collect(),
             })
         })
         .collect();
-    found.sort_by(|a, b| a.frame.id.cmp(&b.frame.id));
     sense::publish_luminous(Arc::new(LuminousSense {
         told: true,
         clock: history.clock,
@@ -383,16 +389,26 @@ type Plain = MeshMaterial3d<crate::batching::InstancedMaterial>;
 fn dress(
     mut commands: Commands,
     engine: NonSend<Engine>,
-    fresh: Query<(Entity, &ActorId, &Plain), With<Mesh3d>>,
-    others: Query<&ActorId, (With<Mesh3d>, Without<Plain>, Without<Dressed>)>,
+    fresh: Query<&Plain, With<Mesh3d>>,
+    others: Query<(), (With<Mesh3d>, Without<Plain>, Without<Dressed>)>,
     plain: Res<Assets<crate::batching::InstancedMaterial>>,
     mut materials: ResMut<Assets<GlowMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut balls: Local<HashMap<u32, Handle<Mesh>>>,
     mut warned: Local<HashSet<String>>,
 ) {
-    for (entity, id, surface) in &fresh {
-        let Some((_, radius, _)) = body_of(&engine, &id.0) else {
+    for (id, entity) in carriers(&engine, "LuminousBody") {
+        if others.contains(entity) && warned.insert(id.clone()) {
+            let name = engine.actor(id).map_or("", |a| a.name.as_str());
+            crate::bridge::send(&RuntimeMessage::Error {
+                actor: name.to_string(),
+                message: "What glows can't be drawn here: give the actor a Sphere look and a material without an effect or a projection".into(),
+            });
+        }
+        let Ok(surface) = fresh.get(entity) else {
+            continue;
+        };
+        let Some((_, radius, _)) = body_of(&engine, id) else {
             continue;
         };
         let Some(found) = plain.get(&surface.0) else {
@@ -400,7 +416,7 @@ fn dress(
         };
         let mut base = found.base.clone();
         base.opaque_render_method = bevy::material::OpaqueRendererMethod::Forward;
-        let record = engine.actor(&id.0).map(|actor| {
+        let record = engine.actor(id).map(|actor| {
             let color = (actor.visual()).and_then(|v| v.color().map(parse_color));
             let material = actor.components.material();
             crate::batching::InstanceRecord::of(material, color.unwrap_or(Color::WHITE))
@@ -438,15 +454,6 @@ fn dress(
                     },
                 })),
             ));
-    }
-    for id in &others {
-        if engine.has_component(&id.0, "LuminousBody") && warned.insert(id.0.clone()) {
-            let name = engine.actor(&id.0).map_or("", |a| a.name.as_str());
-            crate::bridge::send(&RuntimeMessage::Error {
-                actor: name.to_string(),
-                message: "What glows can't be drawn here: give the actor a Sphere look and a material without an effect or a projection".into(),
-            });
-        }
     }
 }
 
@@ -537,13 +544,18 @@ fn paint(
     mut pictures: ResMut<picture::Pictures>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let drawn_on = (editor.as_ref())
+        .filter(|e| !engine.running && e.view.enabled && e.view.tool == SceneTool::Glow)
+        .map(|e| e.view.glow.event.as_str());
+    // What the camera shows as white, in nits.
+    let white = 1.2 * engine.project.world.post.exposure_ev.exp2();
     for (id, at, surface) in &bodies {
         let mut next = GlowsUniform::default();
         let mut regions = None;
         if let Some(now) = now(&engine, &clock, preview(&editor), &id.0, at) {
-            let center = DVec3::from_array(now.frame.center.to_array()).as_vec3();
+            let center = DVec3::from_array(now.frame.at.to_array()).as_vec3();
             next.body = center.extend(now.frame.radius as f32);
-            let turn = now.frame.rotation.inverse().normalize().as_quat();
+            let turn = now.frame.turn.inverse().normalize().as_quat();
             let turn = Mat3::from_quat(Quat::from_array(turn.to_array())).transpose();
             let count = now.glows.len().min(EVENTS) as f32;
             next.x = turn.x_axis.extend(count);
@@ -554,6 +566,15 @@ fn paint(
                 .collect();
             for (i, ((event, look), shape)) in now.glows.iter().zip(&shaped).enumerate() {
                 let region = &shape.region;
+                // Under a brush it is a drawing: no brighter than the lines over
+                // it, and the others fainter. What it lights stays as it is.
+                let nits = match drawn_on {
+                    Some(picked) if event.id == picked || event.name == picked => {
+                        event.nits.min(white * 0.5)
+                    }
+                    Some(_) => event.nits.min(white * 0.12),
+                    None => event.nits,
+                };
                 let kind = match event.mark.kind {
                     MarkKind::None => 0.0,
                     MarkKind::Crater => 1.0,
@@ -563,8 +584,7 @@ fn paint(
                 let marked = look.marked as f32;
                 let tint = parse_color(&event.mark.tint).to_linear();
                 next.glows[i] = GlowUniform {
-                    given: (hue(&event.color) * event.nits * look.heat as f32)
-                        .extend(event.falloff),
+                    given: (hue(&event.color) * nits * look.heat as f32).extend(event.falloff),
                     middle: Vec3::from(region.middle.as_vec3().to_array()).extend(
                         if region.is_empty() {
                             -1.0
@@ -639,27 +659,26 @@ fn light(
     clock: Res<GlowClock>,
     engine: NonSend<Engine>,
     editor: Option<Res<crate::edit::SceneEditor>>,
-    actors: Query<(&ActorId, &GlobalTransform), Without<GlowLight>>,
+    actors: Query<&GlobalTransform, (With<ActorId>, Without<GlowLight>)>,
     mut lights: Query<(&mut SpotLight, &mut Transform, &mut GlobalTransform), With<GlowLight>>,
     mut lit: ResMut<Lit>,
     mut shapes: ResMut<Shapes>,
 ) {
-    let mut sites = Vec::new();
-    let mut bodies = Vec::new();
-    for (id, at) in &actors {
-        if engine.has_component(&id.0, "GlowSite")
-            && let Some(site) = engine.actor(&id.0).and_then(|a| a.components.glow_site())
-        {
-            sites.push((id, site, at.translation()));
-        }
-        if let Some(now) = now(&engine, &clock, preview(&editor), &id.0, at) {
-            bodies.push(now);
-        }
-    }
+    let sites: Vec<_> = carriers(&engine, "GlowSite")
+        .filter_map(|(id, entity)| {
+            let site = engine.actor(id)?.components.glow_site()?;
+            Some((id, site, actors.get(entity).ok()?.translation()))
+        })
+        .collect();
     if sites.is_empty() && lit.0.is_empty() {
         return;
     }
-    bodies.sort_by(|a, b| a.frame.id.cmp(&b.frame.id));
+    let bodies: Vec<_> = carriers(&engine, "LuminousBody")
+        .filter_map(|(id, entity)| {
+            let at = actors.get(entity).ok()?;
+            now(&engine, &clock, preview(&editor), id, at)
+        })
+        .collect();
     let sites = apart(sites);
     let mut wanted = HashSet::new();
     for (site_id, site, middle) in sites {
@@ -667,7 +686,7 @@ fn light(
         let mut found = Vec::new();
         for now in &bodies {
             let others: Vec<Ball> = (bodies.iter())
-                .filter(|other| other.frame.id != now.frame.id)
+                .filter(|other| other.frame.body != now.frame.body)
                 .map(|other| other.frame.ball())
                 .collect();
             for (event, look) in &now.glows {
@@ -675,11 +694,11 @@ fn light(
                 if given <= 0.0 {
                     continue;
                 }
-                let shape = shapes.of(&now.frame.id, event);
+                let shape = shapes.of(&now.frame.body, event);
                 let light = arriving(&now.frame, &shape, eye, &others);
                 let lux = light.lux as f32 * given;
                 if lux > 0.0 {
-                    found.push((&now.frame.id, *event, light, lux));
+                    found.push((&now.frame.body, *event, light, lux));
                 }
             }
         }
@@ -691,7 +710,9 @@ fn light(
             let hue = hue(&event.color);
             // A light's color is the hue and its strength the rest.
             next.color = LinearRgba::rgb(hue.x, hue.y, hue.z).into();
-            let key = (site_id.0.clone(), body.clone(), event.id.clone());
+            // Some phones can't hold shadow maps of lamps.
+            next.shadow_maps_enabled &= !engine.no_point_shadow_maps;
+            let key = (site_id.clone(), body.clone(), event.id.clone());
             let standing = lit.0.get(&key).copied();
             match standing.and_then(|entity| lights.get_mut(entity).ok()) {
                 Some((mut spot, mut place, mut global)) => {
@@ -720,10 +741,10 @@ fn light(
 /// The places that get lights of their own. One that stands inside a bigger
 /// one is lit by that, or what is in both would be lit twice.
 fn apart<'a>(
-    mut sites: Vec<(&'a ActorId, &'a GlowSite, Vec3)>,
-) -> Vec<(&'a ActorId, &'a GlowSite, Vec3)> {
-    sites.sort_by(|a, b| (b.1.radius.total_cmp(&a.1.radius)).then(a.0.0.cmp(&b.0.0)));
-    let mut kept: Vec<(&ActorId, &GlowSite, Vec3)> = Vec::new();
+    mut sites: Vec<(&'a String, &'a GlowSite, Vec3)>,
+) -> Vec<(&'a String, &'a GlowSite, Vec3)> {
+    sites.sort_by(|a, b| (b.1.radius.total_cmp(&a.1.radius)).then(a.0.cmp(b.0)));
+    let mut kept: Vec<(&String, &GlowSite, Vec3)> = Vec::new();
     for site in sites {
         if !(kept.iter()).any(|big| big.2.distance(site.2) < big.1.radius) {
             kept.push(site);

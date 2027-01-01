@@ -1,8 +1,8 @@
 // A round body with things that glow on it: its own surface, the marks they
 // leave and what they give off. Each pixel near a glow is worked out on the
 // true sphere at many points, so one thinner than a pixel keeps its light and
-// one behind the limb is cut there. The ball stands out by a pixel where
-// something glows, or a sliver at the limb would fall between two of them.
+// one behind the limb is cut there. The ball stands out by a pixel and a half
+// where something glows, or pixels that hold a sliver of it would be half drawn.
 
 import bevy_pbr::decal::clustered::apply_decals;
 import bevy_pbr::render::{
@@ -101,30 +101,52 @@ fn pixel_at(place: vec3<f32>) -> f32 {
     return 2.0 * deep / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
 }
 
-// What a whole pixel sees given off, in nits. `hot` has a bit for each glow
-// that can reach it, and `side` is how many points are taken each way.
-fn given_in(position: vec2<f32>, hot: u32, side: i32) -> vec3<f32> {
+// The part of a pixel that one glow can show in, as its least corner and size
+// in pixels from the pixel's middle. Points are laid in there alone, so a body
+// of few pixels gets as many of them as a near one.
+fn window_of(i: i32, position: vec2<f32>) -> vec4<f32> {
+    let whole = vec4<f32>(-0.5, -0.5, 1.0, 1.0);
+    let held_in = held.glows[i].middle;
+    let wide = held_in.w > PI / 2.0;
+    let middle = held.body.xyz + select(outward(held_in.xyz) * cos(held_in.w), vec3<f32>(0.0), wide) * held.body.w;
+    let radius = held.body.w * select(sin(held_in.w), 1.0, wide);
+    let to = middle - view.world_position.xyz;
+    let clip = view.clip_from_world * vec4<f32>(middle, 1.0);
+    if clip.w <= radius * 2.0 {
+        return whole;
+    }
+    let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.main_pass_viewport.zw + view.main_pass_viewport.xy;
+    // A ball is drawn longer towards the edges of a wide view.
+    let slant = dot(to, to) / (clip.w * clip.w);
+    let reach = radius / pixel_at(middle) * slant * 1.15 + 0.01;
+    let low = clamp(at - position - reach, vec2<f32>(-0.5), vec2<f32>(0.5));
+    let high = clamp(at - position + reach, vec2<f32>(-0.5), vec2<f32>(0.5));
+    return vec4<f32>(low, high - low);
+}
+
+// What a whole pixel sees of one glow, in nits. `across` is how many pixels
+// wide the thinnest of it is drawn.
+fn given_in(position: vec2<f32>, i: i32, across: f32) -> vec3<f32> {
+    let window = window_of(i, position);
+    if window.z * window.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let side = i32(clamp(ceil(3.0 * max(window.z, window.w) / max(across, 1e-3)), FEWEST, MOST));
     let middle = held.body.xyz - view.world_position.xyz;
     let radius = held.body.w;
-    var sum = vec3<f32>(0.0);
+    var sum = 0.0;
     for (var k = 0; k < side * side; k++) {
         // Spread evenly with no rows, which a limb along them would fall between.
-        let step = fract(vec2<f32>(0.7548777, 0.5698403) * f32(k) + 0.5) - 0.5;
+        let step = window.xy + window.zw * fract(vec2<f32>(0.7548777, 0.5698403) * f32(k) + 0.5);
         let ray = ray_at(position + step);
         let along = dot(middle, ray);
         let aside = middle - ray * along;
         let gap = radius * radius - dot(aside, aside);
-        if gap <= 0.0 {
-            continue;
-        }
-        let normal = inward(-(aside + ray * sqrt(gap)) / radius);
-        for (var i = 0; i < count(); i++) {
-            if (hot & (1u << u32(i))) != 0u {
-                sum += held.glows[i].given.rgb * glow_at(i, normal);
-            }
+        if gap > 0.0 {
+            sum += glow_at(i, inward(-(aside + ray * sqrt(gap)) / radius));
         }
     }
-    return sum / f32(side * side);
+    return held.glows[i].given.rgb * sum / f32(side * side) * window.z * window.w;
 }
 
 // How steeply the ground climbs away from a crater's middle, `x` half widths
@@ -154,7 +176,7 @@ fn vertex(packed: Vertex) -> VertexOutput {
     let pixel = pixel_at(out.world_position.xyz);
     for (var i = 0; i < count(); i++) {
         if is_hot(i) && past(i, inward(normal)) < 0.05 + 3.0 * pixel / held.body.w {
-            out.world_position += vec4<f32>(normal * pixel, 0.0);
+            out.world_position += vec4<f32>(normal * pixel * 1.5, 0.0);
             break;
         }
     }
@@ -170,22 +192,20 @@ fn vertex(packed: Vertex) -> VertexOutput {
     return out;
 }
 
-// Whether the middle of a pixel is on the true ball.
-fn on_ball(position: vec2<f32>) -> bool {
-    let middle = held.body.xyz - view.world_position.xyz;
-    let ray = ray_at(position);
-    let aside = middle - ray * dot(middle, ray);
-    return dot(aside, aside) < held.body.w * held.body.w;
-}
-
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr = pbr_input_from_standard_material(in, is_front);
-    let normal = normalize(in.world_position.xyz - held.body.xyz);
-    let body = inward(normal);
-    // Radians of the body one pixel spans, here and where it is seen face on.
-    let pixel = length(fwidth(in.world_position.xyz)) / held.body.w;
+    // Where the middle of the pixel meets the true ball, or the limb beside it:
+    // the mesh is a little off it, and by a lot of its turn near the limb.
+    let middle = held.body.xyz - view.world_position.xyz;
+    let ray = ray_at(in.position.xy);
+    let aside = middle - ray * dot(middle, ray);
+    let bulge = 1.0 - dot(aside, aside) / (held.body.w * held.body.w);
+    let facing = sqrt(max(bulge, 0.0));
+    let body = inward(normalize(-aside / held.body.w - ray * facing));
+    // Radians of the body one pixel spans, where it is seen face on and here.
     let square = pixel_at(in.world_position.xyz) / held.body.w;
+    let pixel = square / max(facing, sqrt(square));
 
     for (var i = 0; i < count(); i++) {
         let mark = held.glows[i].mark;
@@ -233,12 +253,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     var hot = 0u;
-    var thin = 10.0;
     var clean = true;
     for (var i = 0; i < count(); i++) {
         if is_hot(i) && past(i, body) < 0.05 + pixel * 6.0 {
             hot |= 1u << u32(i);
-            thin = min(thin, held.glows[i].mark.w);
             // Nothing in this pixel but the inside, or nothing of it at all.
             clean = clean && abs(near(i, body).x) > pixel * 2.0;
         }
@@ -248,23 +266,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(pbr, apply_pbr_lighting(pbr));
     if hot != 0u {
-        // How squarely it is seen here. Near the limb, or all over a body of
-        // few pixels, a glow can be as thin as it bulges.
-        let facing = square / max(pixel, 1e-9);
-        let limb = facing < 0.15 || square > 0.05;
-        let across = select(thin * facing / 3.0, 1.0 - cos(thin), limb) / square;
-        let side = i32(clamp(ceil(2.0 / max(across, 1e-3)), FEWEST, MOST));
+        // Near the limb, or all over a body of few pixels, a glow can be as
+        // thin as it bulges.
+        let limb = facing < max(0.15, sqrt(2.0 * square)) || square > 0.05;
         var given = vec3<f32>(0.0);
-        if clean && !limb {
-            for (var i = 0; i < count(); i++) {
-                if (hot & (1u << u32(i))) != 0u {
-                    given += held.glows[i].given.rgb * glow_at(i, body);
-                }
+        for (var i = 0; i < count(); i++) {
+            if (hot & (1u << u32(i))) == 0u {
+                continue;
             }
-        } else {
-            given = given_in(in.position.xy, hot, side);
+            if clean && !limb {
+                given += held.glows[i].given.rgb * glow_at(i, body);
+            } else {
+                let thin = held.glows[i].mark.w;
+                let across = select(thin * facing / 3.0, 1.0 - cos(thin), limb) / square;
+                given += given_in(in.position.xy, i, across);
+            }
         }
-        if !on_ball(in.position.xy) {
+        if bulge <= 0.0 {
             // Past the limb there is only what the pixel's rim gives off.
             if dot(given, vec3<f32>(1.0)) <= 0.0 {
                 discard;

@@ -16,11 +16,22 @@ ordinary actor with a place, which is all the rest needs.
 
 ## The body
 
-`BodyFrame` is everything the light knows of a body: its id, center, radius,
-rotation and the time, as plain `f64`s. `frame_of` in the runtime is the one
-place that makes one, out of the actor's pose. With a period a body turns by
-the clock. With a period of 0 nothing here touches its pose, so an orbit,
-physics or blocks can move it, and the light follows.
+`BodyFrame` is everything the light knows of a body, as plain `f64`s in metres
+and the scene's axes: `body`, `at`, `radius`, `turn` and `seconds`. `frame_of`
+in the runtime is the one place that makes one, out of the actor's pose. With
+a period a body turns by the clock. With a period of 0 nothing here touches
+its pose, so an orbit, physics or blocks can move it, and the light follows.
+
+The planets of study 470 answer with a `Sample` of the same names, and this is
+how one would become a `BodyFrame`:
+
+- `body` is theirs, a body id. Here it is the actor's id so far.
+- `at` and `turn` are what `Sky::seen_from` gives, in the scene's axes. Theirs
+  before that are in sectors of the system.
+- `seconds` is `epoch.step / epoch.rate`.
+- Longitude 0 is +Z there and -Z here, the way an actor faces, so `turn` takes
+  half a turn about the body's own up first.
+- `radius` is the planet's own. A `Sample` has none.
 
 There is no orbit, impact or relativity here, and nothing should grow one.
 
@@ -102,7 +113,7 @@ in `blockloom-app/src/commands/glows.rs`, and the panel in
   picture, places under a pixel and a camera that pans. They need a Vulkan
   device, and a software one takes several minutes.
 - `cargo test --release -p blockloom-runtime -- --ignored --nocapture
-  scars_cost`: what 1, 8 and 64 bodies cost.
+  glows_cost`: what 1, 8 and 64 bodies cost.
 - `python3 scripts/smoke.py scar ember`: both projects, with their own tests,
   saved, opened again, built and started cold.
 

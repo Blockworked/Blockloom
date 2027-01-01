@@ -36,7 +36,7 @@ pub struct LuminousSense {
 impl LuminousSense {
     fn others(&self, body: &SensedBody) -> Vec<Ball> {
         (self.bodies.iter())
-            .filter(|b| b.frame.id != body.frame.id)
+            .filter(|b| b.frame.body != body.frame.body)
             .map(|b| b.frame.ball())
             .collect()
     }
@@ -61,7 +61,7 @@ fn sensed() -> Option<Arc<LuminousSense>> {
 }
 
 fn find<'a>(sense: &'a LuminousSense, body: &str) -> Result<&'a SensedBody, String> {
-    (sense.bodies.iter().find(|b| b.frame.id == body))
+    (sense.bodies.iter().find(|b| b.frame.body == body))
         .ok_or_else(|| format!("\"{body}\" is no luminous body: pick a sphere that is one"))
 }
 
@@ -136,7 +136,7 @@ fn roofed(sense: &LuminousSense, at: &str, eye: DVec3, light: &Arriving) -> bool
     let filter = QueryFilter {
         // Not as the actor: glass it can walk through still lets light by, but
         // a wall on a layer it ignores does not.
-        exclude_actors: (sense.bodies.iter().map(|b| b.frame.id.clone()))
+        exclude_actors: (sense.bodies.iter().map(|b| b.frame.body.clone()))
             .chain([at.to_string()])
             .collect(),
         triggers: TriggerPolicy::Ignore,

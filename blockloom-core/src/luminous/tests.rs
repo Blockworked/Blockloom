@@ -30,10 +30,10 @@ fn line(points: &[[f32; 2]], width: f32) -> Stroke {
 /// A ball of `radius` at `center`, turned so that its front faces `towards`.
 fn facing(center: DVec3, radius: f64, towards: DVec3) -> BodyFrame {
     BodyFrame {
-        id: "moon".into(),
-        center,
+        body: "moon".into(),
+        at: center,
         radius,
-        rotation: DQuat::from_rotation_arc(DVec3::NEG_Z, towards.normalize()),
+        turn: DQuat::from_rotation_arc(DVec3::NEG_Z, towards.normalize()),
         seconds: 0.0,
     }
 }
@@ -112,7 +112,7 @@ fn two_witnesses_see_the_studys_turn() {
         let clock = row[0].as_f64().unwrap();
         // The scar starts at the front, -Z, and one witness stands there.
         let frame = BodyFrame {
-            rotation: DQuat::from_rotation_y(body.turned(clock).unwrap().to_radians()),
+            turn: DQuat::from_rotation_y(body.turned(clock).unwrap().to_radians()),
             ..facing(DVec3::ZERO, 1.0, DVec3::NEG_Z)
         };
         for (side, want) in [(-DVec3::Z, &row[1]), (DVec3::Z, &row[2])] {
@@ -129,7 +129,7 @@ fn two_witnesses_see_the_studys_turn() {
 /// which know nothing of the patches.
 fn by_looking(body: &BodyFrame, region: &Region, eye: DVec3, blocker: Option<Ball>) -> f64 {
     let ball = body.ball();
-    let inward = body.rotation.inverse();
+    let inward = body.turn.inverse();
     let middle = ball.center - eye;
     let axis = middle.normalize();
     let side = axis.any_orthonormal_vector();
@@ -550,7 +550,7 @@ fn facing_straight_on_it_comes_straight_on() {
     let center = DVec3::new(3.0, 450.0, -780.0);
     let out = (-center).normalize();
     let mut body = facing(center, 190.0, out);
-    body.rotation = body.rotation.as_quat().as_dquat();
+    body.turn = body.turn.as_quat().as_dquat();
     let shape = spot(12.0, 0.0);
     let light = arriving(&body, &shape, DVec3::ZERO, &[]);
     let full = by_looking(&body, &shape.region, DVec3::ZERO, None);
