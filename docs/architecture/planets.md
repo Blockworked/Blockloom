@@ -104,7 +104,7 @@ added up.
 ## Not here yet
 
 - Floating the whole scene's origin. A planet of over 8 km radius is off by
-  more than half a millimetre on its far side.
+  more than about a millimetre on its far side.
 - Navigation meshes on a planet, and a sea to float in.
 - Shadows of mountains past the reach of the scene's shadow maps.
 - Flying from one planet's ground to another's.

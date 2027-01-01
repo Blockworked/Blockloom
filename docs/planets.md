@@ -132,10 +132,10 @@ join late. Everyone sees the sun and the moons where the host has them.
 
 - Radius 60 to 65,536 metres. Up to 512 landmarks, 4,096 strokes and 32 dig
   sites on one planet.
-- The scene counts in single precision from its origin. Up to 16 km away from
-  there things are placed to within half a millimetre, and a planet of up to
-  8 km radius is that close all the way round. On the largest one the far side
-  is off by up to 4 mm.
+- The scene counts in single precision from its origin. Up to 8 km away from
+  there things are placed to within 0.6 mm, and up to 16 km to within 1.1 mm,
+  which takes in all of a planet of 8 km radius. On the largest one the far
+  side is off by up to 7 mm.
 - The sea is drawn and not swum in. Put a Water volume where somebody should
   float.
 - Navigation meshes and the Terrain component stay flat. Characters can still
