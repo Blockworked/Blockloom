@@ -124,12 +124,12 @@ impl PanelId {
             Self::Actors => (300., 240.),
             Self::Inspector => (300., 240.),
             Self::Captures => (980., 560.),
-            Self::Assets
+            Self::Glows
+            | Self::Assets
             | Self::Git
             | Self::Cutscenes
             | Self::Living
-            | Self::Machines
-            | Self::Glows => (760., 420.),
+            | Self::Machines => (760., 420.),
             Self::RunLog | Self::Problems | Self::Profiler => (680., 360.),
             Self::Plugin { .. } => (640., 420.),
         }

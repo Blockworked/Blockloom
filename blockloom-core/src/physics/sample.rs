@@ -46,18 +46,18 @@ pub const SAMPLES: [&str; 27] = [
     "corridor-valley",
     "sketched-valley",
     "gatehouse",
+    "scar-light",
     "captured-workshop",
     "captured-outcrop",
-    "scar-light",
 ];
 
 /// The dimensions a sample can be made in.
 pub fn modes(sample: &str) -> &'static [Mode] {
     match sample {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
-        | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
+        | "scar-light" | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
         | "corridor-valley" | "sketched-valley" | "gatehouse" | "captured-workshop"
-        | "captured-outcrop" | "scar-light" => &[Mode::ThreeD],
+        | "captured-outcrop" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -95,9 +95,9 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "corridor-valley" => corridor_valley::build(name, mode),
         "sketched-valley" => sketched_valley::build(name, mode),
         "gatehouse" => gatehouse::build(name, mode),
+        "scar-light" => scar_light::build(name, mode),
         "captured-workshop" => captured::workshop(name, mode),
         "captured-outcrop" => captured::outcrop(name, mode),
-        "scar-light" => scar_light::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")

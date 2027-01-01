@@ -112,6 +112,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Gatehouse",
             "Get past linked gates, a crate door, a charged lift, a bridge and a rail cart. Open Machines to rewire them.",
         ),
+        "scar-light" => (
+            "Scar light",
+            "Follow a strip of warm light out of a dark workshop to the hot crater on a turning moon. Stop time and look at it from three places.",
+        ),
         "captured-workshop" => (
             "Captured workshop",
             "A room worked out from photos and depth maps, which takes a while to make. Carry its crate to the plate to get out. Open Captures to correct it.",
@@ -119,10 +123,6 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
         "captured-outcrop" => (
             "Captured outcrop",
             "Ground, a ledge and boulders worked out from photos and a few depth maps, which takes a while to make. Find three stakes, or open Captures to correct it.",
-        ),
-        "scar-light" => (
-            "Scar light",
-            "Follow a strip of warm light out of a dark workshop to the hot crater on a turning moon. Stop time and look at it from three places.",
         ),
         "sluice-yard" => (
             "Sluice yard",
@@ -538,9 +538,9 @@ mod tests {
                     | "corridor-valley"
                     | "sketched-valley"
                     | "gatehouse"
+                    | "scar-light"
                     | "captured-workshop"
                     | "captured-outcrop"
-                    | "scar-light"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -561,9 +561,9 @@ mod tests {
                         | "corridor-valley"
                         | "sketched-valley"
                         | "gatehouse"
+                        | "scar-light"
                         | "captured-workshop"
                         | "captured-outcrop"
-                        | "scar-light"
                 ) {
                     ""
                 } else {
