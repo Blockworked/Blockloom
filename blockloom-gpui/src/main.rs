@@ -41,6 +41,7 @@ mod node_canvas;
 mod publish;
 #[cfg(target_os = "linux")]
 mod ring;
+mod skill_lab;
 #[cfg(not(target_os = "linux"))]
 mod ring {
     pub type Route = ();
@@ -115,6 +116,7 @@ struct Editor {
     /// A block to show once its actor's canvas is open: the actor, then it.
     reveal: Option<(String, String)>,
     editor_3d: bool,
+    editor_checkpoint: bool,
     plugins: palette::Plugins,
     asset_choices: Option<Task<()>>,
     can_paste: bool,
@@ -253,6 +255,11 @@ impl Editor {
                                 let form =
                                     this.modal.as_ref().and_then(dialogs::Modal::creature_kit);
                                 creature_kit::receive(form, &this.commands, id, result, cx);
+                            }
+                            Some(backend::PanelReply::Skill(id, result)) => {
+                                if let Some(dialog) = &this.modal {
+                                    dialog.skill_reply(id, result, cx);
+                                }
                             }
                             Some(backend::PanelReply::Layout(id, result)) => {
                                 let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
@@ -499,6 +506,7 @@ impl Editor {
             dirty: Default::default(),
             reveal: None,
             editor_3d: false,
+            editor_checkpoint: false,
             plugins: Default::default(),
             asset_choices: None,
             can_paste: false,
@@ -567,7 +575,11 @@ impl Editor {
             .filter_map(|note| note.attached_to.clone())
             .collect();
         let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
+        let checkpoint = !self.state["project"]["checkpoint"].is_null();
         let mode_changed = std::mem::replace(&mut self.editor_3d, three_d) != three_d;
+        if std::mem::replace(&mut self.editor_checkpoint, checkpoint) != checkpoint {
+            self.editor = None;
+        }
         if self.plugins.sync(&self.state["plugins"]["blocks"]) {
             self.editor = None;
             self.refresh_asset_choices(cx);
@@ -589,9 +601,12 @@ impl Editor {
                 || old.list_editors != actor.document.list_editors
                 || old.dict_editors != actor.document.dict_editors
             {
-                let config =
-                    self.plugins
-                        .config(&canvas.read(cx).registry(), &actor.document, three_d);
+                let config = self.plugins.project_config(
+                    &canvas.read(cx).registry(),
+                    &actor.document,
+                    three_d,
+                    checkpoint,
+                );
                 palette.update(cx, |p, cx| {
                     p.config = config;
                     if choices_changed || mode_changed {
@@ -622,9 +637,17 @@ impl Editor {
             return;
         }
         let registry = self.plugins.registry();
-        let config = self.plugins.config(&registry, &actor.document, three_d);
-        let palette =
-            cx.new(|cx| StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx));
+        let config = self
+            .plugins
+            .project_config(&registry, &actor.document, three_d, checkpoint);
+        let palette = cx.new(|cx| {
+            let mut palette =
+                StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx);
+            if checkpoint {
+                palette.set_category("events", cx);
+            }
+            palette
+        });
         let canvas = cx.new(|cx| {
             let mut canvas = StitchCanvas::new(
                 self.kit.clone(),
@@ -646,6 +669,14 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|(_, e)| e.read(cx).palette == *source)
             {
+                if this.editor_checkpoint
+                    && matches!(event, blockstitch_gpui::palette::PaletteEvent::Action(_))
+                {
+                    this.error =
+                        Some("Fixed room: use the key and checkpoint blocks in Events.".into());
+                    cx.notify();
+                    return;
+                }
                 this.palette_event(event, window, cx);
             }
         })
@@ -730,7 +761,7 @@ impl Editor {
     }
 
     fn open_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.game.is_some() {
+        if self.game.is_some() || !self.state["project"]["checkpoint"].is_null() {
             return;
         }
         if self.state["runtime_available"] != true {
@@ -998,6 +1029,10 @@ impl Editor {
     }
 
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state["project"]["checkpoint"].is_null() {
+            self.request("run_project", json!({}), cx);
+            return;
+        }
         if !self.state["project"]["multiplayer"]["cohort"].is_null() {
             self.error = self.play_arena(cx).err();
             cx.notify();
@@ -1113,6 +1148,14 @@ impl Render for Editor {
         let open = !self.state["project"].is_null();
         if open {
             self.restore_layout(window, cx);
+            if !self.state["project"]["checkpoint"].is_null() {
+                if self.game.is_some() {
+                    self.close_game(window, cx);
+                }
+                if matches!(self.workspace.tab, Tab::Interface | Tab::Devices) {
+                    self.select_tab(Tab::Code, window, cx);
+                }
+            }
         }
         self.sync_devices(open && self.workspace.tab == Tab::Devices, window, cx);
         let sync_canvas = open && self.workspace.code_shown() && self.dirty.canvas;

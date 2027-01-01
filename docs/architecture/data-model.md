@@ -33,6 +33,44 @@ MCP and the attach socket still read whole `state_dto` snapshots. Instruction
 `==` ignores ids, so the diff hashes them as well (`same_actor`). A document
 read off disk (live reload) is committed with nothing owed to the disk.
 
+## Offline checkpoint forks
+
+Ordinary save slots and Workbench variations keep their own variable files.
+A failed native read disables writes to that slot, including script stops,
+encounters and machines, until a successful reload. A missing file still
+starts fresh. Living restart and scene reentry retain their own semantics.
+
+`blockloom_core::checkpoint` owns stopped rooms under a separate profile.
+Every branch has a non-reused number in one family. A checkpoint is a complete
+saved turn. Forking one copies its value into a new head without changing the
+source. Replacing one checksummed document commits the selection, independent
+heads, saved turns and the latest retry receipt together. A deleted parent
+loses its head but keeps its name, ancestry and referenced turns. Invalid
+history blocks open and writes. Recovery never chooses a staging file.
+
+A room is opt-in. The guarded systems object stores `scripts` and
+`checkpoint` together. Old readers expecting a list or a simulation graph
+must reject this shape. A project with both a simulation graph and a room
+is invalid. Ordinary projects keep the old list and omission rules.
+
+Branch birth, saved recording, payout, observation import and custody
+transitions have distinct accepted revisions in one family. A marked cut
+is located by its family, branch and local turn. Display names can repeat.
+A recording seals the read and import grants at that event. An observation
+retains its source recording and recipient turn. Validation checks all
+live and retired ancestry and pinned recordings on read and again before
+publication. A fresh ticket fences every change. Only the last exact
+request can be retried for its old result, with current permission.
+
+The opted-in 2D scene uses `blockloom/authored/1`. Each full copy owns
+every actor's visible flag and color, the selected dialogue key and the
+scene version. The project supplies fixed shapes and key rules. The
+version covers the project and scene IDs, ordered actor IDs, components
+and per-key actions. Editing a label, moving blocks on the canvas or
+changing permissions keeps the same family. Changing the shape layout or
+rules selects a separate version directory and leaves old families alone.
+The selection of a reply never grants permission to read it.
+
 ## Checking a checkout
 
 `blockloom_core::checkout::validate` reads the saved folder without calling
@@ -544,3 +582,12 @@ envelope. Its output is an ordinary two-scene project. The contact,
 parent, save slot, input and scene blocks in the resulting project own
 the encounter. Loading a project never invokes the compiler. A new
 family revision is a separate project with its own save namespace.
+
+### Surface finishes
+
+An absent `SurfaceMaterial.finishes` is the legacy surface. A nonempty
+list is one linked override, saved inside the resolved material and the
+format 1 asset. Each entry targets a glTF material name or the whole
+surface (empty name). Exact names take priority even at strength zero.
+This is optional decoration. A reader ignoring it displays base PBR and
+can drop the recipe on save. Use a current editor for editing.

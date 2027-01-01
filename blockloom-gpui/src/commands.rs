@@ -93,6 +93,7 @@ pub(super) const ACTIONS: &[Action] = &[
         "palette",
     ),
     action("editor.creatureKit", "Creature kit", "Tools", "paw-print"),
+    action("editor.skillLab", "Skill Lab", "Tools", "flask-conical"),
     action("editor.roomLayout", "Room layout", "Tools", "layout-grid"),
     action("editor.plugins", "Plugins", "Project", "puzzle"),
     action("editor.runLog", "Run log", "View", "scroll"),
@@ -155,11 +156,48 @@ fn rename_target(state: &Value) -> Option<(&str, &str)> {
 fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
     let running = state["running"] == true;
     Some(match id {
+        "editor.addActor" | "editor.actors" | "editor.inspector"
+            if crate::sidebar::fixed_room(state) =>
+        {
+            "Fixed room: edit key bindings in Code or Checkpoints"
+        }
+        "editor.addActor" if crate::sidebar::checkpoint_scene(state) && running => {
+            "Stop Play first"
+        }
+        "editor.assets" | "editor.newImage" | "editor.newModel" | "editor.scripts"
+        | "editor.material" | "editor.terrain" | "editor.lighting" | "editor.new2DScene"
+        | "editor.new3DScene" | "editor.simulation" | "editor.roomLayout" | "editor.skillLab"
+        | "editor.plugins" | "editor.cutscenes" | "editor.living" | "editor.machines"
+            if !state["project"]["checkpoint"].is_null() =>
+        {
+            "Checkpoint room: use Code or Checkpoints"
+        }
+        "editor.publish"
+        | "editor.shareEdit"
+        | "editor.joinEdit"
+        | "editor.multiplayer"
+        | "editor.run_in_vr"
+        | "editor.showDevices"
+        | "editor.showInterface"
+        | "editor.pause"
+        | "step_project"
+        | "run_tests"
+        | "editor.blockRun"
+        | "editor.profiler"
+            if !state["project"]["checkpoint"].is_null() =>
+        {
+            "Checkpoint rooms run offline: use Play"
+        }
         "editor.publish" if !crate::publish::enabled() => "Publishing disabled",
         "editor.build" | "editor.publish"
             if !state["project"]["multiplayer"]["cohort"].is_null() =>
         {
             "Arenas run from a saved project. Use Play to preview both players"
+        }
+        "editor.build" | "editor.export" | "undo" | "redo"
+            if running && !state["project"]["checkpoint"].is_null() =>
+        {
+            "Stop Play first"
         }
         "undo" if state["can_undo"] != true => "Nothing to undo",
         "redo" if state["can_redo"] != true => "Nothing to redo",
@@ -185,11 +223,14 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         | "editor.roomLayout"
         | "editor.creatureKit"
         | "editor.creatureSurfaces"
+        | "editor.skillLab"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
         }
-        "editor.renameActor" if rename_target(state).is_none() => "Select an actor",
+        "editor.skillLab" | "editor.renameActor" if rename_target(state).is_none() => {
+            "Select an actor"
+        }
         "editor.terrain" | "editor.material" | "editor.scripts" | "editor.blocks"
             if !state["selected_actor"].is_string() =>
         {
@@ -288,6 +329,7 @@ impl Editor {
             "editor.swapSidebars" => self.swap_sidebars(cx),
             "editor.creatureSurfaces" => self.open_kit(true, window, cx),
             "editor.creatureKit" => self.open_creature_kit(window, cx),
+            "editor.skillLab" => self.open_skill(window, cx),
             "editor.roomLayout" => self.open_layout(window, cx),
             "editor.ai" => self.open_mcp(window, cx),
             "editor.assets" => self.toggle_assets(window, cx),
@@ -927,6 +969,58 @@ mod tests {
                 action.id
             );
         }
+    }
+
+    #[test]
+    fn checkpoint_scene_keeps_actor_authoring_in_an_empty_room() {
+        let mut state = json!({"project":{"checkpoint":{"scenario":"Scene"},"actors":[]}});
+        for id in ["editor.addActor", "editor.actors", "editor.inspector"] {
+            assert!(enabled(id, &state, false), "{id}");
+        }
+        for id in [
+            "editor.assets",
+            "editor.scripts",
+            "editor.new2DScene",
+            "editor.shareEdit",
+        ] {
+            assert!(!enabled(id, &state, false), "{id}");
+        }
+        state["running"] = json!(true);
+        assert!(!enabled("editor.addActor", &state, false));
+    }
+
+    #[test]
+    fn checkpoint_rooms_only_offer_native_play_and_build() {
+        let mut state = json!({"project":{"checkpoint":{"scenario":"Bridge"}}});
+        for id in ["run_project", "editor.build", "editor.projectSettings"] {
+            assert!(enabled(id, &state, false), "{id}");
+        }
+        for id in [
+            "editor.addActor",
+            "editor.plugins",
+            "editor.shareEdit",
+            "editor.skillLab",
+            "editor.simulation",
+            "editor.showInterface",
+        ] {
+            assert!(!enabled(id, &state, false), "{id}");
+        }
+        state["running"] = json!(true);
+        for id in [
+            "editor.build",
+            "run_project",
+            "editor.pause",
+            "step_project",
+            "editor.run_in_vr",
+            "editor.publish",
+            "editor.multiplayer",
+            "run_tests",
+            "editor.showInterface",
+            "editor.showDevices",
+        ] {
+            assert!(!enabled(id, &state, false), "{id}");
+        }
+        assert!(enabled("stop_project", &state, false));
     }
 
     #[test]

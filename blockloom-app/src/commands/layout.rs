@@ -1,8 +1,8 @@
 //! Local layout review. Applying always creates a fresh ordinary project.
 mod storage;
 
-use super::review::{check_access, check_owner};
-use super::{close_open_project, emit, lock, sync_ide};
+use super::review::check_owner;
+use super::{check_access, close_open_project, emit, lock, sync_ide};
 use crate::AppHandle;
 use crate::state::{AppState, OpenProject, SharedState};
 use blockloom_core::{

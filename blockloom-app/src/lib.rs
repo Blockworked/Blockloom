@@ -238,12 +238,12 @@ impl Backend {
         self.builds.shutdown();
         self.runtime_builds.shutdown();
         if let Ok(mut s) = self.state.lock() {
+            s.runtime = None;
             if let Some(open) = &s.open
                 && open.owns_lock
             {
                 blockloom_core::sync::release_lock(&open.dir, &s.session_id);
             }
-            s.runtime = None;
         }
         blockloom_core::hub::retire_presence(&blockloom_core::hub::editors_dir());
     }

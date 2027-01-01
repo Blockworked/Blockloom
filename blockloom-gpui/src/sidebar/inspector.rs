@@ -39,6 +39,8 @@ struct Selection {
     place: Placement,
     render: Option<RenderSettings>,
     #[cfg(not(target_arch = "wasm32"))]
+    checkpoint_scene: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     physics: Vec<physics::Part>,
     #[cfg(not(target_arch = "wasm32"))]
     layer_names: Vec<String>,
@@ -55,6 +57,8 @@ impl Selection {
             id: id.into(),
             name: actor["name"].as_str()?.into(),
             place: Placement::deserialize(&component("Place")?["placement"]).ok()?,
+            #[cfg(not(target_arch = "wasm32"))]
+            checkpoint_scene: super::checkpoint_scene(state),
             #[cfg(not(target_arch = "wasm32"))]
             physics: physics::parts(components, actors, id),
             #[cfg(not(target_arch = "wasm32"))]
@@ -546,6 +550,10 @@ impl Render for Inspector {
                 );
         };
         let dim = kit.c("textDim");
+        #[cfg(not(target_arch = "wasm32"))]
+        if actor.checkpoint_scene && self.components.is_none() {
+            return panel.child(div().text_color(dim).child("Stop Play to edit this actor."));
+        }
         let hover = kit.c("hover");
         let args = json!({"actorId":actor.id,"name":actor.name});
         let header = div()
@@ -595,7 +603,11 @@ impl Render for Inspector {
         );
         let panel = panel.relative().child(header);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(components) = self.components.as_ref().filter(|p| p.open) {
+        if let Some(components) = self
+            .components
+            .as_ref()
+            .filter(|p| p.open && !actor.checkpoint_scene)
+        {
             return components.view(
                 panel
                     .child(self.component_button(cx))
@@ -716,6 +728,12 @@ impl Render for Inspector {
                     )
                     .child(row.fields[0].1.clone()),
             );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if actor.checkpoint_scene
+            && let Some(parts) = &self.components
+        {
+            return panel.child(body).child(parts.picker.clone());
         }
         #[cfg(target_arch = "wasm32")]
         if actor.render.is_none() {

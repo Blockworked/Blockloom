@@ -1,0 +1,32 @@
+{
+  "id": "4bb7ffc4b54551669fbdca71b25a2046",
+  "name": "Beacon works",
+  "active_scene": "474fbb5d5ef452d7b40e5c26b02df773",
+  "default_scene": "474fbb5d5ef452d7b40e5c26b02df773",
+  "scenes": [
+    {
+      "id": "474fbb5d5ef452d7b40e5c26b02df773",
+      "name": "Quarry",
+      "path": "assets/scenes/Quarry.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "c3547aca9e7d5e87a12b183e067f01db",
+      "name": "Ridge",
+      "path": "assets/scenes/Ridge.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "2a90611f18135cb091dd971be5f57c35",
+      "name": "Garden",
+      "path": "assets/scenes/Garden.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "fbb027cfffb254d7a4154281c01c5503",
+      "name": "Depot",
+      "path": "assets/scenes/Depot.blockscene",
+      "mode": "ThreeD"
+    }
+  ]
+}

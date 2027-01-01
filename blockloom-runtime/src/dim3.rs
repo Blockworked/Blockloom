@@ -249,6 +249,7 @@ pub fn realize_looks(
         return;
     }
     let dir = document.as_ref().and_then(|document| document.dir.clone());
+    let allow_finishes = document.as_ref().is_some_and(|d| d.allow_finishes);
     for (id, look) in &pending {
         commands.entity(id).remove::<crate::world::PendingLook>();
         let actor = &look.actor;
@@ -265,6 +266,7 @@ pub fn realize_looks(
         commands.entity(id).insert(Mesh3d(mesh.clone()));
         if look.surface_only {
             insert_surface(
+                allow_finishes,
                 &mut commands,
                 id,
                 actor,
@@ -290,6 +292,7 @@ pub fn realize_looks(
             &assets,
         );
         insert_surface(
+            allow_finishes,
             &mut commands,
             id,
             actor,
@@ -340,6 +343,7 @@ fn insert_look_extras(
 /// The actor's surface: graph effect, tilemap texture, or PBR properties.
 #[allow(clippy::too_many_arguments)]
 fn insert_surface(
+    allow_finishes: bool,
     commands: &mut Commands,
     id: Entity,
     actor: &Actor,
@@ -434,6 +438,15 @@ fn insert_surface(
         commands.entity(id).insert(MeshMaterial3d(handle));
         return;
     }
+    if !matches!(visual, Visual::Model { .. })
+        && let Some(m) = material
+        && let Some(f) = m.finish_for("").cloned()
+        && allow_finishes
+    {
+        let base = crate::materials::surface_standard(commands, m, color, dir, assets);
+        commands.queue(move |world: &mut World| crate::finish::attach(world, id, base, f, false));
+        return;
+    }
     // Everything else draws instanced: the shared material holds what the
     // surface is made of, the actor's slot its tint and UV transform.
     let key = crate::batching::surface_key(dir, material);
@@ -461,6 +474,9 @@ fn insert_surface(
 /// Drop whatever surface the actor renders with: standard or graph.
 fn remove_surface(commands: &mut Commands, id: Entity) {
     commands.entity(id).remove::<crate::model::Dress>();
+    commands
+        .entity(id)
+        .remove::<MeshMaterial3d<crate::finish::Coated>>();
     commands
         .entity(id)
         .remove::<MeshMaterial3d<StandardMaterial>>();
@@ -789,6 +805,18 @@ pub fn apply_effects(
                 // gets a material of its own.
                 let color = crate::world::parse_color(color);
                 commands.queue(move |world: &mut World| {
+                    if let Some(h) = world
+                        .get::<MeshMaterial3d<crate::finish::Coated>>(entity)
+                        .cloned()
+                    {
+                        if let Some(mut m) = world
+                            .resource_mut::<Assets<crate::finish::Coated>>()
+                            .get_mut(&h.0)
+                        {
+                            m.base.base_color = color;
+                        }
+                        return;
+                    }
                     if crate::batching::set_tint(world, entity, color) {
                         return;
                     }
@@ -1284,6 +1312,7 @@ fn set_glow(world: &mut World, entity: Entity, strength: f32) {
             || glow::<crate::materials::BoxMaterial>(world, entity, strength, None, |m| {
                 &mut m.base
             })
+            || glow::<crate::finish::Coated>(world, entity, strength, None, |m| &mut m.base)
             || glow::<StandardMaterial>(world, entity, strength, None, |m| m);
 }
 

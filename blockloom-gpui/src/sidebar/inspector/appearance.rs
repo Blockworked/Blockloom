@@ -16,10 +16,12 @@ pub(super) fn selected(state: &Value) -> Option<(Value, &[Value])> {
         .as_array()?
         .iter()
         .find(|a| a["id"] == id)?;
-    Some((
-        json!({"actorId":id, "folder":state["project_path"],"scene":project["active_scene"]}),
-        actor["components"].as_array()?,
-    ))
+    let mut scope =
+        json!({"actorId":id, "folder":state["project_path"],"scene":project["active_scene"]});
+    if crate::sidebar::checkpoint_scene(state) {
+        scope["checkpointScene"] = true.into();
+    }
+    Some((scope, actor["components"].as_array()?))
 }
 
 fn component<'a>(parts: &'a [Value], name: &str) -> Option<&'a Value> {
@@ -157,7 +159,9 @@ impl Panel {
         if let Some(tab) = self.active {
             let count = self.source()[tab.list()].as_array().map_or(0, Vec::len);
             self.index = self.index.min(count.saturating_sub(1));
-            let next = if tab == Tab::Body {
+            let next = if self.scope["checkpointScene"] == true {
+                form::checkpoint_shape(self.source())
+            } else if tab == Tab::Body {
                 let folder = self.scope["folder"].as_str().unwrap_or_default();
                 let model = self.bones.of(folder, &self.parts["Look"]);
                 self.problems = body::problems(model.as_deref(), self.source());
@@ -273,7 +277,11 @@ impl Inspector {
             crate::plugins::picker::form(
                 &components.picker,
                 self.kit.clone(),
-                form::build(Tab::Look, &parts["Look"], 0, self.three_d),
+                if scope["checkpointScene"] == true {
+                    form::checkpoint_shape(&parts["Look"])
+                } else {
+                    form::build(Tab::Look, &parts["Look"], 0, self.three_d)
+                },
                 form_width,
             )
         });
@@ -398,6 +406,9 @@ impl Inspector {
                 })),
         );
         let Some(tab) = p.active else { return body };
+        if p.scope["checkpointScene"] == true {
+            return body.child(div().flex_none().child(p.form.clone()));
+        }
         let kit = &self.kit;
         let button = |label| {
             crate::frame::button(kit, label, false)

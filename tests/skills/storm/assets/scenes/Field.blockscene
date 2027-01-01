@@ -1,0 +1,664 @@
+{
+  "id": "1215dbee2c2f56cd8b0b226ec534a9e2",
+  "name": "Field",
+  "format": 1,
+  "components": [
+    {
+      "component": "Dimension",
+      "mode": "ThreeD"
+    },
+    {
+      "component": "Physics",
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ],
+      "fixed_rate": 60
+    }
+  ],
+  "actors": [
+    {
+      "id": "ac60f3d34cd65f50b8d203b8fd0099ce",
+      "name": "Rowan",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -1,
+              0.98,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Capsule",
+            "radius": 0.33,
+            "height": 1.8,
+            "color": "#FFBF4A"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "CharacterController",
+          "controller": {
+            "id": "34e211496174580f9743115f956bea62",
+            "radius": 0.33,
+            "height": 1.8
+          }
+        },
+        {
+          "component": "CharacterMotor",
+          "motor": {
+            "id": "8925e7f137295d0db68185bfaef6474a",
+            "owner": "Ai"
+          }
+        },
+        {
+          "component": "Pathfinder",
+          "pathfinder": {}
+        }
+      ],
+      "strands": [
+        {
+          "id": "9ec88d23cec455f4ac4906a97ace2737",
+          "x": 0,
+          "y": 0,
+          "instructions": [
+            {
+              "id": "ae2b25a471bd57b3b3f7b2fdf7b38246",
+              "kind": {
+                "type": "WhenMessage",
+                "name": "Lookout"
+              }
+            },
+            {
+              "id": "0e43538b91f35edcaa4e08e0a1ba0847",
+              "kind": {
+                "type": "Verb",
+                "verb": "approach",
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "f311b8be0da4506fa3b0135251ce988b"
+                  },
+                  {
+                    "kind": "Number",
+                    "value": 4
+                  },
+                  {
+                    "kind": "Number",
+                    "value": 0.85
+                  },
+                  {
+                    "kind": "Number",
+                    "value": 2.65
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "d88a343d91d35951975a3593ea6b6528",
+          "x": 425,
+          "y": 0,
+          "instructions": [
+            {
+              "id": "74b14d060c1f5a9cadad909a2ae07780",
+              "kind": {
+                "type": "WhenMessage",
+                "name": "Shelter"
+              }
+            },
+            {
+              "id": "162bd35c38985e3ab453ea12df2ce730",
+              "kind": {
+                "type": "Verb",
+                "verb": "approach",
+                "args": [
+                  {
+                    "kind": "Text",
+                    "value": "3963402fabf651508ec93eb2bb592b8f"
+                  },
+                  {
+                    "kind": "Number",
+                    "value": 4
+                  },
+                  {
+                    "kind": "Number",
+                    "value": 0.85
+                  },
+                  {
+                    "kind": "Number",
+                    "value": 2.65
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "b286d90f1bfd588e9041e899aecc94cd",
+          "x": 0,
+          "y": 290,
+          "instructions": [
+            {
+              "id": "ddf7ba9d848b5272bab624213e21e48e",
+              "kind": {
+                "type": "WhenMessage",
+                "name": "Warn"
+              }
+            },
+            {
+              "id": "0b2f75ec00c757119ad385566a867cdd",
+              "kind": {
+                "type": "Broadcast",
+                "name": "Storm bell"
+              }
+            }
+          ]
+        },
+        {
+          "id": "4d313a91984b5acdbdec21c267bc7753",
+          "x": 425,
+          "y": 290,
+          "instructions": [
+            {
+              "id": "b8fe9eb3f2d658b4b95df15ff4abfd09",
+              "kind": {
+                "type": "WhenMessage",
+                "name": "Recall walk"
+              }
+            },
+            {
+              "id": "baa3d64c2bf6562683adedefec31ab7a",
+              "kind": {
+                "type": "Verb",
+                "verb": "stop_approach",
+                "args": []
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "73980b351d105d0c85a77f0a1cb496bb",
+      "name": "Kit",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -2.7,
+              0.94,
+              -1.5
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Capsule",
+            "radius": 0.33,
+            "height": 1.8,
+            "color": "#5CD6CF"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": [
+        {
+          "id": "8f1f99e7847c5224804ed50aaa942c97",
+          "x": 0,
+          "y": 0,
+          "instructions": [
+            {
+              "id": "51fd58d857d958dd8cf37075c3766d4d",
+              "kind": {
+                "type": "WhenMessage",
+                "name": "Storm bell"
+              }
+            },
+            {
+              "id": "3db8acdca1b358f1b771ccf1cdd995c5",
+              "kind": {
+                "type": "Say",
+                "text": {
+                  "kind": "Text",
+                  "value": "Heard the bell!"
+                }
+              }
+            },
+            {
+              "id": "8b1d06c0cfe7561eb2db9f21a4a46c68",
+              "kind": {
+                "type": "Broadcast",
+                "name": "Kit heard"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "57051a98f25056729673590abf3b1668",
+      "name": "Ada",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -2.7,
+              0.94,
+              1.5
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Capsule",
+            "radius": 0.33,
+            "height": 1.8,
+            "color": "#EC739D"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": [
+        {
+          "id": "354d710bf3e25a78a0328eb352fece93",
+          "x": 0,
+          "y": 0,
+          "instructions": [
+            {
+              "id": "de9ea6a79cc254a7a17bd6c7f4ab68ea",
+              "kind": {
+                "type": "WhenMessage",
+                "name": "Storm bell"
+              }
+            },
+            {
+              "id": "d4869a411a1a5d80904550dbc05fb976",
+              "kind": {
+                "type": "Say",
+                "text": {
+                  "kind": "Text",
+                  "value": "Heard the bell!"
+                }
+              }
+            },
+            {
+              "id": "5fd360b2a40b5653a5c89784172d35ae",
+              "kind": {
+                "type": "Broadcast",
+                "name": "Ada heard"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "3963402fabf651508ec93eb2bb592b8f",
+      "name": "Porch",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              4,
+              0.64,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              1.5,
+              0.2,
+              2
+            ],
+            "color": "#487BB0"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "a306a179fea659c6a3163bd644a62dac",
+      "name": "Roof",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              4,
+              2.5,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              2.6,
+              0.4,
+              3.5
+            ],
+            "color": "#AE5539"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "7f2b832b3fdb5fdaaa816aebede7acf9",
+      "name": "Door",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              4.9,
+              1.1,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.25,
+              2.2,
+              3
+            ],
+            "color": "#995537"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "f311b8be0da4506fa3b0135251ce988b",
+      "name": "Hill",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -4,
+              0.3,
+              -3
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              1,
+              0.6,
+              1
+            ],
+            "color": "#83A269"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "e92bc8220458503c888a5b8d74439c3d",
+      "name": "Grass",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              -0.5,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              15,
+              1,
+              9
+            ],
+            "color": "#52765F"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "cd3d930ecf5055d2a3677742f374964a",
+      "name": "Weather",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              4,
+              -3
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              6,
+              0.5,
+              1.8
+            ],
+            "color": "#627898"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": [
+        {
+          "id": "c90aca20801651a2b81edf177491b2f1",
+          "x": 0,
+          "y": 0,
+          "instructions": [
+            {
+              "id": "befeb622797f5305be628f5a3639f470",
+              "kind": {
+                "type": "WhenStarted"
+              }
+            },
+            {
+              "id": "75233e57d084590f8a9af69b95491e39",
+              "kind": {
+                "type": "Wait",
+                "duration": {
+                  "kind": "Number",
+                  "value": 3
+                }
+              }
+            },
+            {
+              "id": "dbd955a4e55059208556350223fe6430",
+              "kind": {
+                "type": "Say",
+                "text": {
+                  "kind": "Text",
+                  "value": "Storm!"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "a56dbf754b075d9382210a34e2fcfe6e",
+      "name": "Landslide",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              2,
+              1.65,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.65,
+              3.3,
+              11
+            ],
+            "color": "#82614F"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    }
+  ]
+}

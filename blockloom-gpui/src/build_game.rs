@@ -121,6 +121,20 @@ fn options(target: &TargetStatus, path: &str, fast: bool, hdr: bool) -> Option<V
     Some(args)
 }
 
+fn room_options(target: &TargetStatus, path: &str) -> Option<Value> {
+    if !target.ready || !target.host {
+        return None;
+    }
+    options(target, path, false, false)
+}
+
+fn visible_targets(mut targets: Vec<TargetStatus>, checkpoint: bool) -> Vec<TargetStatus> {
+    if checkpoint {
+        targets.retain(|t| t.host && t.ready);
+    }
+    targets
+}
+
 /// Ready, or one download away from it.
 fn buildable(target: &TargetStatus) -> bool {
     target.ready || target.download_mib.is_some()
@@ -190,6 +204,7 @@ pub(super) struct BuildForm {
     hdr: Input,
     dedicated: Input,
     multiplayer: bool,
+    checkpoint: bool,
     play: Input,
     play_x64: Input,
     play_asset_packs: Input,
@@ -378,6 +393,7 @@ impl BuildForm {
             hdr,
             dedicated,
             multiplayer: state["project"]["multiplayer"]["enabled"] == true,
+            checkpoint: !state["project"]["checkpoint"].is_null(),
             play,
             play_x64,
             play_asset_packs,
@@ -490,14 +506,13 @@ impl BuildForm {
 
     fn args(&self, cx: &App) -> Option<Value> {
         let target = self.targets.get(self.index)?;
+        let path = self.folder.read(cx).text()?;
+        if self.checkpoint {
+            return room_options(target, &path);
+        }
         let checked =
             |field: &Input| matches!(&field.read(cx).control, Control::Check(c) if c.checked);
-        let mut args = options(
-            target,
-            &self.folder.read(cx).text()?,
-            checked(&self.fast),
-            checked(&self.hdr),
-        )?;
+        let mut args = options(target, &path, checked(&self.fast), checked(&self.hdr))?;
         if target.host && self.multiplayer && checked(&self.dedicated) {
             args["dedicated"] = true.into();
             args["hdr"] = false.into();
@@ -561,7 +576,9 @@ impl BuildForm {
         match request {
             Request::Targets => {
                 match reply.result.and_then(|v| {
-                    serde_json::from_value::<Vec<TargetStatus>>(v).map_err(|e| e.to_string())
+                    serde_json::from_value::<Vec<TargetStatus>>(v)
+                        .map(|list| visible_targets(list, self.checkpoint))
+                        .map_err(|e| e.to_string())
                 }) {
                     Ok(list) if !list.is_empty() => {
                         let chosen = self.targets.get(self.index).map(|t| t.triple.clone());
@@ -572,6 +589,7 @@ impl BuildForm {
                             .position(|t| chosen.as_ref().map_or(t.ready, |c| *c == t.triple));
                         self.select(at.unwrap_or(0), cx);
                     }
+                    Ok(_) if self.checkpoint => self.error = "No local player: install a matching desktop runtime before building this room.".into(),
                     Ok(_) => self.error = "No build platforms are available.".into(),
                     Err(e) => self.error = e,
                 }
@@ -1298,19 +1316,24 @@ impl Render for BuildForm {
                                 body.child(note("Uses the debug signing key for this APK.".into()));
                         }
                     }
-                    body = body
-                        .child(self.fast.clone())
-                        .child(note(t.fast_note.clone()));
-                    if t.host && self.multiplayer {
-                        body = body.child(self.dedicated.clone());
-                    }
-                    if matches!(&self.dedicated.read(cx).control, Control::Check(c) if c.checked) {
-                        body=body.child(note("Export a separate server ZIP for this platform. It includes the sealed game and start instructions. Build a player separately for each device.".into()));
-                    } else if !script::is_web(&t.triple) && !android::is_android(&t.triple) {
-                        body = body.child(self.hdr.clone()).child(note(t.hdr_note.clone()));
-                    }
-                    if !t.look2d_note.is_empty() {
-                        body = body.child(note(t.look2d_note.clone()));
+                    if self.checkpoint {
+                        body = body.child(note("Builds an offline game for this computer. Player saves stay out of the build. Check archive access under Checkpoints.".into()));
+                    } else {
+                        body = body
+                            .child(self.fast.clone())
+                            .child(note(t.fast_note.clone()));
+                        if t.host && self.multiplayer {
+                            body = body.child(self.dedicated.clone());
+                        }
+                        if matches!(&self.dedicated.read(cx).control, Control::Check(c) if c.checked)
+                        {
+                            body=body.child(note("Export a separate server ZIP for this platform. It includes the sealed game and start instructions. Build a player separately for each device.".into()));
+                        } else if !script::is_web(&t.triple) && !android::is_android(&t.triple) {
+                            body = body.child(self.hdr.clone()).child(note(t.hdr_note.clone()));
+                        }
+                        if !t.look2d_note.is_empty() {
+                            body = body.child(note(t.look2d_note.clone()));
+                        }
                     }
                 }
                 let enabled = self.pending.is_none() && self.args(cx).is_some();
@@ -1409,6 +1432,23 @@ mod tests {
             look2d_note: String::new(),
             download_mib: None,
         };
+        let mut foreign = target.clone();
+        foreign.host = false;
+        let mut unavailable = target.clone();
+        unavailable.ready = false;
+        unavailable.download_mib = Some(7);
+        assert!(super::room_options(&foreign, "out").is_none());
+        assert!(super::room_options(&unavailable, "out").is_none());
+        assert_eq!(
+            super::room_options(&target, "out").unwrap(),
+            json!({"target":target.triple, "path":"out", "fast":false, "hdr":false})
+        );
+        let targets = vec![foreign, unavailable, target.clone()];
+        assert_eq!(
+            super::visible_targets(targets.clone(), true),
+            [target.clone()]
+        );
+        assert_eq!(super::visible_targets(targets.clone(), false), targets);
         assert!(options(&target, "  ", true, true).is_none());
         assert_eq!(
             options(&target, " out ", true, true).unwrap(),

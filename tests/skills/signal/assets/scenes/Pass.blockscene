@@ -1,0 +1,313 @@
+{
+  "id": "418e1d4242c45bc0b59667a2d4c6c919",
+  "name": "Pass",
+  "format": 1,
+  "components": [
+    {
+      "component": "Dimension",
+      "mode": "ThreeD"
+    },
+    {
+      "component": "Physics",
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ],
+      "fixed_rate": 60
+    },
+    {
+      "component": "Camera",
+      "camera": {
+        "position": [
+          13,
+          8,
+          3
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "zoom": 1
+      }
+    }
+  ],
+  "actors": [
+    {
+      "id": "2c1b7c054c025f49bd1ba670fd78d611",
+      "name": "Scout",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -1,
+              0.98,
+              1.5
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Capsule",
+            "radius": 0.41,
+            "height": 1.8,
+            "color": "#FFDC72"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "CharacterController",
+          "controller": {
+            "id": "b1b9f0406ebf576eb356e61a346f78fd",
+            "radius": 0.41,
+            "height": 1.8
+          }
+        },
+        {
+          "component": "CharacterMotor",
+          "motor": {
+            "id": "39cce3cac3cf52a68ea1dd869523a9f3",
+            "owner": "Ai"
+          }
+        },
+        {
+          "component": "Pathfinder",
+          "pathfinder": {}
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "c604ab71f0a25e26a116a5a1de752b5d",
+      "name": "North post",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              1.5,
+              -5.7
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.6,
+              2,
+              0.6
+            ],
+            "color": "#568DED"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "JobSpot",
+          "job_spot": {
+            "job": "North post",
+            "finished": "Signal received"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "83dbceba75df5d97a987e26c3b3b6714",
+      "name": "South post",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              1.5,
+              5.7
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.6,
+              2,
+              0.6
+            ],
+            "color": "#FF8643"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "JobSpot",
+          "job_spot": {
+            "job": "South post",
+            "finished": "Signal received"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "46d4d387de0c5ffa997c91f9778980b8",
+      "name": "Ground",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Terrain",
+          "terrain": {
+            "size": [
+              9,
+              17
+            ],
+            "resolution": 129
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "2361612d61a752768b154e65ae3edaa1",
+      "name": "Barrier",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              1.5,
+              3.3
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              11,
+              3,
+              0.5
+            ],
+            "color": "#987C57"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "3a707c25523554b5a289b500e9ba050e",
+      "name": "Rock",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -2,
+              0.5,
+              -3
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              1,
+              1,
+              1.7
+            ],
+            "color": "#6C8998"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    }
+  ]
+}

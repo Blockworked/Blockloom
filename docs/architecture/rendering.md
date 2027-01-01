@@ -774,3 +774,47 @@ Recheck after editing dimensions, contacts, movement or obstacles.
 Rendering and playback do not regenerate accepted surfaces or require a
 voxel provider. [Measurements and limits](../../blockloom-core/examples/creature_kit/RESULTS.md)
 include the separate provider test and the actual process identities.
+
+## Direct color finishes
+
+See [the finish gallery](../finish-gallery.md). When present, a surface
+can opt into `finish::Coated`, an extended StandardMaterial. Ordinary
+instancing keeps the same layout. Coated meshes are separate draws and
+replace the instance table binding with a 64 byte uniform for three linear
+RGB stops, controls and local axis. They share the surface state bindings.
+For models, `model::on_ready` resolves a material name on the spawned
+primitives, copies the loaded opaque base and leaves unrelated handles
+alone. The actor's box never receives the model finish.
+
+The forward specialization of instanced_pbr prepares a projected local XY
+axis and estimates variation from shading normal, view and position
+derivatives. The pbr_functions patch multiplies each point, spot and sun
+contribution once, with its own visibility and before exposure. Half
+direction means normalized V+L. A smooth fade removes the effect near
+opposition and for large estimated variation. Squared projection needs
+no normalized azimuth at a pole. This is a low frequency tint on the whole
+direct RGB contribution. It neither changes the BRDF lobe nor adds light.
+Ambient, environment, lightmaps, area lamps and emission pass through.
+No per-pixel history, lookup allocation or asynchronous bake is involved.
+
+The estimate cannot reconstruct mixed normals, texture coverage and
+subpixel occlusion. Use broad palettes. Alpha blend, cutout and transmissive
+model materials keep their original shaders. The authored scene uses base
+appearance for SSR, ray tracing, automatic exposure, scripts, systems or
+the SceneLuminance reporter. This check runs when creating the scene
+document. Dynamic render mode changes and native plugin meter reads are
+outside this contract. No change to the camera meter or simulation.
+
+Actor patches check the scene eligibility again. A transition invalidates
+the scene document, so the first finish appears in an existing viewport
+and adding a meter reader also disables finishes on other actors.
+An authored volume enabling SSR or auto exposure, or a ray tracing enable
+block, reserves base PBR across the scene.
+
+In idle Studio, finished model sources are checked for a changed file
+modification time every half second. A reload goes through the asset
+server and the same world instance observer as first load. An absent
+name or multiple distinct loaded materials with that name sends an actor
+error to the Run log. Primitive order is never a fallback identity.
+Reusing the same unique name for a different material still needs manual
+review. Source files are external to actor undo.

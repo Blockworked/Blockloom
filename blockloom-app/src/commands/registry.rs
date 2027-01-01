@@ -61,6 +61,7 @@ pub(crate) fn write_world(
     edit: impl FnOnce(&World) -> Result<World, String>,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    super::checkpoint::require_world(&s)?;
     let next = edit(
         &s.project()
             .ok_or("No project is open: open or create one on the Dashboard")?
@@ -115,6 +116,7 @@ fn settings_edit(
     edit: impl FnOnce(&GameSettings) -> Result<GameSettings, String>,
 ) -> Result<(), String> {
     let mut s = lock(state)?;
+    super::checkpoint::require_world(&s)?;
     let next = edit(
         &s.project()
             .ok_or("No project is open: open or create one on the Dashboard")?

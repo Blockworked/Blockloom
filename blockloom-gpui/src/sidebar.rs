@@ -106,6 +106,13 @@ enum Action {
 }
 
 impl Action {
+    fn available(self, running: bool, scene: bool) -> bool {
+        match self {
+            Self::ShowAsset | Self::SavePrefab => !running && !scene,
+            _ => !(running && scene),
+        }
+    }
+
     fn menu(actor: &Actor) -> Vec<(Option<Self>, MenuItem)> {
         let mut entries = Vec::new();
         let mut add = |action, title: &str, icon: &str| {
@@ -239,7 +246,22 @@ pub fn icon(kit: &Kit, name: &str) -> impl IntoElement {
     .flex_none()
 }
 
-pub(crate) fn shapes(three_d: bool) -> &'static [(&'static str, &'static str)] {
+pub(crate) fn checkpoint_scene(state: &Value) -> bool {
+    // Inspector edits compare the projected panel with the worker's full project.
+    let project = &state["project"];
+    project["checkpoint"]["scenario"] == "Scene"
+        || project["systems"]["checkpoint"]["scenario"] == "Scene"
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fixed_room(state: &Value) -> bool {
+    !state["project"]["checkpoint"].is_null() && !checkpoint_scene(state)
+}
+
+pub(crate) fn shapes(three_d: bool, scene: bool) -> &'static [(&'static str, &'static str)] {
+    if scene {
+        return &[("Square", "Rect"), ("Ball", "Circle")];
+    }
     if three_d {
         &[
             ("Box", "Cuboid"),
@@ -406,6 +428,7 @@ pub struct Actors {
     add: Entity<StitchControl>,
     scroll: UniformListScrollHandle,
     pub three_d: bool,
+    checkpoint_scene: bool,
     #[cfg(target_arch = "wasm32")]
     pub inspector: Entity<Inspector>,
     menu: Option<Entity<StitchMenu>>,
@@ -462,7 +485,7 @@ impl Actors {
         .detach();
         let add = cx.new(|cx| {
             let combo = Combo {
-                model: shapes(three_d)
+                model: shapes(three_d, false)
                     .iter()
                     .map(|(label, _)| label.to_string())
                     .collect(),
@@ -478,7 +501,8 @@ impl Actors {
         });
         cx.subscribe(&add, |this, add, event: &ControlEvent, cx| {
             if let ControlEvent::Selected(index) = event
-                && let Some((_, shape)) = shapes(this.three_d).get(*index)
+                && !(this.checkpoint_scene && this.running)
+                && let Some((_, shape)) = shapes(this.three_d, this.checkpoint_scene).get(*index)
             {
                 add.update(cx, |add, cx| {
                     if let Control::Combo(combo) = &mut add.control {
@@ -516,6 +540,7 @@ impl Actors {
             add,
             scroll: UniformListScrollHandle::new(),
             three_d,
+            checkpoint_scene: false,
             menu: None,
             running: false,
         }
@@ -544,6 +569,23 @@ impl Actors {
         let running = state["running"] == true || state["paused"] == true;
         let playback_changed = self.running != running;
         self.running = running;
+        let scene = checkpoint_scene(state);
+        if scene != self.checkpoint_scene || (scene && playback_changed) {
+            self.checkpoint_scene = scene;
+            self.menu = None;
+            self.add.update(cx, |add, cx| {
+                if let Control::Combo(combo) = &mut add.control {
+                    combo.model = shapes(self.three_d, scene)
+                        .iter()
+                        .map(|(name, _)| name.to_string())
+                        .collect();
+                    combo.enabled = !scene || !running;
+                    combo.current_index = usize::MAX;
+                }
+                cx.notify();
+            });
+            cx.notify();
+        }
         let screens = Screen::list(state);
         let screen = state["selected_screen"].as_str();
         if self.screens != screens || self.selected_screen.as_deref() != screen {
@@ -579,7 +621,7 @@ impl Actors {
     }
 
     fn activate(&mut self, id: &str, action: Action, cx: &mut Context<Self>) {
-        if self.running && matches!(action, Action::ShowAsset | Action::SavePrefab) {
+        if !action.available(self.running, self.checkpoint_scene) {
             return;
         }
         let Some(command) = action.command(&self.actors, id) else {
@@ -598,13 +640,16 @@ impl Actors {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.running && self.checkpoint_scene {
+            return;
+        }
         let Some(actor) = self.actors.iter().find(|a| a.id == id) else {
             return;
         };
         let (actions, items): (Vec<_>, _) = Action::menu(actor)
             .into_iter()
             .filter(|(action, _)| {
-                !self.running || !matches!(action, Some(Action::ShowAsset | Action::SavePrefab))
+                action.is_none_or(|action| action.available(self.running, self.checkpoint_scene))
             })
             .unzip();
         let previous = window.focused(cx);
@@ -645,6 +690,7 @@ impl Actors {
         let actor = &self.actors[row.index];
         let id = actor.id.clone();
         let selected = self.selected_row == Some(idx);
+        let editable = !(self.running && self.checkpoint_scene);
         let kit = &self.kit;
         let mut branch = div()
             .id(("toggle", idx))
@@ -707,14 +753,16 @@ impl Actors {
         div()
             .id(("actor", idx))
             .relative()
-            .on_drag(
-                DraggedActor {
-                    id: id.clone(),
-                    name: actor.name.clone(),
-                    kit: kit.clone(),
-                },
-                |drag, _, _, cx| cx.new(|_| drag.clone()),
-            )
+            .when(editable, |row| {
+                row.on_drag(
+                    DraggedActor {
+                        id: id.clone(),
+                        name: actor.name.clone(),
+                        kit: kit.clone(),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
+            })
             .w_full()
             .h(px(32.))
             .flex()
@@ -751,7 +799,7 @@ impl Actors {
                     })
                     .child(actor.name.clone()),
             )
-            .when(selected, |row| {
+            .when(selected && editable, |row| {
                 let target = menu_id.clone();
                 row.child(
                     div()
@@ -775,7 +823,7 @@ impl Actors {
             })
             .when(actor.prefab, |row| row.child(icon(kit, "package")))
             .when(cx.has_active_drag(), |row| {
-                if cfg!(target_arch = "wasm32") {
+                if cfg!(target_arch = "wasm32") || self.checkpoint_scene {
                     let above = zone(DropAt::Before, 0., 16.);
                     let below = zone(DropAt::After, 16., 16.);
                     return row.child(above).child(below);

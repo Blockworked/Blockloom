@@ -122,6 +122,7 @@ fn project(actor: impl Fn(usize) -> Actor) -> Project {
         localization: Default::default(),
         living: Default::default(),
         simulation: None,
+        checkpoint: None,
         systems: Vec::new(),
         workbench: Default::default(),
         settings: Default::default(),

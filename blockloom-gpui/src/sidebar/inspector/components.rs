@@ -686,6 +686,7 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Player" => "Set up a character controller, motor and camera together.",
         "Animation" => "Add clips and switch between animation states.",
         "Render" => "Show or hide this actor and set its drawing order.",
+        "Static body" => "Use the actor shape as fixed ground or a solid navigation obstacle.",
         "Rigidbody" => "Make the actor fall, bounce and react to forces.",
         "Collider" => "Give the actor a shape for collisions and triggers.",
         "Joint" | "Constraint" => "Connect two bodies with a hinge, spring or other joint.",

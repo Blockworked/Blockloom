@@ -124,7 +124,7 @@ impl Page {
         self.fields.iter().find(|field| field.key == "profile")
     }
 
-    pub fn visible(&self, key: &str) -> bool {
+    pub(super) fn multiplayer_visible(&self, key: &str) -> bool {
         let Some(profile) = self.profile() else {
             return true;
         };

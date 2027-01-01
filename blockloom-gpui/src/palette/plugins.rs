@@ -143,6 +143,55 @@ impl Plugins {
         self.registry.clone()
     }
 
+    pub fn project_config(
+        &self,
+        registry: &Registry,
+        doc: &Document,
+        three_d: bool,
+        checkpoint: bool,
+    ) -> Config {
+        const COMMAND: &str = "Verb:checkpoint_command";
+        const DECISION: &str = "Verb:checkpoint_decision";
+        const REPLY: &str = "Verb:checkpoint_reply";
+        const KEY: &str = "WhenKeyPressed";
+        let mut config = self.config(registry, doc, three_d);
+        if !checkpoint {
+            let ordinary = |name: &String| !name.starts_with("Verb:checkpoint_");
+            config.instruction_types.retain(ordinary);
+            config.sections.retain_mut(|s| {
+                let empty = s.items.is_empty();
+                s.items.retain(ordinary);
+                empty || !s.items.is_empty()
+            });
+            config.prefabs.remove(COMMAND);
+            config.prefabs.remove(DECISION);
+            config.prefabs.remove(REPLY);
+            return config;
+        }
+        // Put both parts of a binding together in the initially open Events section.
+        let items: &[&str] = if self.inputs.checkpoint_scene() {
+            &[KEY, "SetVisible", "SetColor", "Say", REPLY, COMMAND]
+        } else {
+            &[KEY, COMMAND, DECISION]
+        };
+        let keys: Vec<String> = items.iter().map(|name| (*name).into()).collect();
+        config.prefabs.retain(|name, _| keys.contains(name));
+        config.prefabs.insert(KEY.into(), json!({"key":"r"}));
+        Config {
+            wrap_entries: true,
+            accordion_category: "events".into(),
+            prefabs: config.prefabs,
+            instruction_types: keys.clone(),
+            sections: vec![SectionSpec {
+                category: "events".into(),
+                title: "Checkpoint controls".into(),
+                items: keys,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
     pub fn config(&self, registry: &Registry, doc: &Document, three_d: bool) -> Config {
         let mut config = super::config(registry, doc, three_d);
         self.inputs.prefill(&mut config);
@@ -458,6 +507,114 @@ mod tests {
             .iter()
             .map(|block| json!({"plugin":"com.example.tally","block":block}))
             .collect()
+    }
+
+    #[test]
+    fn checkpoint_palette_drops_make_a_playable_binding() {
+        use blockloom_core::{blocks::Strand, checkpoint_room};
+        let plugins = Plugins::default();
+        let registry = plugins.registry();
+        let doc = Document::default();
+        let ordinary = plugins.project_config(&registry, &doc, false, false);
+        for verb in [
+            "Verb:checkpoint_command",
+            "Verb:checkpoint_decision",
+            "Verb:checkpoint_reply",
+        ] {
+            assert!(!ordinary.prefabs.contains_key(verb));
+            assert!(!ordinary.instruction_types.iter().any(|name| name == verb));
+            assert!(
+                !ordinary
+                    .sections
+                    .iter()
+                    .any(|section| section.items.iter().any(|name| name == verb))
+            );
+        }
+        let config = plugins.project_config(&registry, &doc, false, true);
+        let palette = Palette {
+            registry: &registry,
+            config: &config,
+        };
+        assert_eq!(
+            palette.all_instruction_types(),
+            [
+                "WhenKeyPressed",
+                "Verb:checkpoint_command",
+                "Verb:checkpoint_decision"
+            ]
+        );
+        for verb in ["Verb:checkpoint_command", "Verb:checkpoint_decision"] {
+            let binding: Vec<Instruction> = ["WhenKeyPressed", verb]
+                .into_iter()
+                .map(|name| {
+                    let ins = crate::edits::instruction_args(&palette.prefab(name));
+                    wire::from_wire::<Instruction>(ins).unwrap()
+                })
+                .collect();
+            let mut room = checkpoint_room::create("Test", Default::default()).unwrap();
+            room.actors[0].push_strand(Strand::with_instructions(24, 550, binding));
+            let rules = checkpoint_room::bindings(&room).unwrap();
+            if verb == "Verb:checkpoint_command" {
+                assert_eq!(rules["r"].command(), Some("save"));
+            } else {
+                assert!(matches!(
+                    &rules["r"],
+                    checkpoint_room::Binding::Decision { .. }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_scene_exposes_only_playable_shape_and_history_blocks() {
+        use blockloom_core::{
+            blocks::Strand,
+            checkpoint_room::{self, Scenario, Spec},
+            project::{Actor, Project},
+            scene::Mode,
+        };
+        let plugins = Plugins::default();
+        plugins
+            .inputs
+            .sync(&json!({"checkpoint":{"scenario":"Scene"}}), "first");
+        let registry = plugins.registry();
+        let config = plugins.project_config(&registry, &Document::default(), false, true);
+        let palette = Palette {
+            registry: &registry,
+            config: &config,
+        };
+        let items = palette.all_instruction_types();
+        assert_eq!(
+            items,
+            [
+                "WhenKeyPressed",
+                "SetVisible",
+                "SetColor",
+                "Say",
+                "Verb:checkpoint_reply",
+                "Verb:checkpoint_command"
+            ]
+        );
+        for name in &items[1..] {
+            let mut p = Project::starter("Garden", Mode::TwoD);
+            p.checkpoint = Some(Spec {
+                scenario: Scenario::Scene,
+                ..Default::default()
+            });
+            let mut actor = Actor::blank("Flower", Mode::TwoD);
+            let blocks: Vec<Instruction> = ["WhenKeyPressed", name]
+                .into_iter()
+                .map(|ty| {
+                    wire::from_wire::<Instruction>(crate::edits::instruction_args(
+                        &palette.prefab(ty),
+                    ))
+                    .unwrap()
+                })
+                .collect();
+            actor.push_strand(Strand::with_instructions(20, 20, blocks));
+            p.actors = vec![actor];
+            assert!(checkpoint_room::bindings(&p).unwrap().contains_key("r"));
+        }
     }
 
     #[test]

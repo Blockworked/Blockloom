@@ -7,6 +7,42 @@ use blockloom_core::{
 use std::path::Path;
 
 #[test]
+fn checkpoint_scene_shape_inspector_matches_the_add_actor_menu() {
+    let mut state = json!({
+        "project":{"actors":[{"id":"light", "components":[]}]},
+        "selected_actor":"light"
+    });
+    let ordinary_scope = selected(&state).unwrap().0;
+    state["project"]["checkpoint"] = json!({"scenario":"Scene"});
+    assert_ne!(ordinary_scope, selected(&state).unwrap().0);
+    let mut worker = state.clone();
+    worker["project"]["systems"] =
+        json!({"scripts": [], "checkpoint": state["project"]["checkpoint"]});
+    worker["project"]
+        .as_object_mut()
+        .unwrap()
+        .remove("checkpoint");
+    assert_eq!(selected(&state), selected(&worker));
+    let choices = crate::sidebar::shapes(false, crate::sidebar::checkpoint_scene(&state));
+    assert_eq!(choices, &[("Square", "Rect"), ("Ball", "Circle")]);
+    let value = json!({"shape":"Rect","size":[20,30],"color":"#aabbcc"});
+    let form = form::checkpoint_shape(&value);
+    let options = |fields: &[Value]| {
+        fields.iter().find(|f| f["name"] == "/shape").unwrap()["options"].clone()
+    };
+    assert_eq!(options(&form.fields), json!(["Rect", "Circle"]));
+    assert_eq!(form.value["/color"], value["color"]);
+    assert_eq!(form.value["/size/0"], 20);
+    let ordinary = form::build(Tab::Look, &value, 0, false);
+    assert_eq!(
+        options(&ordinary.fields),
+        json!(["Rect", "Circle", "Image", "Tilemap"])
+    );
+    state["running"] = json!(true);
+    assert!(selected(&state).is_none());
+}
+
+#[test]
 fn shapes_keep_tint_and_validate_project_paths() {
     let cube = json!({"shape":"Cuboid","color":"#13579B","size":[2,2,2]});
     for shape in [

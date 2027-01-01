@@ -28,14 +28,17 @@ use std::path::{Path, PathBuf};
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
 pub const PACK_VERSION: u32 = 13;
+/// What Android and foreign desktop kits play. A build refuses a checkpoint
+/// room for them before it looks at any kit.
+pub(crate) const CROSS_PACK_VERSION: u32 = PACK_CREATURES;
 const PACK_MATERIALS: u32 = 11;
 
 /// A living world with creatures, alone or with anything above. An older
 /// player would leave their bodies out.
 const PACK_CREATURES: u32 = 13;
 
-/// Checkpoint games have this number. A player without checkpoints would run them as
-/// ordinary ones.
+/// An offline checkpoint room. A player without checkpoints would run it as an
+/// ordinary game.
 const PACK_CHECKPOINT: u32 = 12;
 
 /// The version a pack without plugins is written at, so players from before
@@ -253,6 +256,12 @@ pub fn validate_native_physics_target(
     native_desktop: bool,
 ) -> Result<(), String> {
     project.multiplayer.require_standard_player()?;
+    if project.checkpoint.is_some() {
+        if !native_desktop || cfg!(any(target_arch = "wasm32", target_os = "android")) {
+            return Err("Checkpoint rooms need the local offline player: choose this desktop and turn off VR".into());
+        }
+        crate::checkpoint_room::validate(project)?;
+    }
     if project.living.enabled
         && let Some(spec) = &project.living.materials
     {
@@ -382,6 +391,16 @@ impl GamePack {
     pub fn new(mut project: Project) -> Self {
         crate::captured::strip(&mut project);
         let mut pack = PACK_BASE;
+        if let Some(spec) = project.checkpoint.as_mut() {
+            pack = PACK_CHECKPOINT;
+            if !spec.export_archive {
+                spec.archive = false;
+                spec.import = false;
+            }
+            if spec.scenario == crate::checkpoint_room::Scenario::Scene && !spec.import {
+                crate::checkpoint_room::scene::conceal(&mut project);
+            }
+        }
         if project.systems.iter().any(|s| s.enabled) {
             pack = pack.max(PACK_SYSTEMS);
         }
@@ -435,8 +454,40 @@ impl GamePack {
     fn check_physics_version(&self) -> Result<(), String> {
         self.project.multiplayer.require_standard_player()?;
         let creatures = has_creatures(&self.project);
+        if creatures && self.project.checkpoint.is_some() {
+            return Err("Checkpoint rooms cannot hold creatures: turn off one of them".into());
+        }
         if creatures != (self.pack == PACK_CREATURES) {
             return Err("Creatures do not match this pack: rebuild the game".into());
+        }
+        if self.project.checkpoint.is_some() != (self.pack == PACK_CHECKPOINT) {
+            return Err(
+                "Checkpoint settings do not match the pack version: rebuild the game".into(),
+            );
+        }
+        if let Some(spec) = &self.project.checkpoint {
+            validate_native_physics(&self.project)?;
+            if self.project.actors.is_empty() {
+                return Err("Empty scene: add a square or ball and rebuild the game".into());
+            }
+            if spec.scenario == crate::checkpoint_room::Scenario::Scene && !spec.import {
+                let mut guarded = self.project.clone();
+                crate::checkpoint_room::scene::conceal(&mut guarded);
+                if guarded != self.project {
+                    return Err("Unprotected dialogue: rebuild the offline game".into());
+                }
+            }
+            if !self.project.systems.is_empty()
+                || !self.plugins.is_empty()
+                || self.multiplayer_content.is_some()
+                || self.simulation_revision.is_some()
+                || (!spec.export_archive && (spec.archive || spec.import))
+            {
+                return Err(
+                    "Unsupported checkpoint payload or permissions: rebuild the offline game"
+                        .into(),
+                );
+            }
         }
         let materials = self.project.living.enabled && self.project.living.materials.is_some();
         if !creatures && materials != (self.pack == PACK_MATERIALS) {
@@ -514,7 +565,7 @@ impl GamePack {
         }
         let header: PackHeader =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
-        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) || header.pack == PACK_CHECKPOINT {
+        if !(PACK_BASE..=PACK_VERSION).contains(&header.pack) {
             return Err(format!(
                 "{origin} is a version {} game pack: use a player that supports it or rebuild the game",
                 header.pack
@@ -522,6 +573,9 @@ impl GamePack {
         }
         let mut pack: GamePack =
             serde_json::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+        if pack.pack == PACK_CHECKPOINT {
+            crate::project::check_room_json(text, &pack).map_err(|e| format!("{origin}: {e}"))?;
+        }
         pack.check_physics_version()
             .map_err(|e| format!("{origin}: {e}"))?;
         pack.check_simulation()
@@ -543,6 +597,10 @@ impl GamePack {
             pack.project.multiplayer.packed_content = Some(digest.clone());
         }
         pack.project.normalize();
+        if pack.pack == PACK_CHECKPOINT {
+            pack.check_physics_version()
+                .map_err(|e| format!("{origin}: {e}"))?;
+        }
         Ok(pack)
     }
 
@@ -571,6 +629,20 @@ impl GamePack {
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+/// A staged reader must recognize the actual room and the exact pack bytes.
+pub fn checkpoint_receipt(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let pack = GamePack::from_json(&text, &path.display().to_string())?;
+    if pack.pack != PACK_CHECKPOINT {
+        return Err("Not a checkpoint game: choose a checkpoint pack".into());
+    }
+    Ok(format!(
+        "checkpoint-v1 {:x}",
+        Sha256::digest(text.as_bytes())
+    ))
 }
 
 /// The `game/` folder inside a build.
@@ -1124,7 +1196,20 @@ mod tests {
         }
         let mut other = GamePack::new(Project::starter("Checkpoint", Mode::ThreeD));
         other.pack = PACK_CHECKPOINT;
-        assert!(round_trip(&other).unwrap_err().contains("version 12"));
+        assert!(
+            round_trip(&other)
+                .unwrap_err()
+                .contains("Checkpoint settings")
+        );
+        let mut both = Project::starter("Both", Mode::ThreeD);
+        both.living.enabled = true;
+        both.living.creatures = Some(Box::default());
+        both.checkpoint = Some(Default::default());
+        assert!(
+            round_trip(&GamePack::new(both))
+                .unwrap_err()
+                .contains("cannot hold creatures")
+        );
 
         let mut project = portal_project();
         project.living.enabled = true;

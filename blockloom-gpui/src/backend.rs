@@ -9,6 +9,7 @@ use std::{
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
     CreatureKit(u64, Result<Value, String>),
+    Skill(u64, Result<Value, String>),
     Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
     Machines(u64, Result<Value, String>),
@@ -372,6 +373,16 @@ pub fn start(
                             )
                         });
                     }
+                }
+                Ok(("_skill", mut args)) => {
+                    let result = if args["actors"].is_array() {
+                        serde_json::from_value(args["actors"].take())
+                            .map_err(|e| e.to_string())
+                            .and_then(|actors| backend.skill_change(&args["base"], actors))
+                    } else {
+                        backend.skill_snapshot()
+                    };
+                    panel = Some(PanelReply::Skill(args["id"].as_u64().unwrap_or(0), result));
                 }
                 Ok(("layout_cancel", mut args)) => {
                     if let Some(id) = args

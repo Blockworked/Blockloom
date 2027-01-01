@@ -106,6 +106,21 @@ impl Backend {
                 }
                 return commands::layout::apply(&self.state, &self.app, args);
             }
+            // Check the saved copy the author reviewed before any live reload.
+            "enable_checkpoint_scene" => {
+                if self.builds.running()? || self.runtime_builds.running()? {
+                    return Err("Build in progress: wait before enabling checkpoints".into());
+                }
+                if args.as_object().is_none_or(|fields| fields.len() != 2) {
+                    return Err("Invalid project selection: supply only path and projectId".into());
+                }
+                return to_json(commands::checkpoint::enable_scene(
+                    &self.state,
+                    &self.app,
+                    arg(&args, "path")?,
+                    arg(&args, "projectId")?,
+                )?);
+            }
             "project_git" => {
                 if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
                     && (self.builds.running()? || self.runtime_builds.running()?)
@@ -176,6 +191,21 @@ impl Backend {
                 arg(&args, "mode").unwrap_or_default(),
                 arg(&args, "sample").ok(),
                 arg(&args, "discard").unwrap_or_default(),
+            )?),
+            "create_checkpoint_project" => to_json(commands::checkpoint::create(
+                state,
+                app,
+                arg(&args, "name")?,
+                arg(&args, "location")?,
+                commands::checkpoint::spec(&args["spec"])?,
+                arg::<Option<bool>>(&args, "discard")?.unwrap_or_default(),
+            )?),
+            "set_checkpoint_room" => to_json(commands::checkpoint::edit(
+                state,
+                app,
+                arg(&args, "path")?,
+                commands::checkpoint::spec(&args["expected"])?,
+                commands::checkpoint::spec(&args["spec"])?,
             )?),
             "close_project" => to_json(commands::close_project(
                 state,

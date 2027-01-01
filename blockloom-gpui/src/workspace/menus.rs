@@ -144,7 +144,13 @@ impl Editor {
                 rows.push((Choice::Command(id), self.command_item(id)));
             }
         };
+        let checkpoint = !self.state["project"]["checkpoint"].is_null();
         match menu {
+            Menu::Project if checkpoint => {
+                group(&["editor.projectSettings", "editor.appSettings"]);
+                group(&["save_project", "editor.export", "editor.build"]);
+                group(&["close_project"]);
+            }
             Menu::Project => {
                 group(&["editor.projectSettings", "editor.appSettings"]);
                 group(&["editor.multiplayer"]);
@@ -166,13 +172,14 @@ impl Editor {
                 group(&["close_project"]);
             }
             Menu::Actor | Menu::Create => {
-                if menu == Menu::Create {
+                if menu == Menu::Create && !checkpoint {
                     group(&["editor.newImage", "editor.newModel"]);
                     group(&["editor.new2DScene", "editor.new3DScene"]);
                     rows.push((Choice::Divider, MenuItem::separator()));
                 }
                 let three = self.state["project"]["world"]["mode"] == "ThreeD";
-                for &(name, shape) in sidebar::shapes(three) {
+                for &(name, shape) in sidebar::shapes(three, sidebar::checkpoint_scene(&self.state))
+                {
                     let icon = match shape {
                         "Rect" => "square",
                         "Cuboid" => "box",
@@ -187,6 +194,9 @@ impl Editor {
                     rows.push(item(Choice::Shape(shape), format!("{name} actor"), icon));
                 }
             }
+            Menu::Tools if checkpoint => {
+                group(&["editor.projectSettings", "editor.shortcuts"]);
+            }
             Menu::Tools => {
                 group(&[
                     "editor.scripts",
@@ -197,6 +207,7 @@ impl Editor {
                     "editor.roomLayout",
                     "editor.creatureKit",
                     "editor.creatureSurfaces",
+                    "editor.skillLab",
                 ]);
                 group(&["editor.plugins", "editor.ai"]);
                 group(&["editor.blockRun", "run_tests", "close_runtime"]);
@@ -208,7 +219,11 @@ impl Editor {
                 let plugins = PanelKey::declared(&self.state)
                     .into_iter()
                     .map(PanelId::plugin);
-                let panels: Vec<_> = PanelId::BUILTINS.into_iter().chain(plugins).collect();
+                let panels: Vec<_> = PanelId::BUILTINS
+                    .into_iter()
+                    .chain(plugins)
+                    .filter(|panel| self.panel_available(panel))
+                    .collect();
                 for panel in &panels {
                     if let Some(title) = panel.title(&self.state)
                         && !self.workspace.dock.windows.contains_key(panel)
@@ -288,7 +303,11 @@ impl Editor {
                         Choice::Page(next) => this.toolbar_menu(kind, at, *next, window, cx),
                         Choice::Shape(shape) => {
                             let three = this.state["project"]["world"]["mode"] == "ThreeD";
-                            if sidebar::shapes(three)
+                            if crate::commands::enabled(
+                                "editor.addActor",
+                                &this.state,
+                                this.game.is_some(),
+                            ) && sidebar::shapes(three, sidebar::checkpoint_scene(&this.state))
                                 .iter()
                                 .any(|(_, current)| current == shape)
                             {

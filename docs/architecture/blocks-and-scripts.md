@@ -78,6 +78,69 @@ read is about 0.5 us against 25 ns for `my x position` (release,
 `verbs::cost`); keep typed verbs for hot reads. `screen_open` answers `is screen open?` from
 `Sensors::screens`. Place, Script and Parent refuse a property write.
 
+## Checkpoint commands
+
+The bridge and supply starters have one Controls actor. Each strand contains
+`WhenKeyPressed` followed by a `checkpoint_command` or
+`checkpoint_decision` verb with literal choices. Q, W and E start as save, fork and switch. The native keys C, D, F,
+H, I, N, P, S, T and X stay reserved. One optional Rust system can add
+letter bindings. This is its complete supported form.
+
+```rust
+use blockloom::*;
+
+fn event(game: &System, event: &Event) {
+    if let Event::Key(key) = event {
+        if key == "j" {
+            game.checkpoint_command("save");
+        }
+        if key == "m" {
+            game.checkpoint_decision("cart_delivered", "right", "left");
+        }
+    }
+}
+
+blockloom::export_system!(event = event);
+```
+
+A decision checks a fact on the recording named by the current branch's
+imported note. The first action runs if the fact is true and the second
+runs if false. Both cases require an authorized note. Without one, the
+room refuses the command and the turn stays put.
+
+Choose `bridge_intact`, `cart_delivered` or, in Supply, `depot_full`.
+Allowed actions are `left`, `right`, `cut` and, in Supply, `advance`.
+The current room still checks the action. For example, a courier cannot
+cross a gap using evidence of an intact bridge. The receipt covers the
+note identity, fact and both actions.
+
+Repeat the inner if for other keys. The room compiler in
+`blockloom-core/src/checkpoint_room/rules.rs` accepts this restricted
+source form and the generated single-line equivalent. Play and Build lower
+the handlers to the same table as blocks. They reject duplicate keys,
+other code and executable state. No guest runs at the cut. A command requests
+the same checked action as the keyboard and cannot grant permission, choose
+a receipt, bypass travel or issue a second payout. Ordinary games do not
+expose the checkpoint palette.
+
+### Checkpoint shapes and dialogue
+
+The scene opt-in supports up to 64 2D square and ball actors. A shape can
+be static or handle a letter followed by one literal action. **Show myself**,
+**hide myself** and **set color** edit the actor. Distinct actors can use
+the same letter to change their looks in one turn. **Say** sets the current
+line. A **checkpoint room** block can choose a history or evidence command.
+The same reserved letters apply. Use one handler per letter on each actor.
+Only shape edits may share a letter across actors.
+
+On a shape, **if recorded visible offer ... reply ...** offers a choice
+when the imported recording shows that particular actor. Choose **hidden**
+for the opposite test. Selecting the key checks permission and the pinned
+fact again. The turn stores the key for the line. It never copies the
+recorded shape into the present. Replies can contain up to 72 characters
+and choices up to 32. Scripts and other block sequences are unsupported
+in this mode. See the [lighthouse walkthrough](../checkpoint-forks.md#build-a-lighthouse-from-empty-2d).
+
 ## Playmode tests
 
 A test is a strand under `when test runs [name]` (`InstructionKind::WhenTestRuns`,
@@ -526,3 +589,8 @@ logic exports one runner behind the ABI in `codegen/runtime.rs`, and
 answers variable and sensing callbacks. Editor Play stays on the VM as the
 reference behavior. A packaged player uses the native runner whenever its
 build carries one, and falls back to the VM when it does not.
+
+Native playmode tests can stop at the first nonempty Board grant for a
+worker with `--pause-on-claim ID`. The player prints a JSON record and waits
+for `continue` on stdin. Closing stdin interrupts the disposable test.
+Normal Play and tests without this switch never wait.

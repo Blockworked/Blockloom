@@ -1,31 +1,10 @@
 //! Shared guards for adopting a reviewed copy in the local library.
+use super::{check_access, check_exclusive};
 use crate::state::{AppState, OpenProject};
 use blockloom_core::sync;
 #[cfg(not(target_os = "linux"))]
 use std::fs;
 use std::{path::Path, sync::atomic::Ordering};
-
-fn exclusive(s: &AppState, open: &OpenProject) -> Result<(), String> {
-    let ours = sync::read_lock(&open.dir)
-        .is_some_and(|l| l.session == s.session_id && l.pid == sync::own_pid());
-    if !ours
-        || !open.owns_lock
-        || open.attached
-        || open.tracker.coedit.is_some()
-        || open.tracker.in_group()
-    {
-        return Err("Shared or busy project: finish the edit and reopen as the sole owner".into());
-    }
-    Ok(())
-}
-
-pub(super) fn check_access(s: &AppState, open: &OpenProject) -> Result<(), String> {
-    exclusive(s, open)?;
-    if open.loaded_revision() == 0 || sync::read_revision(&open.dir) != open.loaded_revision() {
-        return Err("The project changed on disk: review the changes and reopen it".into());
-    }
-    Ok(())
-}
 
 pub(super) fn check_owner(s: &AppState, open: &OpenProject) -> Result<(), String> {
     check_access(s, open)?;
@@ -37,7 +16,7 @@ pub(super) fn check_copy_source(s: &AppState, open: &OpenProject) -> Result<(), 
     if open.loaded_revision() != 0 {
         return check_owner(s, open);
     }
-    exclusive(s, open)?;
+    check_exclusive(s, open)?;
     clean(open)?;
     match sync::revision_path(&open.dir).symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

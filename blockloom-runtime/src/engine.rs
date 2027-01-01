@@ -416,6 +416,7 @@ pub struct Dimension(pub Mode);
 /// document changes (`Engine::publish_document`).
 #[derive(Resource, Default, Clone)]
 pub struct SceneDocument {
+    pub allow_finishes: bool,
     pub world: std::sync::Arc<blockloom_core::scene::World>,
     pub settings: std::sync::Arc<blockloom_core::settings::GameSettings>,
     pub dir: Option<PathBuf>,
@@ -472,6 +473,8 @@ pub struct Engine {
     /// Per-player values for this project's explicitly saved variables.
     pub save_data: SaveData,
     pub save_path: PathBuf,
+    /// Keep a failed load read-only until a slot loads successfully.
+    pub save_read_failed: bool,
     /// Which save slot this run writes to, by normalized name. A slot name
     /// doubles as a profile name, so "Slot 1" and a player name are the
     /// same file either way.
@@ -726,6 +729,7 @@ impl Engine {
     /// The open scene's settings as a `SceneDocument`.
     pub fn document(&self) -> SceneDocument {
         SceneDocument {
+            allow_finishes: crate::finish::enabled(&self.project),
             world: std::sync::Arc::new(self.project.world.clone()),
             settings: std::sync::Arc::new(self.project.settings.clone()),
             dir: self.project_dir.clone(),
@@ -750,6 +754,7 @@ impl Engine {
             dicts,
             save_data: SaveData::default(),
             save_path: PathBuf::new(),
+            save_read_failed: false,
             save_slot: blockloom_core::save::DEFAULT_SLOT.to_string(),
             save_branch: None,
             save_serial: 0,

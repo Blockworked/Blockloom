@@ -30,6 +30,13 @@ In Projects, create a game from a template, import a folder, or locate
 a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
 keys to select a match, Enter to open it, and Escape to clear the search.
 
+## Offline checkpoint rooms
+
+Choose **New project**, **2D**, then **Checkpoint bridge** or **Checkpoint supply**.
+Use **Checkpoints** for archive, import, travel and build permissions. **Code**
+edits the key handlers. **Play** opens a separate local player. See the
+[walkthrough and controls](../docs/checkpoint-forks.md).
+
 ## Room layout
 
 In Projects, choose **Room layout**. The starter game puts a flower north

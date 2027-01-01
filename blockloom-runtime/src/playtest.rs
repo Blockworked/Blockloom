@@ -111,6 +111,7 @@ fn truthy(value: Option<&serde_json::Value>) -> bool {
 /// plugin services read from.
 #[derive(Clone, Default)]
 struct TestHost {
+    pause_worker: Option<String>,
     loadout: Loadout,
     project_dir: Option<PathBuf>,
 }
@@ -161,6 +162,7 @@ fn run_test_with(project: &Project, name: &str, max_ticks: u64, host: TestHost) 
     app.world_mut()
         .non_send_mut::<Engine>()
         .fire(Event::Test(name.trim().to_string()));
+    let mut pause_worker = host.pause_worker;
     let mut ticks = 0;
     let verdict = loop {
         if ticks >= max_ticks {
@@ -168,6 +170,26 @@ fn run_test_with(project: &Project, name: &str, max_ticks: u64, host: TestHost) 
         }
         app.update();
         ticks += 1;
+        if let Some(worker) = pause_worker.as_deref()
+            && let Some(jobs) = app.world().get_resource::<crate::ai::jobs::Jobs>()
+        {
+            let mut sense = blockloom_core::ai::jobs::JobSense::default();
+            jobs.board.publish(&mut sense);
+            if let Some(job) = sense.workers.get(worker).filter(|j| !j.claim.is_empty()) {
+                use std::io::Write;
+                println!(
+                    "{}",
+                    serde_json::json!({"claim":job.claim,"worker":worker,"tick":ticks})
+                );
+                let _ = std::io::stdout().flush();
+                let mut command = String::new();
+                if std::io::stdin().read_line(&mut command).is_err() || command.trim() != "continue"
+                {
+                    break Err("Interrupted at job grant: run the test again".into());
+                }
+                pause_worker = None;
+            }
+        }
         if let Some(verdict) = app.world_mut().resource_mut::<Verdict>().0.take() {
             break verdict;
         }
@@ -213,6 +235,7 @@ fn project_host(dir: &Path) -> Result<TestHost, Vec<String>> {
             return Ok(TestHost {
                 loadout: Loadout::default(),
                 project_dir: Some(project_dir),
+                pause_worker: None,
             });
         }
         let target = blockloom_core::build::host().map_or("unknown", |t| t.triple);
@@ -239,6 +262,7 @@ fn project_host(dir: &Path) -> Result<TestHost, Vec<String>> {
         Ok(TestHost {
             loadout: active.loadout(),
             project_dir: Some(project_dir),
+            pause_worker: None,
         })
     }
     #[cfg(not(feature = "plugins"))]
@@ -246,6 +270,7 @@ fn project_host(dir: &Path) -> Result<TestHost, Vec<String>> {
         Ok(TestHost {
             loadout: Loadout::default(),
             project_dir: Some(project_dir),
+            pause_worker: None,
         })
     }
 }
@@ -280,10 +305,14 @@ pub fn main(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if project.checkpoint.is_some() {
+        eprintln!("Unsupported checkpoint test host: run the offline player with --batch");
+        return 2;
+    }
     let plugin_dir = after("--project-dir")
         .map(PathBuf::from)
         .or_else(|| path.is_dir().then(|| path.to_path_buf()));
-    let host = match plugin_dir.as_deref().map(project_host) {
+    let mut host = match plugin_dir.as_deref().map(project_host) {
         Some(Ok(host)) => host,
         Some(Err(problems)) => {
             eprintln!("{}", problems.join("\n"));
@@ -291,6 +320,7 @@ pub fn main(args: &[String]) -> i32 {
         }
         None => TestHost::default(),
     };
+    host.pause_worker = after("--pause-on-claim").cloned();
     let ticks = after("--ticks")
         .and_then(|t| t.parse().ok())
         .unwrap_or(DEFAULT_TICKS);

@@ -100,6 +100,8 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Layout(Entity<crate::layout::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
+    Skill(Entity<crate::skill_lab::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     Mcp(Entity<crate::mcp_ui::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
     Multiplayer(Entity<crate::multiplayer::Panel>),
@@ -151,6 +153,11 @@ impl Modal {
         }
     }
 
+    pub(super) fn skill_reply(&self, id: u64, result: Result<Value, String>, cx: &mut App) {
+        if let Content::Skill(panel) = &self.content {
+            panel.update(cx, |p, cx| p.reply(id, result, cx));
+        }
+    }
     pub(super) fn layout(&self) -> Option<&Entity<crate::layout::Panel>> {
         match &self.content {
             Content::Layout(panel) => Some(panel),

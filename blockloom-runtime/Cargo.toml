@@ -156,6 +156,8 @@ bevy_mod_xr = { path = "../third-party/bevy_oxr/bevy_mod_xr", optional = true }
 openxr = { version = "0.22", optional = true }
 
 [features]
+# Enable the opt-in comparison shader for release measurements.
+finish-trial = []
 default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "dedicated", "xr"]
 # Plays 3D games on a VR headset (see `xr`): with `--xr` on Windows and Linux,
 # from the page's Play in VR on the web, and in an Android build for a headset.
@@ -196,6 +198,7 @@ dlss = ["bevy/dlss"]
 embedder = []
 
 [dev-dependencies]
+tempfile.workspace = true
 naga.workspace = true
 sha2.workspace = true
 wat.workspace = true

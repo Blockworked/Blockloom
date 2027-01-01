@@ -218,6 +218,11 @@ impl Editor {
     }
 
     pub(crate) fn panel_available(&self, panel: &PanelId) -> bool {
+        if !self.state["project"]["checkpoint"].is_null() {
+            return matches!(panel, PanelId::RunLog | PanelId::Problems | PanelId::Git)
+                || (crate::sidebar::checkpoint_scene(&self.state)
+                    && matches!(panel, PanelId::Actors | PanelId::Inspector));
+        }
         match panel {
             PanelId::Plugin { key } => key.title(&self.state).is_some(),
             _ => !self.state["project"].is_null(),

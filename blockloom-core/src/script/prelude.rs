@@ -5233,6 +5233,8 @@ impl System {
         fn switch_scene(&self, scene: &str, transition: &str);
         /// Fires every `when I get` strand listening for it, in every actor.
         fn broadcast(&self, message: &str);
+        fn checkpoint_command(&self, command: &str);
+        fn checkpoint_decision(&self, fact: &str, yes: &str, no: &str);
         /// A line in the editor's run log.
         fn log(&self, message: &str);
     }
