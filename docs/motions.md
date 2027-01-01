@@ -201,6 +201,11 @@ get** says that they may. A build that has applied values without it is refused.
 - Something that hits again and again is hard to say ahead: a hit that comes a
   step sooner sends it back differently, in the game as on a table. The farther
   into a trial, the less a match says.
+  Beside the result it says how far off the game itself goes when the prop is let
+  go a little elsewhere. No other release will come nearer than that.
+- The game bounces a step after a prop reached the floor. At speed that is a long
+  way, 10 cm at 6 metres a second, so an ideal ball only passes if you allow more
+  under **Off by at most**. It says so when that is all there is to it.
 - In 2D, bounciness belongs to the physics material. Give the prop one of its
   own first.
 

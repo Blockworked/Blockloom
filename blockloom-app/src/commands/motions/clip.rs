@@ -342,7 +342,7 @@ mod tests {
     fn pictures_come_in_order_and_say_no_rate_of_their_own() {
         let from = tempfile::tempdir().unwrap();
         for n in [1, 2, 10, 9, 3, 4] {
-            let image = image::RgbImage::from_pixel(64, 48, image::Rgb([n * 20, 0, 0]));
+            let image = image::RgbImage::from_pixel(64, 48, image::Rgb([n * 20; 3]));
             image.save(from.path().join(format!("a{n}.png"))).unwrap();
         }
         let home = tempfile::tempdir().unwrap();
@@ -355,11 +355,7 @@ mod tests {
         }
         .picture(5)
         .unwrap();
-        assert!(
-            last.shades[0] > 55,
-            "the tenth is the last: {}",
-            last.shades[0]
-        );
+        assert!(last.shades[0] > 190, "the tenth is the last");
         let ignore = home.path().join(FOOTAGE).join(".gitignore");
         assert_eq!(std::fs::read_to_string(ignore).unwrap(), "*\n");
     }
