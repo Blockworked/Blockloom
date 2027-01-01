@@ -88,6 +88,7 @@ pub struct Told {
 }
 
 /// One planet in the scene.
+#[derive(Clone)]
 pub struct Live {
     /// The actor that stands it there.
     pub actor: String,

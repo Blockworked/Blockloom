@@ -229,7 +229,8 @@ pub fn check(planet: &Planet) -> Vec<Trouble> {
             false,
         );
     }
-    if planet.motion.day == 0.0 && planet.motion.year > 0.0 {
+    let round_star = planet.motion.around.is_empty();
+    if round_star && planet.motion.day == 0.0 && planet.motion.year > 0.0 {
         say(
             "motion.day",
             "It goes round its star but never turns: one side stays dark for a long time".into(),

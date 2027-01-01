@@ -877,6 +877,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-corridor",
+ "blockloom-planet",
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
@@ -929,6 +930,16 @@ name = "blockloom-example-palette"
 version = "0.0.1"
 dependencies = [
  "blockloom-plugin-sdk",
+]
+
+[[package]]
+name = "blockloom-planet"
+version = "0.0.1"
+dependencies = [
+ "glam 0.33.10",
+ "libm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2565,6 +2576,9 @@ name = "glam"
 version = "0.33.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "928452f9c953e142b2f0973e4bd5f34445fcaa8069556ea97a3c9d34d15a4cf8"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "glob"

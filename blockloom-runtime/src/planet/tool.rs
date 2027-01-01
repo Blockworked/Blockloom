@@ -60,10 +60,18 @@ fn any_planet(planets: Res<Planets>) -> bool {
     !planets.all.is_empty() || planets.is_changed()
 }
 
-/// The planet the panel has open, or the one the scene stands on.
-fn open<'a>(engine: &Engine, planets: &'a Planets) -> Option<&'a Live> {
+/// The planet the panel has open where it is shown, or the one the scene
+/// stands on.
+fn open(engine: &Engine, planets: &Planets) -> Option<Live> {
     let body = engine.planet_watch.body.as_deref()?;
-    (planets.all.iter().find(|p| p.body == body)).or_else(|| planets.home())
+    let (live, frame) = (planets.all.iter())
+        .find(|p| p.body == body)
+        .and_then(|p| Some((p, planets.seen(body)?)))
+        .or_else(|| planets.home().map(|p| (p, p.frame)))?;
+    Some(Live {
+        frame,
+        ..live.clone()
+    })
 }
 
 fn travel(
@@ -87,7 +95,7 @@ fn travel(
         trip.from = now;
         trip.to = if out {
             trip.home.get_or_insert(now);
-            outlook::over_all(live, now.translation, editor.fov())
+            outlook::over_all(&live, now.translation, editor.fov())
         } else {
             trip.home.take().unwrap_or(now)
         };
@@ -106,7 +114,7 @@ fn travel(
     }
     trip.gone += time.delta_secs() / AWAY;
     let t = trip.gone.min(1.0);
-    let at = outlook::glide(live, &trip.from, &trip.to, t * t * (3.0 - 2.0 * t));
+    let at = outlook::glide(&live, &trip.from, &trip.to, t * t * (3.0 - 2.0 * t));
     let focus = (at.translation - live.frame.at.as_vec3()).length();
     editor.put_eye(at, trip.out.then_some(focus));
     trip.going = t < 1.0;
@@ -221,9 +229,10 @@ fn lines(
             gravity: watch.gravity,
         };
     }
-    let Some(live) = open(&engine, &planets).or_else(|| planets.home()) else {
+    let Some(live) = open(&engine, &planets).or_else(|| planets.home().cloned()) else {
         return;
     };
+    let live = &live;
     let Some(eye) = cameras.iter().next().map(|c| c.translation) else {
         return;
     };
@@ -306,6 +315,7 @@ fn report(
         }
         return;
     };
+    let live = &live;
     if !frame.is_multiple_of(10) {
         return;
     }
