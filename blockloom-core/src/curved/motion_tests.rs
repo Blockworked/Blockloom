@@ -526,7 +526,46 @@ fn a_wall_coming_at_someone_takes_them_along() {
         let way = space.way(&ram, fly.pose().at());
         assert!((space.distance(from.at(), ram.at()) - 7.0).abs() < 1e-6);
         assert!(way.along[0] > 0.25 + 0.34, "{curve:?}: {:?}", way.along);
-        assert!(way.along[0] < 1.5, "{curve:?}: {:?}", way.along);
+        // It leaves at the ram's pace and the drag soon takes that.
+        assert!(way.along[0] < 2.5, "{curve:?}: {:?}", way.along);
+    }
+}
+
+#[test]
+fn a_lift_takes_whoever_stands_on_it_any_way_it_goes() {
+    for curve in [Curve::Flat, Curve::Spherical, Curve::Hyperbolic] {
+        let deck = block("lift", [2.4, 0.2, 2.4], [0.0, 0.1, 0.0]);
+        let who = me([0.4, 1.06, -0.3], MoverSpec::walker());
+        let mut on = walk(world(geometry(curve), vec![deck, who]), 10, [0.0; 3]);
+        let space = *on.world.space();
+        let stood = |w: &SpaceWorld| {
+            space
+                .way(w.pose("lift").unwrap(), w.pose("me").unwrap().at())
+                .along
+        };
+        let at = stood(&on.world);
+        let start = *on.world.pose("lift").unwrap();
+        for leg in [[3.0, 2.0, 0.0], [0.0, -1.5, -4.0], [-2.0, 0.0, 3.0]] {
+            let to = space.travel(on.world.pose("lift").unwrap(), leg);
+            on.world.send("lift", to, 2.0).unwrap();
+            for _ in 0..125 {
+                on.step(Steer::default());
+                assert!(on.world.movers()["me"].grounded, "{curve:?} {leg:?}");
+            }
+            let now = stood(&on.world);
+            let off = (0..3).map(|i| (now[i] - at[i]).abs()).fold(0.0, f64::max);
+            // The deck tips against up as it goes round, and one slides on it
+            // a little to stay upright.
+            assert!(off < 0.1, "{curve:?} {leg:?}: {at:?} became {now:?}");
+        }
+        assert!(space.distance(start.at(), on.world.pose("lift").unwrap().at()) > 1.0);
+        // It is carried, not walking.
+        assert!(
+            on.world.movers()["me"]
+                .velocity
+                .iter()
+                .all(|v| v.abs() < 0.05)
+        );
     }
 }
 
@@ -998,4 +1037,31 @@ fn flat_space_is_flat() {
     let space = *fly.world.space();
     assert!(space.distance(start.at(), fly.pose().at()) < 1e-3);
     assert!(angle(space.turn_between(&start, &fly.pose()).unwrap()) < 1e-9);
+}
+
+#[test]
+fn what_is_looked_at_is_picked_up_before_what_is_nearer() {
+    let held = PropSpec {
+        reach: 3.0,
+        ..PropSpec::default()
+    };
+    for curve in [Curve::Flat, Curve::Spherical, Curve::Hyperbolic] {
+        let grabs = |spots: [[f32; 3]; 2]| {
+            let mut fly = world(
+                geometry(curve),
+                vec![
+                    me([0.0; 3], MoverSpec::default()),
+                    prop("Near", [0.4; 3], spots[0], held.clone()),
+                    prop("Far", [0.4; 3], spots[1], held.clone()),
+                ],
+            );
+            fly.grab("me").unwrap()
+        };
+        let beside = [0.7, 0.0, -0.7];
+        assert_eq!(grabs([beside, [0.0, 0.0, -2.4]]).as_deref(), Some("far"));
+        // Near enough to straight ahead will do where nothing is right there.
+        assert_eq!(grabs([beside, [0.0, 2.0, -1.0]]).as_deref(), Some("near"));
+        // Nobody picks up what is behind them.
+        assert_eq!(grabs([[0.0, 0.0, 1.0], [0.9, 0.0, 0.9]]), None);
+    }
 }

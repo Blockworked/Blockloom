@@ -2,11 +2,11 @@
 //! rooms, halls and travellers in it.
 
 use super::free::{MoverSpec, Moves, PropSpec};
-use super::kernel::volume::{Pose, Volume};
+use super::kernel::volume::{Core, Pose, Volume};
 use super::rooms::{Piece, Room};
-use super::space::{place_for, placed};
+use super::space::{look_of, place_for, placed};
 use super::{Fills, Geometry};
-use crate::components::ActorComponent;
+use crate::components::{ActorComponent, LightSpec};
 use crate::material::SurfaceMaterial;
 use crate::physics::spec::BodyType;
 use crate::physics::{ColliderSpec, MaterialLibrary};
@@ -26,6 +26,8 @@ const WALKS: [&str; 4] = [
 pub struct Finish {
     pub color: String,
     pub material: Option<SurfaceMaterial>,
+    /// Lumens of a lamp under the ceiling. None at zero.
+    pub lamp: f32,
 }
 
 /// Who somebody is who can look around in a new space.
@@ -74,9 +76,33 @@ impl Scene {
                 "A wall of {name} would be {out:.1} m from the middle, past the edge at {edge} m: move the room in or widen the scene's edge"
             ));
         }
-        (pieces.iter())
+        let mut made = (pieces.iter())
             .map(|piece| self.add_piece(name, piece, finish, library))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        if finish.lamp > 0.0 {
+            let mut lamp = Actor::new(
+                format!("{name} lamp"),
+                Visual::Sphere {
+                    color: "#FFE2B8".into(),
+                    radius: 0.06,
+                },
+            );
+            lamp.components.remove("Body");
+            lamp.components.remove("Look");
+            lamp.components.insert(ActorComponent::Light {
+                light: LightSpec {
+                    color: "#FFE2B8".into(),
+                    intensity: finish.lamp,
+                    range: room.size.iter().fold(4.0, |a: f64, b| a.max(b * 3.0)) as f32,
+                    shadows: true,
+                    ..LightSpec::default()
+                },
+            });
+            let at = space.travel(&room.at, [0.0, room.size[1] * 0.35, 0.0]);
+            *lamp.components.placement_mut() = place_for(&space, &at, &Placement::default());
+            made.push(self.add_actor(lamp));
+        }
+        Ok(made)
     }
 
     fn add_piece(
@@ -151,6 +177,12 @@ impl Project {
             Moves::Walk => MoverSpec::walker(),
         };
         for (i, actor) in at.actors.iter_mut().enumerate() {
+            if shrink(&space, actor) {
+                said.push(format!(
+                    "{}: made smaller, as its corners were past the end of this space",
+                    actor.name
+                ));
+            }
             for part in WALKS {
                 if actor.components.remove(part) {
                     said.push(format!("{}: took off its {part}", actor.name));
@@ -200,6 +232,30 @@ impl Project {
         }
         Ok(said)
     }
+}
+
+/// Makes a box or a floor no bigger than the space has room for. Returns
+/// whether it was.
+fn shrink(space: &Volume, actor: &mut Actor) -> bool {
+    let scale = actor.placement().scale3();
+    let mut look = actor.visual().cloned();
+    let mut smaller = false;
+    for _ in 0..200 {
+        let fits = look_of(look.as_ref(), scale).is_none_or(|shape| match shape.core {
+            Core::Block(half) => space.trouble(half).is_none(),
+            _ => true,
+        });
+        match &mut look {
+            Some(Visual::Plane { size, .. }) if !fits => *size = size.map(|v| v * 0.95),
+            Some(Visual::Cuboid { size, .. }) if !fits => *size = size.map(|v| v * 0.95),
+            _ => break,
+        }
+        smaller = true;
+    }
+    if let Some(look) = look.filter(|_| smaller) {
+        actor.components.set_visual(look);
+    }
+    smaller
 }
 
 /// Where an actor of the scene is in its space.

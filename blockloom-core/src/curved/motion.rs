@@ -55,6 +55,8 @@ pub struct Mover {
     pub grounded: bool,
     /// The way up of what it last stood on, in its own directions.
     footing: V3,
+    /// Which solid that is, while it stands there.
+    stands: Option<usize>,
     pub holding: Option<Held>,
     /// What a script asked for, until it asks for something else.
     pub asked: Steer,
@@ -203,6 +205,7 @@ impl Mover {
             pitch: 0.0,
             steady: STILL,
             grounded: false,
+            stands: None,
             footing: [0.0, 1.0, 0.0],
             holding: None,
             asked: Steer::default(),
@@ -414,6 +417,7 @@ impl SpaceWorld {
             look = [0.0; 2];
         }
         let walks = me.spec.moves == Moves::Walk;
+        let ride = self.ride(&mut me);
         if walks {
             me.turn(&space, about([0.0, 1.0, 0.0], -look[0]));
             me.pitch = (me.pitch + look[1]).clamp(-1.55, 1.55);
@@ -451,30 +455,45 @@ impl SpaceWorld {
             } else {
                 keep.sqrt().sqrt()
             };
-            let flat = plus(
-                times(over(me.velocity), keep),
-                times(over(wish), 1.0 - keep),
-            );
             let mut rise = me.velocity[1];
             if me.grounded && steer.jump {
-                rise = (2.0 * pull * f64::from(me.spec.jump)).sqrt();
+                // It leaves with what it stood on still under its feet's pace.
+                let pace = times(ride, 1.0 / dt);
+                me.velocity = plus(me.velocity, over(pace));
+                rise = (2.0 * pull * f64::from(me.spec.jump)).sqrt() + pace[1].max(0.0);
                 me.grounded = false;
             } else if me.grounded {
                 rise = 0.0;
             } else {
                 rise -= pull * dt;
             }
+            let flat = plus(
+                times(over(me.velocity), keep),
+                times(over(wish), 1.0 - keep),
+            );
             me.velocity = plus(flat, times(up, rise));
         } else {
             me.velocity = plus(times(me.velocity, keep), times(wish, 1.0 - keep));
         }
         me.velocity = capped(me.velocity, FASTEST);
+        // What carries it holds it up from below, as friction would: pushed
+        // out of a tipping deck it would creep off it.
+        let deck = (me.stands).filter(|&i| {
+            walks
+                && me.grounded
+                && self.world.others[i].before.is_some()
+                && !self.props.contains_key(&self.things[i].actor)
+        });
         let skip = |i: usize| {
-            self.lets_by(id, &filter, i)
+            deck == Some(i)
+                || self.lets_by(id, &filter, i)
                 || held.as_deref() == Some(self.root(&self.things[i].actor))
         };
-        let along = times(me.velocity, dt);
+        let along = plus(times(me.velocity, dt), ride);
         let mut moved = self.world.go(&body, &me.pose, along, &skip);
+        if let Some(deck) = deck {
+            moved.pose = self.on_deck(&body, moved.pose, deck, &skip);
+        }
         if walks {
             moved = self.step_up(&me, &body, along, moved, &skip);
         }
@@ -486,7 +505,8 @@ impl SpaceWorld {
             super::kernel::volume::Stuck::Caught => Some("is caught between things"),
         };
         me.pose = moved.pose;
-        let hit = times(moved.left, 1.0 / dt);
+        // What it was carried along by isn't speed of its own.
+        let hit = times(less(moved.left, ride), 1.0 / dt);
         // Whatever it ran into is pushed, before its own speed is cut.
         let pushes: Vec<(usize, V3, super::kernel::volume::V4)> = (moved.touches.iter())
             .map(|t| (t.other, t.away, t.at))
@@ -604,6 +624,50 @@ impl SpaceWorld {
         }
     }
 
+    /// Straight up until it is clear of what carries it.
+    fn on_deck(
+        &self,
+        body: &Body,
+        mut pose: Pose,
+        deck: usize,
+        skip: &dyn Fn(usize) -> bool,
+    ) -> Pose {
+        let on = &self.world.others[deck];
+        for _ in 0..4 {
+            let gap =
+                super::kernel::volume::gap(self.space(), &body.shape, &pose, &on.shape, &on.pose);
+            let short = body.clear - gap.distance;
+            if short < 1e-6 || gap.away[1] < 0.2 {
+                break;
+            }
+            let up = [0.0, (short / gap.away[1]).min(0.5), 0.0];
+            pose = self.world.go(body, &pose, up, skip).pose;
+        }
+        pose
+    }
+
+    /// How far what a walker stands on took it along in this step, in its own
+    /// directions. Turns it as much as that turned.
+    fn ride(&self, me: &mut Mover) -> V3 {
+        let Some(other) = (me.stands.filter(|_| me.grounded)).map(|i| &self.world.others[i]) else {
+            return [0.0; 3];
+        };
+        let Some(before) = other.before else {
+            return [0.0; 3];
+        };
+        let space = *self.space();
+        let went = space.times(&other.pose, &space.back(&before));
+        let to = space.times(&went, &me.pose);
+        let way = space.way(&me.pose, to.at()).along;
+        if let Some(q) = space.turn_between(&me.pose, &to) {
+            let yaw = 2.0 * q[1].atan2(q[3]);
+            if yaw.abs() > 1e-9 {
+                me.turn(&space, about([0.0, 1.0, 0.0], yaw));
+            }
+        }
+        way
+    }
+
     /// Finds what a walker stands on, and keeps it there over edges and down
     /// slopes.
     fn land(
@@ -621,6 +685,7 @@ impl SpaceWorld {
         let steep = f64::from(me.spec.slope).to_radians().cos();
         let was = me.grounded;
         me.grounded = false;
+        me.stands = None;
         if me.velocity[1] > 1e-3 && (jumped || !was) {
             return;
         }
@@ -632,7 +697,7 @@ impl SpaceWorld {
         let (share, met) = self
             .world
             .meets(&body.shape, &me.pose, [0.0, -reach, 0.0], &skip);
-        let Some((_, found)) = met else {
+        let Some((under, found)) = met else {
             return;
         };
         let mut footing = found.away;
@@ -660,6 +725,7 @@ impl SpaceWorld {
             }
         }
         me.grounded = true;
+        me.stands = Some(under);
         me.velocity[1] = 0.0;
         me.footing = footing;
         let down = (reach * share - CLEAR).max(0.0);
@@ -968,6 +1034,21 @@ impl SpaceWorld {
         let space = self.space();
         let me = self.movers.get(id)?;
         let eye = me.eye(space);
+        let solid = |i: usize| self.things[i].enabled && !self.things[i].trigger;
+        // What it looks right at comes before anything nearer to the side.
+        let ahead = super::kernel::volume::Ray::of(&eye, [0.0, 0.0, -1.0]);
+        let most = (self.props.values()).fold(0.0, |a: f64, p| a.max(p.spec.reach.into()));
+        let seen = self.sight(&ahead, most, &|i| {
+            solid(i) && self.root(&self.things[i].actor) != id
+        });
+        if let Some((i, met)) = seen.first()
+            && let Some((name, prop)) = self.props.get_key_value(self.root(&self.things[*i].actor))
+            && prop.spec.carried
+            && prop.holder.is_none()
+            && met.distance <= prop.spec.reach.into()
+        {
+            return Some(name.clone());
+        }
         let mut best: Option<(f64, &String)> = None;
         for (name, prop) in &self.props {
             if !prop.spec.carried || prop.holder.is_some() {
@@ -984,11 +1065,14 @@ impl SpaceWorld {
             } else {
                 [0.0, 0.0, -1.0]
             };
+            if along[2] > 0.0 {
+                continue;
+            }
             let ray = super::kernel::volume::Ray::of(&eye, along);
             let hidden = self
                 .sight(&ray, (way.distance - size).max(0.0), &|i| {
                     let who = self.root(&self.things[i].actor);
-                    self.things[i].enabled && !self.things[i].trigger && who != id && who != name
+                    solid(i) && who != id && who != name
                 })
                 .first()
                 .is_some();
