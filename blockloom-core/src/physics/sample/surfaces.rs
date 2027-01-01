@@ -97,6 +97,7 @@ pub(super) fn dressed(picture: &str, roughness: f32, metallic: f32) -> SurfaceMa
         sampler: TextureSampler::Repeat,
         box_projection: true,
         texel_density: 0.5,
+        anisotropy: 8,
         roughness,
         metallic,
         ..SurfaceMaterial::default()

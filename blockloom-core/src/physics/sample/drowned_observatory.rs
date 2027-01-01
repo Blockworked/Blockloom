@@ -531,13 +531,13 @@ fn receivers(scene: &mut Scene) {
     }
 }
 
-const KEYS: &str = "WASD swim, mouse look, Space up, C down, Z X roll, Shift fast, E take or let go, F throw, H measure, R start over, N next";
+const KEYS: &str = "WASD swim, mouse look, Space up, C down, Z X roll, Shift fast\nE take or let go, F throw, H measure, R start over, N next space";
 
 fn swimmer(next: &str, story: &str) -> Vec<Strand> {
     let held = || read("space_held", &[]);
     let full = || op(Op::Neq, vec![held(), Value::text("")]);
     let mut hud = vec![K::WhenSceneStarts];
-    hud.extend(label("story", UiAnchor::TopLeft, 16.0, 16.0, 480.0, 128.0));
+    hud.extend(label("story", UiAnchor::TopLeft, 16.0, 16.0, 480.0, 146.0));
     hud.push(write("story", Value::text(story)));
     hud.extend(label(
         "lights",
@@ -547,8 +547,12 @@ fn swimmer(next: &str, story: &str) -> Vec<Strand> {
         260.0,
         92.0,
     ));
-    hud.extend(label("news", UiAnchor::Bottom, 0.0, -66.0, 620.0, 42.0));
-    hud.extend(label("keys", UiAnchor::Bottom, 0.0, -16.0, 1000.0, 42.0));
+    hud.extend(label("news", UiAnchor::Bottom, 0.0, -86.0, 620.0, 42.0));
+    hud.push(write(
+        "news",
+        Value::text("The instrument hangs ahead. Look at it up close and press E."),
+    ));
+    hud.extend(label("keys", UiAnchor::Bottom, 0.0, -16.0, 760.0, 62.0));
     hud.push(write("keys", Value::text(KEYS)));
     let count = (RECEIVERS.iter())
         .map(|r| var(&r.name.to_lowercase()))

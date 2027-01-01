@@ -131,7 +131,7 @@ pub enum SceneComponent {
     Environment {
         environment: crate::linked::AssetLink,
     },
-    /// How the ground curves. Only carried once it isn't the default.
+    /// How space or the ground curves. Only carried once it isn't the default.
     Geometry { geometry: crate::curved::Geometry },
     /// The `.blockui` screens drawn over the scene. Only carried while
     /// there are some.

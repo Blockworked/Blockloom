@@ -161,10 +161,14 @@ const KEYS: &str =
 fn keeper() -> Vec<Strand> {
     let full = || op(Op::Neq, vec![read("space_held", &[]), Value::text("")]);
     let mut hud = vec![K::WhenSceneStarts];
-    hud.extend(label("story", UiAnchor::TopLeft, 16.0, 16.0, 480.0, 128.0));
+    hud.extend(label("story", UiAnchor::TopLeft, 16.0, 16.0, 480.0, 146.0));
     hud.push(write("story", Value::text(STORY)));
     hud.extend(label("tally", UiAnchor::TopRight, -16.0, 16.0, 220.0, 44.0));
     hud.extend(label("news", UiAnchor::Bottom, 0.0, -66.0, 620.0, 42.0));
+    hud.push(write(
+        "news",
+        Value::text("Look at a crate and press E to take it."),
+    ));
     hud.extend(label("keys", UiAnchor::Bottom, 0.0, -16.0, 900.0, 42.0));
     hud.push(write("keys", Value::text(KEYS)));
     let lit = || {

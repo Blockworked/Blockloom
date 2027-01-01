@@ -1439,7 +1439,7 @@ pub struct World {
     pub mode: Mode,
     #[serde(default = "default_background")]
     pub background: String,
-    /// How the ground curves. Off is the ordinary engine.
+    /// How space, or only the ground, curves. Off is the ordinary engine.
     #[serde(default, skip_serializing_if = "crate::curved::Geometry::is_default")]
     pub geometry: crate::curved::Geometry,
     /// World units per second squared: metres in 3D (-9.81), pixels in 2D
