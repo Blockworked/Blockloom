@@ -50,7 +50,7 @@ pub(super) fn limits(found: &mut Found, geometry: &Geometry) {
             None,
             format!(
                 "Hyperbolic space can only be told apart up to {FAR} times its radius from the middle: set Edge to {:.1} or less, or make the radius larger",
-                FAR * radius
+                (FAR * radius * 10.0).floor() / 10.0
             ),
         );
     }
@@ -59,7 +59,7 @@ pub(super) fn limits(found: &mut Found, geometry: &Geometry) {
             None,
             format!(
                 "The edge leaves only a small hole at the far end of the sphere: set it to {:.1} or more to open all of it",
-                space.half_turn()
+                (space.half_turn() * 10.0).ceil() / 10.0
             ),
         );
     }

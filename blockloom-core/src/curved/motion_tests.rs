@@ -1065,3 +1065,87 @@ fn what_is_looked_at_is_picked_up_before_what_is_nearer() {
         assert_eq!(grabs([[0.0, 0.0, 1.0], [0.9, 0.0, 0.9]]), None);
     }
 }
+
+/// A knock uses flat equations about the spot where two things touch. What
+/// that loses is measured against what any space keeps: the push along and
+/// about each of its six motions, all things together. They meet head on: a
+/// glancing one also slides on for the rest of its step before the knock
+/// counts, which costs a hundredth in flat space too.
+#[test]
+fn a_knock_loses_little_and_by_the_square_of_size_over_radius() {
+    let total = |w: &SpaceWorld| -> [f64; 6] {
+        let space = *w.space();
+        let tiny = 1e-6;
+        std::array::from_fn(|n| {
+            let mut axis = [0.0; 3];
+            axis[n % 3] = 1.0;
+            let whole = if n < 3 {
+                space.go(axis.map(|v| v * tiny))
+            } else {
+                Pose::turned(about(axis, tiny))
+            };
+            (w.props().iter())
+                .map(|(id, p)| {
+                    let heft = 1.0 / w.weight(id).loose;
+                    let mass = f64::from(p.spec.mass);
+                    let goes = space.times(&space.back(&p.pose), &space.times(&whole, &p.pose));
+                    let along = space.log(goes.at()).along;
+                    let turn = goes.turn();
+                    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                    let spun = [turn[0], turn[1], turn[2]].map(|v| 2.0 * v);
+                    (mass * dot(p.velocity, along) + heft * dot(p.spin, spun)) / tiny
+                })
+                .sum()
+        })
+    };
+    let lost = |curve: Curve, radius: f32| {
+        let loose = PropSpec {
+            drag: 0.0,
+            spin_drag: 0.0,
+            friction: 0.5,
+            bounce: 0.8,
+            ..PropSpec::default()
+        };
+        let mut a = prop("A", [1.0; 3], [-1.5, 0.0, 0.0], loose.clone());
+        let mut b = prop("B", [1.0; 3], [0.5, 0.0, 0.0], loose);
+        for actor in [&mut a, &mut b] {
+            actor.components.insert(ActorComponent::Look {
+                visual: Visual::Sphere {
+                    color: "#ffffff".into(),
+                    radius: 0.3,
+                },
+            });
+        }
+        let bent = Geometry {
+            radius,
+            ..geometry(curve)
+        };
+        let mut fly = Pilot {
+            world: world(bent, vec![me([0.0, -6.0, 0.0], MoverSpec::default()), a, b]),
+        };
+        fly.world.set_velocity("a", [4.0, 0.0, 0.0]);
+        fly.world.set_spin("b", [0.0, 3.0, 1.0]);
+        let before = total(&fly.world);
+        for _ in 0..60 {
+            fly.step(Steer::default());
+        }
+        let gone = fly.world.props()["b"].velocity;
+        assert!(
+            gone.iter().map(|v| v * v).sum::<f64>() > 1.0,
+            "they met: {gone:?}"
+        );
+        let after = total(&fly.world);
+        let size = |v: [f64; 6]| v.iter().map(|v| v * v).sum::<f64>().sqrt();
+        size(std::array::from_fn(|n| after[n] - before[n])) / size(before)
+    };
+    assert!(lost(Curve::Flat, 8.0) < 1e-5, "{}", lost(Curve::Flat, 8.0));
+    for curve in BENT {
+        let at = [32.0, 16.0, 8.0, 4.0, 2.0].map(|r| lost(curve, r));
+        println!("{curve:?}: lost in a knock at 32, 16, 8, 4, 2 m: {at:?}");
+        assert!(at[2] < 2e-3, "{curve:?}: {at:?}");
+        // Half the radius, no more than four times the loss or so.
+        assert!(at[0] < at[2] / 8.0, "{curve:?}: {at:?}");
+        // By two metres, where a prop is a seventh of the radius, it shows.
+        assert!(at[4] < 0.05, "{curve:?}: {at:?}");
+    }
+}

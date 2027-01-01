@@ -259,11 +259,11 @@ impl Prop {
 }
 
 /// What a collision is between.
-struct Weight {
+pub(super) struct Weight {
     /// One over the mass; nothing moves scenery.
     light: f64,
     /// One over how hard it is to turn.
-    loose: f64,
+    pub(super) loose: f64,
 }
 
 impl SpaceWorld {
@@ -736,7 +736,7 @@ impl SpaceWorld {
         }
     }
 
-    fn weight(&self, actor: &str) -> Weight {
+    pub(super) fn weight(&self, actor: &str) -> Weight {
         match self.props.get(actor) {
             Some(prop) if prop.holder.is_none() => {
                 let light = 1.0 / f64::from(prop.spec.mass);
