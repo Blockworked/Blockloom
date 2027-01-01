@@ -5,7 +5,7 @@
 //! turn, and what stands in the way may be moving itself.
 
 use super::ray::against;
-use super::shape::gap;
+use super::shape::{gap, nearest};
 use super::{Gap, Pose, Ray, Shape, Sighted, V3, V4, Volume, add3, len3, mul3};
 
 /// Something in the way.
@@ -121,6 +121,12 @@ impl World {
         out
     }
 
+    /// How far a body's middle is from what is under something's skin.
+    fn face(&self, pose: &Pose, other: &Other, on: &Pose) -> f64 {
+        let spot = self.space.back(on).of(pose.at());
+        (self.space).distance(spot, nearest(&self.space, &other.shape.core, spot))
+    }
+
     /// The nearest thing within `within` metres of a body, at a moment of the
     /// step.
     pub fn nearest(
@@ -141,6 +147,10 @@ impl World {
             let most = best.map_or(within, |(_, g)| g.distance);
             let apart = self.space.distance(pose.at(), on.at());
             if apart - reach - other.shape.reach(&self.space) > most {
+                continue;
+            }
+            // Long walls reach far, but most of a wall is nowhere near.
+            if self.face(pose, other, &on) - reach - other.shape.skin > most {
                 continue;
             }
             let found = gap(&self.space, shape, pose, &other.shape, &on);
@@ -168,33 +178,61 @@ impl World {
         let reach = body.shape.reach(space) / space.radius;
         // No part of it goes farther than this much per metre of its middle.
         let wide = if space.k < 0.0 { space.cs(reach) } else { 1.0 };
-        let sway = (self.others.iter().enumerate())
-            .filter(|(i, o)| o.before.is_some() && !skip(*i))
-            .map(|(_, o)| o.sways(space))
-            .fold(0.0, f64::max)
-            * share;
-        let most = length * wide + sway;
-        if most < 1e-12 {
-            return Swept::clear(1.0);
+        // How much a straight way can bend toward something in a metre.
+        let bend = if space.k == 0.0 {
+            0.0
+        } else {
+            2.0 * (wide + space.tn(reach.min(1.0))) / space.radius
+        };
+        // Each thing in reach, how fast the two can near each other at most,
+        // and how far along the way it is known to be clear.
+        let mut near: Vec<(usize, f64, f64)> = Vec::new();
+        for (i, other) in self.others.iter().enumerate() {
+            let rate = length * wide
+                + match &other.before {
+                    Some(_) => other.sways(space) * share,
+                    None => 0.0,
+                };
+            if rate < 1e-12 || skip(i) {
+                continue;
+            }
+            let on = other.when(space, began);
+            let room = rate + body.clear * 2.0 + body.shape.reach(space);
+            if space.distance(from.at(), on.at()) > room + other.shape.reach(space)
+                || self.face(from, other, &on) > room + other.shape.skin
+            {
+                continue;
+            }
+            near.push((i, rate, 0.0));
         }
-        let mut gone = 0.0;
-        for _ in 0..512 {
-            let here = space.travel(from, mul3(along, gone));
-            let now = began + share * gone;
-            let near = self.nearest(
-                &body.shape,
-                &here,
-                most * (1.0 - gone) + body.clear * 2.0,
-                now,
-                skip,
-            );
-            let Some((i, found)) = near else {
+        for _ in 0..1024 {
+            let Some(next) = (near.iter_mut()).min_by(|a, b| a.2.total_cmp(&b.2)) else {
                 return Swept::clear(1.0);
             };
+            let (i, rate, gone) = *next;
+            if gone >= 1.0 {
+                return Swept::clear(1.0);
+            }
+            let other = &self.others[i];
+            let apart = |gone: f64| {
+                let here = space.travel(from, mul3(along, gone));
+                let on = other.when(space, began + share * gone);
+                gap(space, &body.shape, &here, &other.shape, &on)
+            };
+            let found = apart(gone);
+            let into = against(along, found.away);
+            let mut sure = 0.0;
             if found.distance <= body.clear * 1.001 {
-                let into = against(along, found.away);
-                // Something coming at it meets it whichever way it goes.
-                let comes = self.others[i].before.is_some();
+                // Something coming at it meets it whichever way it goes, but
+                // not one that goes along with it.
+                let comes = other.before.is_some() && gone < 1.0 && {
+                    let soon = (gone + 0.05).min(1.0);
+                    let nearer = found.distance - apart(soon).distance;
+                    nearer * (1.0 - gone) / (soon - gone) > body.clear * 0.05
+                };
+                if other.before.is_some() && !comes {
+                    sure = 0.05;
+                }
                 // A straight way along a face bends toward it or away. A
                 // little of what is kept clear is there to be used up so.
                 let deep =
@@ -207,14 +245,28 @@ impl World {
                     };
                 }
             }
-            if gone >= 1.0 {
-                return Swept::clear(1.0);
-            }
-            // Up to where it touches, or a little into what it keeps clear:
-            // along a face that bends toward it that is most of the way.
+            // Up to where it could touch at the soonest, or a little into what
+            // it keeps clear.
             let clear = (found.distance - body.clear).max(body.clear * 0.25);
-            gone = (gone + clear.max(1e-9) / most).min(1.0);
+            sure = f64::max(sure, clear / rate);
+            let close = space.k <= 0.0 || found.distance < space.radius * 0.5;
+            if other.before.is_none() && close {
+                // Solids without dents near each other ever slower on a
+                // straight way, but for what the space bends it.
+                let touching = found.distance <= body.clear * 1.001;
+                let keep = body.clear * if touching { 0.5 } else { 1.0 };
+                let room = (found.distance - keep).max(0.0);
+                let straight = if into > 0.0 {
+                    room * 0.5 / into
+                } else {
+                    f64::INFINITY
+                };
+                let bent = libm::sqrt(room * 0.5 / bend.max(1e-300)) / length.max(1e-300);
+                sure = sure.max(straight.min(bent));
+            }
+            next.2 = gone + sure.max(1e-9);
         }
+        let gone = (near.iter()).fold(1.0, |a: f64, n| a.min(n.2));
         Swept {
             gone,
             met: None,
@@ -318,13 +370,42 @@ impl World {
                 gone: out.length,
             });
             step = mul3(step, 1.0 - swept.gone);
-            walls.push(found.away);
-            step = along_walls(step, &walls);
-            out.left = along_walls(out.left, &walls);
-            if self.others[other].before.is_some() {
-                // Out of its way, as far as it comes during what is left.
-                let sway = self.others[other].sways(space) * (1.0 - began);
-                let lift = against(step, found.away).max(0.0) + sway.min(0.5);
+            if self.others[other].before.is_none() {
+                walls.push(found.away);
+                step = along_walls(step, &walls);
+                out.left = along_walls(out.left, &walls);
+            } else {
+                // No nearer to it than it is, whichever way it goes itself.
+                let on = &self.others[other];
+                let now = on.when(space, began);
+                let spot = on.pose.of(space.back(&now).of(found.at));
+                let here = space.way(&out.pose, found.at).along;
+                let goes = add3(space.way(&out.pose, spot).along, mul3(here, -1.0));
+                let with = |v: V3, goes: V3| {
+                    let into = against(add3(v, mul3(goes, -1.0)), found.away);
+                    add3(v, mul3(found.away, into.max(0.0)))
+                };
+                step = with(step, goes);
+                let all = mul3(goes, 1.0 / (1.0 - began).max(1e-3));
+                out.left = with(out.left, all);
+                // Out of its way, as far as it comes during what is left: a bit
+                // at a time, so that it never gets past unseen.
+                let on = &self.others[other];
+                let left = 1.0 - began;
+                let bits = (on.sways(space) * left / (body.shape.reach(space) * 0.5)).ceil();
+                let bits = bits.clamp(1.0, 64.0);
+                let mut lift = 0.0;
+                for bit in 1..=bits as usize {
+                    let part = bit as f64 / bits;
+                    let way = add3(mul3(step, part), mul3(found.away, lift));
+                    let then = space.travel(&out.pose, way);
+                    let on = Other {
+                        pose: on.when(space, began + left * part),
+                        ..*on
+                    };
+                    let near = gap(space, &body.shape, &then, &on.shape, &on.pose);
+                    lift += (body.clear - near.distance).max(0.0);
+                }
                 let pushed = self.sweep(
                     body,
                     &out.pose,

@@ -377,3 +377,52 @@ fn sliding_keeps_to_the_wall_and_loses_only_what_goes_into_it() {
     let to = Pose::turned(q).along([0.0, 0.0, -1.0]);
     assert!((to[0] + 1.0).abs() < 1e-12);
 }
+
+/// Any way through a clutter of blocks, held to tiny looks along it.
+#[test]
+fn a_long_step_never_skips_over_what_tiny_looks_would_find() {
+    let mut dice = Dice(0x51DE);
+    for space in all() {
+        let mut met = 0;
+        for _ in 0..800 {
+            let mut world = World::new(space);
+            for _ in 0..6 {
+                let half = [0; 3].map(|_| dice.within(0.03, 1.2));
+                let pose = dice.pose(&space, 4.0);
+                world.others.push(Other::still(Shape::block(half), pose));
+            }
+            let body = Body {
+                shape: match dice.within(0.0, 3.0) as u32 {
+                    0 => Shape::ball(0.3),
+                    1 => Shape::capsule(0.3, 1.6),
+                    _ => Shape::eased([0.3, 0.2, 0.4], 0.01),
+                },
+                clear: 0.01,
+            };
+            let from = dice.pose(&space, 4.0);
+            let near = |pose: &Pose| {
+                (world.others.iter())
+                    .map(|o| gap(&space, &body.shape, pose, &o.shape, &o.pose).distance)
+                    .fold(f64::INFINITY, f64::min)
+            };
+            if near(&from) < body.clear {
+                continue;
+            }
+            let along = times(dice.way(), dice.within(0.05, 5.0));
+            let (gone, hit) = world.meets(&body.shape, &from, along, &no);
+            let looks = 150;
+            for i in 0..=looks {
+                let here =
+                    space.travel(&from, times(along, gone * f64::from(i) / f64::from(looks)));
+                let d = near(&here);
+                assert!(d > -2e-5, "{:?}: {d} at {i} of {gone}", body.shape.core);
+            }
+            if hit.is_some() {
+                met += 1;
+                let here = space.travel(&from, times(along, gone));
+                assert!(near(&here) < 3e-4, "stopped short by {}", near(&here));
+            }
+        }
+        assert!(met > 60, "{met}");
+    }
+}

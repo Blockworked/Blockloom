@@ -125,6 +125,10 @@ opt-level = 3
 [profile.dev.package.blockloom-capture]
 opt-level = 3
 
+# And for a step in curved space, which sweeps everything that moves.
+[profile.dev.package.blockloom-curved]
+opt-level = 3
+
 # Reuse compiled work across the editor's release edit-run cycle.
 [profile.release]
 incremental = true
