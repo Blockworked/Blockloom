@@ -53,7 +53,13 @@ fn shader() -> ShaderRef {
 #[derive(Resource, Default)]
 pub struct TextureArrays {
     stacks: HashMap<Vec<String>, Stack>,
-    tiles: HashMap<AssetId<Image>, (Handle<Image>, Handle<Image>)>,
+    tiles: HashMap<AssetId<Image>, Tile>,
+}
+
+struct Tile {
+    source: Handle<Image>,
+    copy: Handle<Image>,
+    requested: bool,
 }
 
 struct Stack {
@@ -74,13 +80,38 @@ impl TextureArrays {
         self.tiles.clear();
     }
 
+    // Replacing a preview shouldn't drop a ready GPU image for a frame.
+    // Keep a bounded reserve for surfaces that went out of view during an edit.
+    pub(crate) fn restart_preview(&mut self, images: &Assets<Image>) {
+        self.stacks.clear();
+        let mut bytes = 32 * 1024 * 1024_usize;
+        let mut slots = 128;
+        self.tiles.retain(|_, tile| {
+            if std::mem::take(&mut tile.requested) {
+                return true;
+            }
+            let size = |h: &Handle<Image>| images.get(h)?.data.as_ref().map(Vec::len);
+            let (Some(a), Some(b)) = (size(&tile.source), size(&tile.copy)) else {
+                return false;
+            };
+            if slots == 0 || a.saturating_add(b) > bytes {
+                return false;
+            }
+            bytes -= a + b;
+            slots -= 1;
+            true
+        });
+    }
+
     /// An image can also be used by a smooth material or atlas in this world.
     pub fn tile(&mut self, source: Handle<Image>, images: &Assets<Image>) -> Handle<Image> {
-        self.tiles
-            .entry(source.id())
-            .or_insert_with(|| (source, images.reserve_handle()))
-            .1
-            .clone()
+        let tile = self.tiles.entry(source.id()).or_insert_with(|| Tile {
+            source,
+            copy: images.reserve_handle(),
+            requested: true,
+        });
+        tile.requested = true;
+        tile.copy.clone()
     }
 
     /// The array for these layers, project paths read from `dir`: white
@@ -142,7 +173,10 @@ fn fill_tiles(
         })
         .collect();
     let mut replaced = Vec::new();
-    for (source, tile) in arrays.tiles.values() {
+    for Tile {
+        source, copy: tile, ..
+    } in arrays.tiles.values()
+    {
         let ready = images.contains(tile.id());
         if ready && !changed.contains(&source.id()) {
             continue;
@@ -416,9 +450,46 @@ pub(crate) mod tests {
             assert_eq!(images.get(&tile).unwrap().data, Some(vec![value; 4]));
             assert_eq!(images.get(&source).unwrap().sampler, ImageSampler::linear());
             assert_eq!(images.get(&tile).unwrap().sampler, tile_sampler());
+            // A preview rebuild, two hidden cuts and reappearance before the next update.
+            app.world_mut()
+                .resource_scope(|world, mut arrays: Mut<TextureArrays>| {
+                    for _ in 0..3 {
+                        arrays.restart_preview(world.resource::<Assets<Image>>());
+                    }
+                });
+            assert_eq!(tile, request(&mut app));
+            assert!(app.world().resource::<Assets<Image>>().contains(tile.id()));
         }
         app.world_mut().resource_mut::<TextureArrays>().clear();
         assert_ne!(tile, request(&mut app));
+    }
+
+    #[test]
+    fn preview_reserve_limits_dormant_tiles_and_never_aliases_different_sources() {
+        let mut images = Assets::<Image>::default();
+        let mut arrays = TextureArrays::default();
+        let mut sources = Vec::new();
+        for _ in 0..130 {
+            let source = images.add(Image::default());
+            let tile = arrays.tile(source.clone(), &images);
+            images.insert(tile.id(), Image::default()).unwrap();
+            sources.push((source, tile));
+        }
+        arrays.restart_preview(&images);
+        assert_eq!(arrays.tiles.len(), sources.len());
+        let (used, expected) = &sources[0];
+        for _ in 0..3 {
+            assert_eq!(arrays.tile(used.clone(), &images), *expected);
+            arrays.restart_preview(&images);
+            assert_eq!(arrays.tiles.len(), 129);
+        }
+        let unseen = images.add(Image::default());
+        let new = arrays.tile(unseen, &images);
+        assert!(sources.iter().all(|(_, tile)| tile != &new));
+        arrays.restart_preview(&images);
+        arrays.restart_preview(&images);
+        assert_eq!(arrays.tiles.len(), 128);
+        assert!(arrays.tiles.values().all(|tile| tile.copy != new));
     }
 
     #[cfg(feature = "plugins")]

@@ -299,6 +299,24 @@ fn lock_from(resolution: &Resolution, dev: &BTreeSet<String>) -> LockFile {
     }
 }
 
+/// The requirement for a local package added without a version. `*` never
+/// matches a prerelease, so a prerelease folder also accepts its own rebuilds.
+fn any_local_version(
+    env: &Environment,
+    project: &ProjectPlugins,
+    source: &Source,
+) -> Result<VersionReq, String> {
+    let staging = env.cache.staging()?;
+    let root = fetch_local(&source.anchored(&project.dir), &staging.subdir("version")?)?;
+    let v = Package::load(&root)?.manifest.version;
+    if v.pre.is_empty() {
+        return Ok(VersionReq::STAR);
+    }
+    format!(">={}.{}.{}-0", v.major, v.minor, v.patch)
+        .parse()
+        .map_err(|e: semver::Error| e.to_string())
+}
+
 /// Works out what `change` would do, without writing or fetching anything
 /// into the cache or the project.
 pub fn plan(env: &Environment, project: &ProjectPlugins, change: Change) -> Result<Plan, String> {
@@ -316,10 +334,16 @@ pub fn plan(env: &Environment, project: &ProjectPlugins, change: Change) -> Resu
             features,
         } => {
             blockloom_plugin_api::id::validate_plugin_id(&id)?;
+            let version = match &source {
+                Some(local @ (Source::Path(_) | Source::Archive(_))) if req == VersionReq::STAR => {
+                    any_local_version(env, project, local)?
+                }
+                _ => req,
+            };
             plugins.plugins.insert(
                 id.clone(),
                 DirectDependency {
-                    version: req,
+                    version,
                     source,
                     features,
                 },
@@ -923,6 +947,30 @@ mod tests {
             "{error}"
         );
         assert!(!rig.project.exists());
+    }
+
+    #[test]
+    fn a_local_prerelease_installs_without_a_version_and_updates_after_a_rebuild() {
+        let rig = rig();
+        for (version, folder) in [("1.0.0-local.gb", "one"), ("1.0.0-local.ga", "two")] {
+            let root = declarative(&rig.dir.path().join(folder), "com.x.a", version, json!({}));
+            let change = Change::Add {
+                id: "com.x.a".into(),
+                req: VersionReq::STAR,
+                source: Some(Source::Path(root)),
+                features: vec![],
+            };
+            install(&rig.env, &rig.project, change).unwrap();
+            assert_eq!(rig.locked("com.x.a"), Some(version.parse().unwrap()));
+            let kept = install(&rig.env, &rig.project, Change::Sync).unwrap();
+            assert!(kept.is_empty());
+        }
+        // The first build's requirement accepts a build that sorts below it.
+        let plugins = rig.project.read_plugins().unwrap();
+        let req = &plugins.plugins["com.x.a"].version;
+        assert!(req.matches(&"1.0.0-local.gb".parse().unwrap()));
+        assert!(req.matches(&"1.0.0-local.ga".parse().unwrap()));
+        assert!(req.matches(&Version::new(1, 0, 0)));
     }
 
     #[test]

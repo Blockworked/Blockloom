@@ -1092,6 +1092,8 @@ pub enum CommandAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<String>,
     },
+    /// Edit the one instance of this component in the active scene.
+    EditSceneComponent { component: String, op: String },
     /// Calls `op` on the package's native or portable module.
     Module { op: String },
 }
@@ -1157,6 +1159,9 @@ impl CommandSchema {
         check_fields(&self.args, &self.name)?;
         let needs = |name: &str| self.args.iter().any(|a| a.name == name);
         match &self.action {
+            CommandAction::EditSceneComponent { op, .. } if op.trim().is_empty() => {
+                Err(format!("{}: specify the scene edit operation", self.name))
+            }
             CommandAction::AddComponent { .. } | CommandAction::SetField { .. }
                 if !needs("actor") =>
             {
@@ -1845,6 +1850,7 @@ impl Contributions {
             }
             match &command.action {
                 CommandAction::AddComponent { component }
+                | CommandAction::EditSceneComponent { component, .. }
                 | CommandAction::SetField { component, .. }
                     if self.component(component).is_none() =>
                 {
@@ -1909,6 +1915,28 @@ mod tests {
             ]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn scene_edits_require_a_declared_component_and_operation() {
+        let command = |op| {
+            serde_json::from_value(json!({
+                "name":"heal","summary":"Heal",
+                "action":{"do":"edit_scene_component","component":"Health","op":op}
+            }))
+            .unwrap()
+        };
+        let mut kit = Contributions::default();
+        kit.commands.push(command("edit.heal"));
+        assert!(
+            kit.check_definition()
+                .unwrap_err()
+                .contains("unknown component")
+        );
+        kit.components.push(health());
+        kit.check_definition().unwrap();
+        kit.commands[0] = command(" ");
+        assert!(kit.check_definition().unwrap_err().contains("operation"));
     }
 
     #[test]

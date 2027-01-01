@@ -1520,6 +1520,7 @@ impl Backend {
                 app,
                 arg(&args, "command")?,
                 arg(&args, "args").unwrap_or(Value::Null),
+                args["_scene_drag"].as_u64(),
             )?),
             "plugin_run_block" => to_json(commands::plugins::run_block(
                 state,

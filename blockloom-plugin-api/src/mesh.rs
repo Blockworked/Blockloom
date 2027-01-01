@@ -257,6 +257,8 @@ pub enum MeshBlend {
     Opaque,
     Cutout,
     Translucent,
+    /// Depth-tested visual aid. Unlit and never casts a shadow.
+    Guide,
 }
 
 impl MeshBlend {
@@ -364,6 +366,15 @@ impl MeshSubmission {
         self.data.check_geometry(!self.collider_hulls.is_empty())?;
         if self.material_groups.is_empty() {
             return Ok(());
+        }
+        if self
+            .material_groups
+            .iter()
+            .any(|g| g.blend == MeshBlend::Guide)
+        {
+            return Err(
+                "A guide cannot be part of a body: submit it as a separate visual mesh".into(),
+            );
         }
         if self.body.is_none()
             || self.gpu.is_some()
@@ -642,6 +653,34 @@ impl MeshPose {
     }
 }
 
+/// New texture coordinates for a mesh already drawn, one u, v per vertex of its
+/// last submission. Geometry, material, collider and copies stay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshUvs {
+    pub name: String,
+    #[serde(deserialize_with = "crate::packed::f32s")]
+    pub uvs: Vec<f32>,
+}
+
+impl MeshUvs {
+    pub fn check(&self) -> Result<(), String> {
+        let name = &self.name;
+        if name.is_empty() {
+            return Err("Mesh UVs need the mesh's name".to_string());
+        }
+        if self.uvs.is_empty()
+            || !self.uvs.len().is_multiple_of(2)
+            || self.uvs.len() / 2 > MAX_VERTICES
+            || self.uvs.iter().any(|v| !v.is_finite())
+        {
+            return Err(format!(
+                "Mesh UVs for {name}: send finite u, v pairs for at most {MAX_VERTICES} vertices"
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -670,6 +709,16 @@ impl MeshData {
 
     fn check_geometry(&self, has_hulls: bool) -> Result<(), String> {
         let name = &self.name;
+        if self.blend == MeshBlend::Guide
+            && (self.collider
+                || self.body.is_some()
+                || self.gpu.is_some()
+                || !self.texture_layers.is_empty())
+        {
+            return Err(format!(
+                "Invalid guide {name}: use a visual CPU mesh without a collider or texture array"
+            ));
+        }
         if self.transition_ms > 500
             || (self.transition_ms > 0 && (self.collider || self.body.is_some()))
         {
@@ -860,6 +909,20 @@ impl MeshData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guides_are_explicit_and_visual_only() {
+        let mut m = triangle();
+        let old = serde_json::to_value(&m).unwrap();
+        assert!(old.get("blend").is_none());
+        m.blend = MeshBlend::Guide;
+        m.check().unwrap();
+        let packet = serde_json::to_value(&m).unwrap();
+        assert_eq!(packet["blend"], "guide");
+        assert_eq!(serde_json::from_value::<MeshData>(packet).unwrap(), m);
+        m.collider = true;
+        assert!(m.check().unwrap_err().contains("visual"));
+    }
 
     #[test]
     fn slider_travel_is_linear_and_fixed_joints_cannot_drive() {
