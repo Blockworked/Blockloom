@@ -621,6 +621,93 @@ def flow_creatures(shell, work, env, args):
     shell.run("close-project")
 
 
+def flow_planets(shell, work, env, args):
+    """The round worlds, and then a planet of one's own: made, shaped, looked at from orbit, played, reopened, given away and built, with no script anywhere."""
+
+    def report(body, ready, message):
+        deadline = time.monotonic() + args.timeout
+        last = None
+        while time.monotonic() < deadline:
+            state = shell.run("sync-status")["state"]
+            check(not errors(state), f"run logged errors: {errors(state)[:3]}")
+            last = (state.get("status") or {}).get("planet")
+            if last and last["body"] == body and ready(last):
+                return last
+            time.sleep(0.25)
+        raise Failed(f"{message}: {last}")
+
+    def refused(line):
+        check(not shell.run(line, ok=False).get("ok"), f"this went through: {line}")
+
+    def text(value):
+        return json.dumps(value, separators=(",", ":"))
+
+    def settled(r):
+        return r["whole"] and r["waiting"] == 0 and r["seams"] == 0
+
+    shell.run(f'create-project name="Worlds" location="{work}" mode=ThreeD sample=round-worlds')
+    for name in ("Seabright", "Ember"):
+        seen = shell.run(f"check-planet body={name}")["result"]
+        check(not seen["problems"], f"{name} isn't sound: {seen['problems']}")
+        check(len(seen["scenes"]) == 2, f"{name} isn't in both scenes")
+    shell.run("close-project")
+
+    shell.run(f'create-project name="Own World" location="{work}" mode=ThreeD sample=third-person')
+    made = shell.run('create-planet name="Tarn" starter=Desert radius=900 seed=23 at=[12,40]')["result"]
+    body = made["body"]
+    changes = [
+        {"do": "set", "at": "land.mountainHeight", "to": 90},
+        {"do": "set", "at": "gravity.surface", "to": 5.5},
+        {"do": "feature", "feature": {"name": "Needle", "kind": "Stack", "at": [14, 46], "size": 22, "height": 40}},
+        {"do": "site", "site": {"name": "Pit", "at": [11, 38], "cells": 32, "down": 12, "up": 12}},
+    ]
+    shell.run(f"change-planet body={body} changes={text(changes)}")
+    before = shell.run(f"check-planet body={body}")["result"]["planet"]
+    # A change that can't be is refused whole.
+    bad = [{"do": "set", "at": "radius", "to": 1200}, {"do": "set", "at": "land.mountainHeight", "to": 1e9}]
+    refused(f"change-planet body={body} changes={text(bad)}")
+    check(shell.run(f"check-planet body={body}")["result"]["planet"] == before, "a refused change left something")
+    shell.run("hold-planet-tool tool=raise size=18 amount=6")
+    shell.run(f"stroke-planet body={body} along=[[13,42],[13,43]]")
+    raised = shell.run(f"check-planet body={body}")["result"]["planet"]
+    check(raised["strokes"] and not before["strokes"], "the brush left nothing")
+    shell.run("undo")
+    check(shell.run(f"check-planet body={body}")["result"]["planet"] == before, "undo left the stroke")
+    shell.run("redo")
+
+    # From orbit, then close by.
+    shell.run(f"watch-planet body={body} fromOrbit=true seams=true")
+    far = report(body, settled, "the planet wasn't whole from orbit")
+    check(far["height"] > 900, f"that is no orbit: {far['height']}")
+    shell.run(f"watch-planet body={body} seams=true support=true gravity=true")
+    shell.run("run-project")
+    near = report(body, lambda r: settled(r) and r["stoodOn"] > 0, "nothing to stand on")
+    check(abs(near["pull"] - 5.5) < 0.1, f"it pulls with {near['pull']}")
+    shell.run("stop-project")
+    shell.run("save-project")
+
+    # Given away, refused when it is from a newer Blockloom, and back.
+    file = work / "tarn.blockplanet"
+    shell.run(f'export-planet body={body} path="{file}"')
+    newer = json.loads(file.read_text())
+    newer["format"] = 999
+    odd = work / "newer.blockplanet"
+    odd.write_text(json.dumps(newer))
+    refused(f'import-planet path="{odd}"')
+    shell.run(f'import-planet path="{file}" replace=true')
+    check(shell.run(f"check-planet body={body}")["result"]["planet"] == raised, "it came back changed")
+    shell.run("save-project")
+    shell.run("close-project")
+    shell.run(f'open-project path="{work / "Own World"}"')
+    check(shell.run(f"check-planet body={body}")["result"]["planet"] == raised, "it was saved as something else")
+
+    out = work / "planet-build"
+    shell.run(f'build-game path="{out}" fast=false')
+    folder, = [p for p in out.iterdir() if p.is_dir()]
+    run_player(folder, args.player_seconds, env)
+    shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -742,6 +829,7 @@ FLOWS = {
     "captures": flow_captures,
     "machines": flow_machines,
     "creatures": flow_creatures,
+    "planets": flow_planets,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),

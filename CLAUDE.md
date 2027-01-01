@@ -235,12 +235,16 @@ and installs only the bridge beside the editor.
   `sense.rs` (the world state reporter blocks read), `ui.rs` (the screen-space
   interface a game builds out of blocks - see Interface in `docs/architecture/interface.md`), `machine/`
   (doors, lifts and switches joined into one thing - see `docs/architecture/machines.md`), `creature/`
-  (made-up organisms with inherited recipes - see `docs/architecture/creatures.md`), `wire.rs`
+  (made-up organisms with inherited recipes - see `docs/architecture/creatures.md`), `planet/`
+  (round worlds in a project - see `docs/architecture/planets.md`), `wire.rs`
   (the one shape difference between documents and the frontend), and
   `branches.rs` (canvas edits inside a reporter's branch).
 - **`blockloom-plugin-api`**, **`blockloom-plugin-host`**, **`blockloom-plugin-sdk`**, **`blockloom-plugin-gpu`** - the plugin platform:
   manifests, schemas, records and the C ABI (api, wasm-safe), resolver, cache,
   install transactions and the native loader (host). See Plugins in `docs/architecture/plugins.md`.
+- **`blockloom-planet`** - round worlds without an engine: the cube sphere,
+  ground, levels of detail, dig sites, air, pull and the boundary to whatever
+  decides where bodies are. See Planets in `docs/architecture/planets.md`.
 - **`blockloom-corridor`** - swept corridors, one kernel for roads, rails,
   rivers, paths and pipes: a knot path, the profile swept along it, metres
   along it, the baked picture and solid, and what movement (`Track`), worldgen
@@ -401,6 +405,8 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
 - `docs/architecture/captures.md` (Captures): The crate, What is claimed, Where the raw files are, Adopting, In the editor, Not here yet, The samples.
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
+- `docs/architecture/planets.md` (Planets): The crate, In a game, What a change goes through, How exact it is, Not here yet, The sample.
+- `docs/architecture/planet-bodies.md` (Where bodies are): What a mover answers, What the world accepts, One sky for everyone, Frames, Who owns gravity, What a solver has to do, Left open.
 - `docs/architecture/creatures.md` (Creatures): The recipe and the plan, Who somebody is, Record and real, In a game, Finding variants, and why it is simple, Study 530 and other looks, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.
