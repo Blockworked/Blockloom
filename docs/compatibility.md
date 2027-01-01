@@ -131,7 +131,7 @@ Protocol 51 combines these features. A game using a decorative graph
 together with a continuous portal or curtain needs pack 10. This prevents
 a reader for one of the two features from dropping the other. A graph on
 its own still uses pack 9. The player checks versions before loading and
-accepts packs 1 through 11.
+accepts packs 1 through 12.
 
 Protocol 53 adds [finite material fields](architecture/materials.md).
 A saved recipe, even with Living world disabled, needs project physics
@@ -143,6 +143,13 @@ world to change the field or clock. Rebuild the editor and player together.
 The optional VOXEL tank also needs the native mass installation capability
 and a version 12 VOXEL checkpoint. A project without these features keeps
 its prior save and pack versions.
+
+A scene on [curved ground](curved-worlds.md) needs pack 12 and the desktop
+player. Players before it refuse the game rather than run it flat. An editor
+from before it can't read a scene with a Needle, and would drop the Geometry
+setting of one without, so don't open these projects in an older editor. A
+save keeps where walkers and needles were under a key older players ignore. No
+protocol changed, and a project without a curved scene is written as before.
 
 Protocol 55 tells a run which seeds its [World generators](worldgen.md) grow
 from, so a server grows its client's world. Rebuild the editor and player
