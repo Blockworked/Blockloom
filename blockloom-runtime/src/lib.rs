@@ -141,6 +141,7 @@ mod ragdoll;
 mod ray_tracing;
 mod record;
 mod routes;
+mod scar;
 mod scene_gizmos;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod score;
@@ -622,6 +623,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
     vfx::register(app, mode);
     water::register(app, mode);
     corridors::register_presentation(app);
+    scar::register(app);
     moisture::register(app);
     edit::configure(app);
     workbench::register_presentation(app);

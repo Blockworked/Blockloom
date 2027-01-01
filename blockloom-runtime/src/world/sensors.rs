@@ -971,6 +971,8 @@ pub fn publish_sensors(
         corridors: blockloom_core::sense::read(|s| s.corridors.clone()),
         // `machines::step` sets them each step.
         machines: blockloom_core::sense::read(|s| s.machines.clone()),
+        // `scar::publish` sets them each step.
+        scars: blockloom_core::sense::read(|s| s.scars.clone()),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.

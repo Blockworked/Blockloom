@@ -99,6 +99,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     ai::register_simulation(app);
     crate::routes::register_simulation(app);
     crate::machines::register_simulation(app);
+    crate::scar::register_simulation(app);
     crate::living::register_simulation(app);
     atmosphere::register(app);
     crate::lan::register(app);

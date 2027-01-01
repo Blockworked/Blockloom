@@ -135,6 +135,18 @@ const CORRIDOR: VerbArg = VerbArg {
     default: "Road",
 };
 
+const SCARRED: VerbArg = VerbArg {
+    name: "body",
+    ty: ArgType::Actor,
+    default: "Moon",
+};
+
+const PLACE: VerbArg = VerbArg {
+    name: "place",
+    ty: ArgType::Actor,
+    default: "myself",
+};
+
 const MACHINE: VerbArg = VerbArg {
     name: "machine",
     ty: ArgType::Actor,
@@ -2150,6 +2162,68 @@ pub static VERBS: &[VerbSpec] = &[
             read: read_part_why,
         },
     },
+    VerbSpec {
+        name: "scar_clock",
+        label: "impact clock",
+        category: "world",
+        section: "Impact scars",
+        purpose: "Seconds on the clock that impact scars turn and cool by. It stands still while the game is paused and goes on from the save.",
+        icon: "clock",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_scar_clock,
+        },
+    },
+    VerbSpec {
+        name: "set_scar_clock",
+        label: "set impact clock to {seconds} s",
+        category: "world",
+        section: "Impact scars",
+        purpose: "Moves the clock of every impact scar. Each one turns and cools to where it would be by then, and nothing hits twice.",
+        icon: "clock",
+        args: &[number("seconds", "0")],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "scar_heat",
+        label: "heat of the scar on {body}",
+        category: "world",
+        section: "Impact scars",
+        purpose: "How brightly an impact scar glows, in percent of when it was fresh. It is the same wherever it is seen from.",
+        icon: "flame",
+        args: &[SCARRED],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: |_, args| crate::scar::heat_of(&args[0].as_text()).map(Evaluated::Number),
+        },
+    },
+    VerbSpec {
+        name: "scar_shows",
+        label: "how much of the scar on {body} shows at {place}",
+        category: "world",
+        section: "Impact scars",
+        purpose: "How much of an impact scar's light gets to a place, in percent of facing it. Hot or cold makes no difference. Walls don't count.",
+        icon: "eye",
+        args: &[SCARRED, PLACE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: |_, args| scar(crate::scar::Ask::Shows, args),
+        },
+    },
+    VerbSpec {
+        name: "scar_lux",
+        label: "light of the scar on {body} at {place}",
+        category: "world",
+        section: "Impact scars",
+        purpose: "The light an impact scar sends to a place now, in lux on something facing it. Walls and the artistic light boost don't count.",
+        icon: "sun",
+        args: &[SCARRED, PLACE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: |_, args| scar(crate::scar::Ask::Lux, args),
+        },
+    },
 ];
 
 /// The verb called `name`.
@@ -2495,6 +2569,18 @@ fn read_approach_over(me: &str, _: &[Evaluated]) -> Result<Evaluated, String> {
 
 fn number_of(value: Result<f64, String>) -> Result<Evaluated, String> {
     value.map(Evaluated::Number)
+}
+
+fn read_scar_clock(_me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Number(sense::read(|s| s.scars.clock)))
+}
+
+fn scar(ask: crate::scar::Ask, args: &[Evaluated]) -> Result<Evaluated, String> {
+    number_of(crate::scar::answer(
+        ask,
+        &args[0].as_text(),
+        &args[1].as_text(),
+    ))
 }
 
 fn read_control_in_reach(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {

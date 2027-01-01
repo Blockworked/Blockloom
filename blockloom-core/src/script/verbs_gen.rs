@@ -626,4 +626,29 @@ impl Actor {
     pub fn part_why(&self, part: &str, machine: &str) -> Option<String> {
         self.verb_text("part_why", &[PluginArg::from(part), PluginArg::from(machine)])
     }
+
+    /// Seconds on the clock that impact scars turn and cool by. It stands still while the game is paused and goes on from the save.
+    pub fn scar_clock(&self) -> Option<f64> {
+        self.verb_number("scar_clock", &[])
+    }
+
+    /// Moves the clock of every impact scar. Each one turns and cools to where it would be by then, and nothing hits twice.
+    pub fn set_scar_clock(&self, seconds: f64) {
+        self.verb("set_scar_clock", &[PluginArg::from(seconds)]);
+    }
+
+    /// How brightly an impact scar glows, in percent of when it was fresh. It is the same wherever it is seen from.
+    pub fn scar_heat(&self, body: &str) -> Option<f64> {
+        self.verb_number("scar_heat", &[PluginArg::from(body)])
+    }
+
+    /// How much of an impact scar's light gets to a place, in percent of facing it. Hot or cold makes no difference. Walls don't count.
+    pub fn scar_shows(&self, body: &str, place: &str) -> Option<f64> {
+        self.verb_number("scar_shows", &[PluginArg::from(body), PluginArg::from(place)])
+    }
+
+    /// The light an impact scar sends to a place now, in lux on something facing it. Walls and the artistic light boost don't count.
+    pub fn scar_lux(&self, body: &str, place: &str) -> Option<f64> {
+        self.verb_number("scar_lux", &[PluginArg::from(body), PluginArg::from(place)])
+    }
 }

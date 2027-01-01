@@ -156,6 +156,9 @@ pub struct ServerTick {
     /// The machine the editor watches, when that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Box<blockloom_core::machine::sense::Watched>>,
+    /// The clock impact scars go by, every tick there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scar_clock: Option<f64>,
     /// What the VR hands hold, when that changed, so the drawing world draws
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -728,6 +731,7 @@ fn take_input(mut sensors: Sensors) {
         sensors.lan_games = s.lan_games.clone();
         sensors.lan_hosting = s.lan_hosting;
         sensors.machines = s.machines.clone();
+        sensors.scars = s.scars.clone();
     });
     sensors.actors = blockloom_core::sense::take_actors();
     // Characters live here too, and an approach waits on what they know.
@@ -779,10 +783,11 @@ fn send_tick(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
     vr: Option<Res<crate::vr_player::VrStands>>,
-    (characters, living, machine): (
+    (characters, living, machine, scars): (
         Option<Res<crate::ai::watch::NpcWatch>>,
         Option<Res<crate::living::watch::LivingReport>>,
         Option<Res<crate::machines::watch::MachineReport>>,
+        Option<Res<crate::scar::ScarClock>>,
     ),
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
@@ -907,6 +912,7 @@ fn send_tick(
                 std::mem::replace(&mut link.last_machine, machine.revision) != machine.revision
             })
             .and_then(|machine| machine.report.clone()),
+        scar_clock: scars.and_then(|clock| clock.seconds),
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
@@ -1422,10 +1428,11 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
-    (mut watch, mut living, mut machine): (
+    (mut watch, mut living, mut machine, mut scars): (
         Option<ResMut<crate::ai::watch::NpcWatch>>,
         Option<ResMut<crate::living::watch::LivingReport>>,
         Option<ResMut<crate::machines::watch::MachineReport>>,
+        ResMut<crate::scar::ScarClock>,
     ),
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
@@ -1455,6 +1462,7 @@ fn take_ticks(
         following.portal_interval = None;
         following.prediction = Default::default();
         following.presses.clear();
+        scars.set_if_neq(Default::default());
         return;
     }
     let seat = following.seat();
@@ -1569,6 +1577,9 @@ fn take_ticks(
         }
         if let (Some(machine), Some(report)) = (machine.as_deref_mut(), tick.machine) {
             machine.set(Some(report));
+        }
+        if tick.scar_clock.is_some() {
+            scars.seconds = tick.scar_clock;
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild

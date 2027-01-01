@@ -73,6 +73,8 @@ pub const COMPONENTS: &[&str] = &[
     "Worldgen",
     "Captured",
     "Machine",
+    "ImpactScar",
+    "ScarSite",
     "Fracture",
     "Water",
     "Buoyancy",
@@ -102,6 +104,8 @@ fn label(name: &str) -> &str {
         "DeckStop" => "Deck stop",
         "Worldgen" => "World generator",
         "Captured" => "Captured place",
+        "ImpactScar" => "Impact scar",
+        "ScarSite" => "Lit by scars",
         other => other,
     }
 }
@@ -109,10 +113,9 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Corridor" | "Captured" | "Machine" | "Fracture" | "Grabbable" | "VrPlayer"
-        | "VrSticks" | "VrWorn" | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => {
-            Some("3d")
-        }
+        "Corridor" | "Captured" | "Machine" | "ImpactScar" | "ScarSite" | "Fracture"
+        | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn" | "Pathfinder" | "Crossing"
+        | "MovingDeck" | "DeckStop" => Some("3d"),
         _ => None,
     }
 }
@@ -153,6 +156,8 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Worldgen" => "worldgen",
         "Captured" => "captured",
         "Machine" => "machine",
+        "ImpactScar" => "scar",
+        "ScarSite" => "site",
         "Sprite" => "sprite",
         "Water" => "water",
         "Buoyancy" => "buoyancy",

@@ -76,6 +76,8 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Worldgen",
     "Captured",
     "Machine",
+    "ImpactScar",
+    "ScarSite",
     "Sprite",
     "Fracture",
     "Water",
@@ -543,6 +545,11 @@ pub enum ActorComponent {
     Machine {
         machine: Box<crate::machine::MachineSpec>,
     },
+    /// A hot impact scar on a round body that turns, cooling by one clock.
+    /// 3D only, on a Sphere.
+    ImpactScar { scar: crate::scar::ImpactScar },
+    /// A place that impact scars light, for as long as they show there.
+    ScarSite { site: crate::scar::ScarSite },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -634,6 +641,8 @@ impl ActorComponent {
             ActorComponent::Worldgen { .. } => "Worldgen",
             ActorComponent::Captured { .. } => "Captured",
             ActorComponent::Machine { .. } => "Machine",
+            ActorComponent::ImpactScar { .. } => "ImpactScar",
+            ActorComponent::ScarSite { .. } => "ScarSite",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1233,6 +1242,21 @@ impl Components {
     pub fn machine_mut(&mut self) -> Option<&mut crate::machine::MachineSpec> {
         match self.get_mut("Machine") {
             Some(ActorComponent::Machine { machine }) => Some(machine),
+            _ => None,
+        }
+    }
+
+    /// The impact scar on the actor, if it has one.
+    pub fn impact_scar(&self) -> Option<&crate::scar::ImpactScar> {
+        match first!(self, ImpactScar) {
+            Some(ActorComponent::ImpactScar { scar }) => Some(scar),
+            _ => None,
+        }
+    }
+
+    pub fn scar_site(&self) -> Option<&crate::scar::ScarSite> {
+        match first!(self, ScarSite) {
+            Some(ActorComponent::ScarSite { site }) => Some(site),
             _ => None,
         }
     }

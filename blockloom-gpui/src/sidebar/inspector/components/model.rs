@@ -33,6 +33,8 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Light", "Light"),
             ("Volume", "Environment volume"),
             ("Probe", "Light probe"),
+            ("ImpactScar", "Impact scar"),
+            ("ScarSite", "Lit by scars"),
             ("SoundZone", "Sound zone"),
         ],
     ),
@@ -63,7 +65,8 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
         // Only adopting a capture makes one.
         "Captured" => false,
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
-        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" | "Machine" => three,
+        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" | "Machine" | "ImpactScar"
+        | "ScarSite" => three,
         // Baked by the desktop editor; a browser has nowhere to keep one.
         "Corridor" => three && cfg!(not(target_arch = "wasm32")),
         "Worldgen" => cfg!(not(target_arch = "wasm32")),
@@ -538,6 +541,8 @@ pub(super) fn checked(record: Value) -> Result<ActorComponent, String> {
         Corridor { corridor } => corridor.normalize(),
         Worldgen { worldgen } => worldgen.normalize(),
         Machine { machine } => machine.normalize(),
+        ImpactScar { scar } => scar.normalize(),
+        ScarSite { site } => site.normalize(),
         Passage { passage } => passage.normalize(),
         Pathfinder { pathfinder } => pathfinder.normalize(),
         Crossing { crossing } => crossing.normalize(),

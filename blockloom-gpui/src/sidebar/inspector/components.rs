@@ -456,6 +456,8 @@ impl Panel {
                     "world generation worldgen procedural terrain land seed noise graph biome"
                 }
                 "Machine" => "door gate lift elevator lever switch button puzzle mechanism",
+                "ImpactScar" => "moon planet crater glow heat space sky celestial rotate cool",
+                "ScarSite" => "moon planet sky celestial illumination",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -706,6 +708,12 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Machine" => {
             "Join doors, lifts, levers and other actors into one thing that works together."
         }
+        "ImpactScar" => {
+            "Put a hot crater on a round actor that turns and cools by one clock. It needs a Sphere look and lights the places marked Lit by scars."
+        }
+        "ScarSite" => {
+            "Let impact scars light what is around this actor, by what of each one shows from here."
+        }
         "Captured" => {
             "Remembers which capture the actors under it came from, so a new look at the place brings them up to date."
         }
@@ -806,6 +814,7 @@ impl Panel {
                 "Worldgen" => "mountain",
                 "Machine" => "cog",
                 "Captured" => "camera",
+                "ImpactScar" | "ScarSite" => "sun",
                 _ => "box",
             };
             let toggle = inspector

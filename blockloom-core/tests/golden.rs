@@ -216,6 +216,8 @@ fn default_components(player: &str) -> (Vec<serde_json::Value>, Vec<String>) {
         ("Worldgen", "worldgen", empty()),
         ("Captured", "captured", empty()),
         ("Machine", "machine", empty()),
+        ("ImpactScar", "scar", empty()),
+        ("ScarSite", "site", empty()),
         ("Sprite", "sprite", empty()),
         ("Water", "water", empty()),
         ("Buoyancy", "buoyancy", empty()),

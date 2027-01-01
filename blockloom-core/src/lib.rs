@@ -111,6 +111,7 @@ pub mod registry;
 pub mod resources;
 pub mod rig2d;
 pub mod save;
+pub mod scar;
 pub mod scene;
 pub mod scene_components;
 pub mod score;

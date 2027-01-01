@@ -785,6 +785,14 @@ impl Scene {
             if let Some(machine) = actor.components.machine_mut() {
                 machine.normalize();
             }
+            if let Some(ActorComponent::ImpactScar { scar }) =
+                actor.components.get_mut("ImpactScar")
+            {
+                scar.normalize();
+            }
+            if let Some(ActorComponent::ScarSite { site }) = actor.components.get_mut("ScarSite") {
+                site.normalize();
+            }
             if let Some(ActorComponent::Animation { animation }) =
                 actor.components.get_mut("Animation")
             {
