@@ -246,6 +246,10 @@ and installs only the bridge beside the editor.
   along it, the baked picture and solid, and what movement (`Track`), worldgen
   (`Footprint`) and navigation (`Network`) read. No Bevy and no I/O. See
   Corridors in `docs/architecture/corridors.md`.
+- **`blockloom-geometry`** - dense models cut into clusters that load a few at a
+  time: the pack, how it is baked, which clusters cover a model, and what may be
+  in memory. No Bevy and no files. Only the editor has its `bake` feature. See
+  `docs/architecture/detail.md`.
 - **`blockloom-capture`** - photos, depth maps and scans of a real place worked
   out into pieces an author can correct: calibration, depth, surfaces, openings,
   textures and the checks. No Bevy, no I/O, and only the editor links it - see
@@ -400,6 +404,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
 - `docs/architecture/captures.md` (Captures): The crate, What is claimed, Where the raw files are, Adopting, In the editor, Not here yet, The samples.
+- `docs/architecture/detail.md` (Streamed detail): The crate, Memory, In a project, In a game, Strokes, Trials, Not here yet.
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
 - `docs/architecture/creatures.md` (Creatures): The recipe and the plan, Who somebody is, Record and real, In a game, Finding variants, and why it is simple, Study 530 and other looks, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.

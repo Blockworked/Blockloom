@@ -42,6 +42,8 @@ pub struct Track {
     pub broken_pages: u32,
     /// Models alone, all white on black, to look for holes.
     pub cover: bool,
+    /// Models alone with nothing moving, so that every way sees the same.
+    pub still: bool,
     pub steps: Vec<Step>,
 }
 
@@ -58,6 +60,7 @@ impl Default for Track {
             slow_reads: 0,
             broken_pages: 0,
             cover: false,
+            still: false,
             steps: Vec::new(),
         }
     }
@@ -75,7 +78,8 @@ pub struct Step {
     pub picture: bool,
     /// Keeps a picture of the first frame after a jump, ready or not.
     pub sudden: bool,
-    /// Copies this folder over `.blockloom/geometry`, as a bake would.
+    /// Copies this folder over `.blockloom/geometry`, as a bake would, and an
+    /// `assets.index` in it over the project's.
     pub bake: Option<String>,
 }
 
@@ -244,11 +248,16 @@ fn play(game: &str, track: &str, out: &str, way: Force) -> Result<(), String> {
     )));
     let mut engine = launch.into_engine();
     engine.cooks = !blockloom_core::pack::pack_path(&dir).is_file();
-    if track.cover {
+    if track.cover || track.still {
         let scene = engine.project.active_scene_mut();
         scene.actors.retain(is_model);
-        scene.world.sky.kind = blockloom_core::sky::SkyKind::Flat;
-        scene.world.background = "#000000".into();
+        for actor in &mut scene.actors {
+            actor.graph = Default::default();
+        }
+        if track.cover {
+            scene.world.sky.kind = blockloom_core::sky::SkyKind::Flat;
+            scene.world.background = "#000000".into();
+        }
     }
     crate::add_world(&mut app, mode, engine);
     let [width, height] = track.size;
@@ -483,7 +492,12 @@ fn step(
             .collect();
             files.sort_by_key(|path| path.ends_with(blockloom_core::dense::SHELF));
             for file in files {
-                let _ = std::fs::copy(&file, to.join(file.file_name().unwrap_or_default()));
+                let name = file.file_name().unwrap_or_default();
+                let to = match name == blockloom_core::resources::INDEX_FILE {
+                    true => &run.dir,
+                    false => &to,
+                };
+                let _ = std::fs::copy(&file, to.join(name));
             }
         }
         if step.sudden {

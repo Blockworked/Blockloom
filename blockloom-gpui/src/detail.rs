@@ -6,7 +6,7 @@ use crate::{
     workspace::{PanelId, tool_with_id},
 };
 use blockloom_core::dense::{
-    DenseSpec,
+    DenseSpec, DetailSettings,
     view::{Coarse, ERRORS, LEVELS, Middle, Paint, Report, WHYS, Watch, say},
 };
 use blockstitch_gpui::controls::Kit;
@@ -36,6 +36,7 @@ pub(super) struct DetailPanel {
     run: Option<Report>,
     pick: Option<String>,
     watch: Watch,
+    limits: DetailSettings,
     reach: usize,
     /// An answer is on its way.
     asked: bool,
@@ -70,6 +71,7 @@ struct Pack {
     triangles: u64,
     low: [f32; 3],
     high: [f32; 3],
+    reused: (u32, u32),
     ordinary: Vec<blockloom_core::dense::Refusal>,
 }
 
@@ -87,8 +89,6 @@ struct Made {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct Baked {
-    reused: u64,
-    sections: u64,
     coarsest_error: f64,
 }
 
@@ -175,6 +175,7 @@ impl DetailPanel {
             run: None,
             pick: None,
             watch: Watch::default(),
+            limits: DetailSettings::default(),
             reach: 1,
             asked: false,
             refused: None,
@@ -188,6 +189,12 @@ impl DetailPanel {
             self.project = project.to_owned();
             self.models.clear();
             (self.run, self.pick, self.refused) = (None, None, None);
+            cx.notify();
+        }
+        let limits = &state["project"]["settings"]["detail"];
+        let limits = DetailSettings::deserialize(limits).unwrap_or_default();
+        if self.limits != limits {
+            self.limits = limits;
             cx.notify();
         }
     }
@@ -404,6 +411,83 @@ impl DetailPanel {
                     .child(label),
             )
             .children(buttons)
+    }
+
+    fn limits(&self, cx: &Context<Self>) -> Div {
+        let now = self.limits;
+        let save = |p: &mut Self, limits: DetailSettings, cx: &mut Context<Self>| {
+            p.refused = None;
+            p.ask("set_detail", json!({"detail": limits}), cx);
+        };
+        let steps = |label: &'static str,
+                     unit: &'static str,
+                     now: f32,
+                     low: f32,
+                     set: fn(&mut DetailSettings, f32)| {
+            let step = |id: String, glyph: &'static str, name: &'static str, to: f32| {
+                tool_with_id(&self.kit, SharedString::from(id), name, glyph, false, false)
+                    .tab_index(0)
+                    .bg(self.kit.c("panelRaised"))
+                    .on_click(cx.listener(move |p, _, _, cx| {
+                        let mut limits = p.limits;
+                        set(&mut limits, to);
+                        save(p, limits, cx);
+                    }))
+            };
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .w(px(128.))
+                        .flex_none()
+                        .text_color(self.kit.c("textDim"))
+                        .child(label),
+                )
+                .child(step(
+                    format!("{label}-less"),
+                    "minus",
+                    "Less",
+                    (now / 2.).max(low),
+                ))
+                .child(
+                    div()
+                        .w(px(84.))
+                        .text_center()
+                        .child(format!("{} {unit}", tidy(now))),
+                )
+                .child(step(format!("{label}-more"), "plus", "More", now * 2.))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .child(self.head("Limits for the project"))
+            .child(steps(
+                "Graphics memory",
+                "MiB",
+                now.gpu_mb as f32,
+                1.,
+                |l, v| l.gpu_mb = v as u32,
+            ))
+            .child(steps(
+                "Loading memory",
+                "MiB",
+                now.cpu_mb as f32,
+                1.,
+                |l, v| l.cpu_mb = v as u32,
+            ))
+            .child(steps(
+                "Sent per frame",
+                "MiB",
+                now.upload_mb,
+                0.25,
+                |l, v| l.upload_mb = v,
+            ))
+            .child(steps("Error", "px", now.pixels, 0.25, |l, v| l.pixels = v))
     }
 
     /// How much of a limit is used: what is ready, and what is on its way.
@@ -689,15 +773,13 @@ impl DetailPanel {
                         mib(made.coarsest_bytes)
                     ),
                 ));
-                if bake.reused > 0 {
-                    out = out.child(self.row(
-                        "Last bake",
-                        format!(
-                            "kept {} of {} sections as they were",
-                            bake.reused, bake.sections
-                        ),
-                    ));
-                }
+            }
+            let (reused, sections) = pack.reused;
+            if reused > 0 {
+                out = out.child(self.row(
+                    "Last bake",
+                    format!("kept {reused} of {sections} sections as they were"),
+                ));
             }
         }
         let settings = model.spec.settings;
@@ -993,6 +1075,7 @@ impl Render for DetailPanel {
                 .p_2()
                 .overflow_y_scroll()
                 .children(about)
+                .child(self.limits(cx))
                 .child(self.running());
             let list = self.list(cx).flex_none().border_color(soft);
             let body = div().flex().flex_1().min_h_0();

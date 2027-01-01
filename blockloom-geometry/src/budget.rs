@@ -403,7 +403,7 @@ impl Keeper {
         if floor + step > (self.limits.gpu as f64 * PLAN) as u64 {
             return Err(format!(
                 "Detail streaming needs {} on the graphics card to start and {} is set aside: \
-                 raise the detail memory in Project Settings",
+                 raise Graphics memory in the Detail panel",
                 text(((floor + step) as f64 / PLAN).ceil() as u64),
                 text(self.limits.gpu)
             ));
@@ -412,7 +412,7 @@ impl Keeper {
         if self.ledger.heads + memory + path > self.limits.cpu {
             return Err(format!(
                 "Detail streaming needs {} of memory to start and {} is set aside: \
-                 raise the loading memory in Project Settings",
+                 raise Loading memory in the Detail panel",
                 text(self.ledger.heads + memory + path),
                 text(self.limits.cpu)
             ));

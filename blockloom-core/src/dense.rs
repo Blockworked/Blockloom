@@ -141,6 +141,9 @@ pub struct Kept {
     pub low: [f32; 3],
     pub high: [f32; 3],
     pub triangles: u64,
+    /// Sections that were kept from the bake before, of how many.
+    #[serde(default)]
+    pub reused: (u32, u32),
     /// Parts drawn the ordinary way, and why.
     #[serde(default)]
     pub ordinary: Vec<Refusal>,
@@ -548,6 +551,7 @@ mod tests {
                 low: [0.0; 3],
                 high: [1.0; 3],
                 triangles: 2,
+                reused: (0, 1),
                 ordinary: Vec::new(),
             },
         );

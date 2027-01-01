@@ -187,6 +187,7 @@ pub(crate) fn bake(dir: &Path, source: &str, progress: &Progress) -> Result<Kept
     let file = pool()
         .install(|| bake::pack(&model, &spec.strokes, &spec.settings, &baked))
         .bytes();
+    let reused = (baked.report.reused as u32, baked.report.sections as u32);
     drop((baked, before));
     // Opened the way a game will, before anything can name it.
     let pack = Old::open(&file).map_err(|why| format!("{source} didn't come out right: {why}"))?;
@@ -225,6 +226,7 @@ pub(crate) fn bake(dir: &Path, source: &str, progress: &Progress) -> Result<Kept
             .iter()
             .map(|part| part.triangles.len() as u64)
             .sum(),
+        reused,
         ordinary: model.kept.clone(),
     };
     let files = [(&kept.pack, &file[..]), (&kept.look, &model.look[..])];
@@ -412,6 +414,20 @@ pub(crate) fn dense_models(state: &SharedState, path: Option<String>) -> Result<
     Ok(json!({ "models": rows, "all": all, "busy": jobs.busy(), "run": run }))
 }
 
+/// Changes what streamed models may take in this project.
+pub(crate) fn set_detail(
+    state: &SharedState,
+    app: &crate::AppHandle,
+    mut detail: dense::DetailSettings,
+) -> Result<(), String> {
+    detail.normalize();
+    super::registry::write_settings_with(state, app, |settings| {
+        let mut settings = settings.clone();
+        settings.detail = detail;
+        Ok(settings)
+    })
+}
+
 /// Has the scene view say how its streamed models are doing, and colour them.
 pub(crate) fn watch_detail(
     state: &SharedState,
@@ -479,10 +495,21 @@ pub(crate) fn set_dense(
     path: String,
     on: bool,
     settings: Option<Settings>,
+    companions: Option<Vec<String>>,
     wait: bool,
 ) -> Result<Value, String> {
+    let companions = companions.map(|all| {
+        all.iter()
+            .map(|one| assets::normalize(one).filter(|one| is_model(one)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("A companion is a .glb or .gltf in this project: name its file")
+    });
+    let companions = companions.transpose()?;
     ask(state, &path, wait, |spec| {
         spec.on = on;
+        if let Some(companions) = companions {
+            spec.companions = companions;
+        }
         if let Some(settings) = settings {
             spec.settings = settings;
         }
@@ -525,7 +552,7 @@ pub(crate) fn undo_dense_edit(
         if spec.strokes.is_empty() {
             return Err("That model has no strokes to take back: make one first".into());
         }
-        let keep = count.map_or(0, |count| spec.strokes.len().saturating_sub(count));
+        let keep = spec.strokes.len().saturating_sub(count.unwrap_or(1));
         spec.strokes.truncate(keep);
         Ok(())
     })

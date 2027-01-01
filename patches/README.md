@@ -208,6 +208,13 @@ with both ordinary and positional playback. Also run the runtime's
 - bevy_pbr 0.20.1 (`shared-sun-shadows.patch`): a camera with `SharedSunShadows`
   reads the cascades another camera drew instead of drawing its own.
 
+- bevy_render 0.20.1 (`mesh-pools.patch`): meshes named in
+  `MeshAllocatorSettings::pool` go in slabs of one size, and there are never
+  more bytes of those than the limit, slabs the GPU may still be reading among
+  them. A mesh with no place there is left without one. Streamed detail counts on
+  it: without the pool, slabs double in size and its memory limit means nothing.
+  Check `cargo test -p blockloom-runtime dense` and a `--try-detail` run.
+
 ## Both eyes in one pass
 
 `stereo.patch` in bevy_render, bevy_core_pipeline and bevy_pbr 0.20.1 lets a

@@ -124,9 +124,9 @@ pub const WHYS: [(Coarse, &str); 6] = [
 pub fn say(why: Coarse) -> &'static str {
     match why {
         Coarse::Finest => "It is as fine as the model file is.",
-        Coarse::Enough => "Finer wouldn't show: its error is under the limit in Project Settings.",
+        Coarse::Enough => "Finer wouldn't show: its error is under the limit.",
         Coarse::Budget => {
-            "There is no room for more: raise Graphics memory in Project Settings, or stream fewer models near here."
+            "There is no room for more: raise Graphics memory, or stream fewer models near here."
         }
         Coarse::Loading => "Finer detail is on its way.",
         Coarse::Queued => "Finer detail is waiting for its turn to be read.",

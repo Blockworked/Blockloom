@@ -1676,6 +1676,7 @@ impl Backend {
                 arg(&args, "path")?,
                 arg(&args, "on")?,
                 arg(&args, "settings").ok().flatten(),
+                arg(&args, "companions").ok().flatten(),
                 arg(&args, "wait").unwrap_or(false),
             )?),
             "edit_dense" => to_json(commands::dense::edit_dense(
@@ -1698,6 +1699,11 @@ impl Backend {
                 state,
                 arg(&args, "path").ok().flatten(),
                 arg(&args, "wait").unwrap_or(false),
+            )?),
+            "set_detail" => to_json(commands::dense::set_detail(
+                state,
+                app,
+                arg(&args, "detail")?,
             )?),
             "watch_detail" => to_json(commands::dense::watch_detail(
                 state,

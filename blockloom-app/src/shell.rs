@@ -4418,6 +4418,11 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 required: false,
             },
             ArgSpec {
+                name: "companions",
+                ty: "asset paths (JSON array): files with the same shape that its edits change too, such as a simple one to collide with",
+                required: false,
+            },
+            ArgSpec {
                 name: "wait",
                 ty: "boolean (wait for the bake, default: off)",
                 required: false,
@@ -4461,7 +4466,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "undo-dense-edit",
         cmd: "undo_dense_edit",
         aliases: &["undo_dense_edit"],
-        summary: "Take back the last edits of a streamed model, or all of them without count.",
+        summary: "Take back the last edit of a streamed model, or the last count of them.",
         args: &[
             ArgSpec {
                 name: "path",
@@ -4497,6 +4502,17 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 required: false,
             },
         ],
+    },
+    CommandSpec {
+        name: "set-detail",
+        cmd: "set_detail",
+        aliases: &["set_detail"],
+        summary: "Set what streamed models may take together: gpu_mb and cpu_mb of memory, upload_mb a frame, and pixels of error to stay under.",
+        args: &[ArgSpec {
+            name: "detail",
+            ty: "object",
+            required: true,
+        }],
     },
     CommandSpec {
         name: "watch-detail",
