@@ -24,7 +24,8 @@ cargo run --release -p blockloom-runtime -- "$HOME/Blockloom/projects/Relativity
 ```
 
 Or open a project in the editor and press **Play**. The plugin is copied into
-the project, so the folder works on its own.
+the project. On another computer, press **Sync packages** once, under
+**Plugins**, **Installed**.
 
 **There and back**: leave Mara and a clock that agrees with yours at a
 station, go down to the hole, stay as long as you like, and come back. The
