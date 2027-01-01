@@ -1406,6 +1406,15 @@ deviations of the first implementation: `docs/plugin-adr-0001.md`.
   answers, and opening one works the history out again and compares it.
   `draw.rs` sends a mesh only when what it was drawn from changed. The editor
   preview draws the whole plan, and the Clock gallery panel checks a setup.
+  Its other half, `src/space/`, flies a ship through flat space or round one
+  fixed nonrotating hole. `river.rs`, `body.rs` and `light.rs` are the
+  spacetime, motion and light; `setup.rs` reads the space, ship, place, sight
+  and process components; `voyage.rs` holds the trip (`State`), which only
+  steps and acts change, and `view.rs` packs what one camera sees for
+  `kernels/space.wgsl`. Local processes are worked out from when they began on
+  their own clock, never stepped, so a return settles them once. It moves
+  actors with the `actor` effect and shows its sky with `backdrop`, and
+  refuses an actor whose record has a `moved_by`.
   `just relativity-plugin` stages and seals it. See its
   [README](../../plugins/relativity/README.md).
 - **Engine plugins** (tier `adapter`, Tier E in the review): a package whose

@@ -19,6 +19,9 @@ pub const MOST_ACTS: usize = 20_000;
 pub const MOST_FLIGHTS: usize = 32;
 pub const MOST_LETTERS: usize = 32;
 pub const MOST_MEETINGS: usize = 32;
+const MOST_PULSES: i64 = 120;
+/// The longest part of a step the ship goes without steering anew.
+const LONGEST: f64 = 0.05;
 /// Places on a falling body's track.
 pub const MOST_TRACK: usize = 240;
 
@@ -482,12 +485,21 @@ impl State {
         let (Some(ship), Some(spot)) = (self.ship, self.spot_of(setup, place + 1)) else {
             return false;
         };
+        if self.end_of(place + 1).is_some() {
+            return false;
+        }
         // A little more leave to drift off than to come.
         let give = if self.with[place] { 1.25 } else { 1.0 };
         (ship.x - spot.x).length() <= setup.reach * give
             && self
                 .past(setup, place)
                 .is_some_and(|v| v <= setup.slow * give)
+    }
+
+    /// When a place fell to the horizon, if it did.
+    fn end_of(&self, who: Who) -> Option<f64> {
+        let body = self.falls.get(who.checked_sub(1)?)?.as_ref()?;
+        (body.t < self.t - 1e-6).then_some(body.t)
     }
 
     pub fn own(&self, setup: &Setup, who: Who) -> Option<f64> {
@@ -566,15 +578,24 @@ impl State {
         if self.over.is_some() {
             return;
         }
-        let seconds = dt * self.pace;
+        self.step += 1;
+        // A quick pace goes in parts, or Hold would steer too coarsely.
+        let parts = (dt * self.pace / LONGEST - 1e-9).ceil().max(1.0);
+        for _ in 0..parts as usize {
+            self.go_on(setup, dt * self.pace / parts, events);
+        }
+    }
+
+    fn go_on(&mut self, setup: &Setup, seconds: f64, events: &mut Vec<Event>) {
+        if self.over.is_some() {
+            return;
+        }
         if seconds <= 0.0 {
-            // Held: a step of the game and none of the trip.
-            self.step += 1;
             return;
         }
         let (burn, weak) = self.burn(setup);
         (self.weak, self.felt) = (weak, burn.length());
-        let before = self.ship;
+        let (before, was) = (self.ship, self.t);
         if let Some(ship) = &mut self.ship {
             let counted = ship.fly(&setup.space, seconds, burn);
             self.t = ship.t;
@@ -586,7 +607,6 @@ impl State {
         } else {
             self.t += seconds;
         }
-        self.step += 1;
         for (place, fall) in self.falls.iter_mut().enumerate() {
             let Some(body) = fall else { continue };
             body.fall_to(&setup.space, self.t);
@@ -613,13 +633,16 @@ impl State {
             self.seen[place] = self.look(setup, place, guess);
             let pulse = self.pulse(setup, place);
             if pulse > self.pulses[place] {
-                if self.pulses[place] != i64::MIN && self.ship.is_some() {
-                    events.push(Event::Pulse(place));
+                // More than one can come in a step, but never this many
+                // unless it has just come into view.
+                let new = pulse.saturating_sub(self.pulses[place]);
+                if (1..=MOST_PULSES).contains(&new) {
+                    events.extend((0..new).map(|_| Event::Pulse(place)));
                 }
                 self.pulses[place] = pulse;
             }
         }
-        self.deliver(setup, before.map_or(0.0, |b| b.t), events);
+        self.deliver(setup, was, events);
         self.meet(setup, events);
         self.tell_stages(setup, events);
         if let Some(over) = self.over {
@@ -672,11 +695,19 @@ impl State {
                 continue;
             };
             let way = path(&setup.space, flight.at, to.x);
-            let Some(way) = way else {
+            let came = way.map(|way| flight.left + way.takes);
+            if self
+                .end_of(flight.to)
+                .is_some_and(|end| came.is_none_or(|came| came > end))
+            {
+                // It went in before this could reach it.
+                continue;
+            }
+            let Some(came) = came else {
                 left.push(flight);
                 continue;
             };
-            let to_go = flight.left + way.takes - self.t;
+            let to_go = came - self.t;
             if to_go > 0.0 {
                 flight.to_go = to_go;
                 left.push(flight);
@@ -819,6 +850,13 @@ impl State {
         let Some(spot) = self.spot_of(setup, from) else {
             return;
         };
+        if self.end_of(from).is_some() {
+            events.push(Event::Refused(format!(
+                "{} is past the horizon, and nothing it sends comes out: send from somewhere else",
+                setup.who(from)
+            )));
+            return;
+        }
         self.flights.push(Flight {
             from,
             to,

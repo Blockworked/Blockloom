@@ -191,6 +191,9 @@ pub(crate) struct Record {
     pub(crate) payload: Value,
     #[serde(default)]
     pub(crate) position: Option<[f32; 3]>,
+    /// What else moves the actor: physics, a character or a parent.
+    #[serde(default)]
+    pub(crate) moved_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

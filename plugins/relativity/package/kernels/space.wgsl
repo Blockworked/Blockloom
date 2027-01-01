@@ -291,9 +291,10 @@ fn meet(place: u32, source: vec3<f32>, way: vec3<f32>, long: f32, ago: f32, time
     var b = way + at.v * (time / long);
     let on = at.v - river(at.x);
     let stretch = 1.0 / sqrt(max(1.0 - dot(on, on), 1e-6));
-    if dot(at.v, at.v) > 1e-12 {
-        // In the place's own frame it isn't flattened.
-        let u = normalize(at.v);
+    if dot(on, on) > 1e-12 {
+        // In the place's own frame it isn't flattened, by its speed or by
+        // keeping still where space flows past it.
+        let u = normalize(on);
         a += u * dot(a, u) * (stretch - 1.0);
         b += u * dot(b, u) * (stretch - 1.0);
     }

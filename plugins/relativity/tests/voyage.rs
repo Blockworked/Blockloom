@@ -352,6 +352,24 @@ fn pulses_and_messages_come_as_late_as_light() {
 }
 
 #[test]
+fn places_can_write_to_each_other_with_no_ship_about() {
+    let scene =
+        Scene::flat(20.0)
+            .place("A", [0.0; 3], json!({}))
+            .place("B", [0.0, 0.0, 47.0], json!({}));
+    let mut flight = Flight::new(&scene);
+    flight.seconds(30.0);
+    flight.act(Act::Send {
+        from: 1,
+        to: 2,
+        text: "hi".into(),
+    });
+    flight.seconds(3.0);
+    let letter = &flight.voyage.state.letters[0];
+    close(letter.came - letter.sent, 2.35, 1e-9, "its way");
+}
+
+#[test]
 fn a_far_place_is_unknown_before_its_record() {
     let scene = Scene::flat(20.0)
         .ship([0.0; 3], json!({}))
@@ -400,6 +418,21 @@ fn a_falling_lamp_fades_toward_the_horizon_and_never_goes_in() {
         1e-6,
         "its own end",
     );
+    // What is sent after it never gets there, and it can't answer.
+    let sent = |flight: &mut Flight, from: usize, to: usize| {
+        flight.act(Act::Send {
+            from,
+            to,
+            text: "wait".into(),
+        });
+    };
+    sent(&mut flight, 0, 1);
+    flight.seconds(20.0);
+    let state = &flight.voyage.state;
+    assert!(state.letters.is_empty() && state.flights.is_empty());
+    sent(&mut flight, 1, 0);
+    let last = flight.events.last();
+    assert!(matches!(last, Some(Event::Refused(why)) if why.contains("past the horizon")));
     let pulses = flight
         .events
         .iter()
@@ -543,6 +576,35 @@ fn what_can_t_be_says_what_to_do() {
         Scene::new(json!({"signal_speed": -1})).ship([0.0; 3], json!({})),
         "signal speed can't be -1",
     );
+    // Gravity is counted once: nothing else may move what goes by this space.
+    let held = |mut scene: Scene, by: &str| {
+        scene.records.last_mut().unwrap()["moved_by"] = json!(by);
+        scene
+    };
+    bad(held(ship(), "physics"), "physics moves it too");
+    bad(held(ship(), "character"), "walks as a character");
+    let lamp = json!({"moves": "falls"});
+    bad(
+        held(ship().place("Lamp", [90.0, 0.0, 0.0], lamp), "parent"),
+        "hangs off another",
+    );
+    // One that stays put may stand on whatever it likes.
+    held(ship().place("P", [90.0, 0.0, 0.0], json!({})), "physics").setup();
+}
+
+#[test]
+fn a_quick_pace_steers_as_finely() {
+    let end = |pace: f64| {
+        let scene = Scene::new(json!({"signal_speed": 25, "hole_size": 12, "pace": pace}))
+            .ship([60.0, 0.0, 0.0], json!({"thrust": 120}));
+        let mut flight = Flight::new(&scene);
+        flight.act(Act::Hold);
+        flight.seconds(20.0 / pace);
+        flight.voyage.state.ship.unwrap()
+    };
+    let (one, quick) = (end(1.0), end(50.0));
+    close((one.x - quick.x).length(), 0.0, 1e-6, "where it holds");
+    close(one.own, quick.own, 1e-6, "its clock");
 }
 
 /// What a creator sees as a field's first value is what leaving it out means.

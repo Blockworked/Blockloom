@@ -646,6 +646,7 @@ pub(crate) fn records_of(
                         "schema_version": r.schema_version,
                         "payload": r.payload,
                         "position": actor.placement().position,
+                        "moved_by": actor.components.moved_by(),
                     })
                 })
         })

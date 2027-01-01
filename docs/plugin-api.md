@@ -108,7 +108,7 @@ A module answers ops the host raises:
 | --- | --- |
 | a command's or block's `op` | the command or block runs |
 | `world.preview` | an editor preview frame; optional, does not run game hooks |
-| `world.start`, `world.stop` | a run begins and ends (also a preview's start) |
+| `world.start`, `world.stop` | a run begins and ends (also a preview's start); each record has its actor's `position` and `moved_by` (`physics`, `character`, `parent` or null), so a plugin can refuse an actor something else moves |
 | `world.save`, `world.restore` | hot reload: save state before the module is replaced, restore it after |
 | `hook.<name>` | once per stage a hook names (`input`, `pre_simulation`, `fixed_simulation`, `effect_application`, `post_physics`, `render_extraction`, `presentation`) |
 | `job.<name>` | a slice of a job the plugin started |

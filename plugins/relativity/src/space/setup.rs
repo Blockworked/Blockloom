@@ -257,6 +257,17 @@ impl Reader {
         low
     }
 
+    /// Two movers would fight over the actor, and gravity would count twice.
+    fn is_free(&mut self, record: &Record, name: &str) {
+        let what = match record.moved_by.as_deref() {
+            None => return,
+            Some("physics") => "physics moves it too: take its body off or make it kinematic",
+            Some("character") => "it walks as a character too: take its controller and motor off",
+            Some(_) => "it hangs off another actor: take it off that",
+        };
+        self.say(&record.actor, format!("{name} can't fly here, {what}"));
+    }
+
     fn name(&mut self, actor: &str, what: &str, name: &str, taken: &[&str]) -> String {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 40 {
@@ -478,6 +489,7 @@ fn read_ship(setup: &mut Setup, record: &Record, reader: &mut Reader) {
     let who = record.actor.as_str();
     let part: ShipPart = reader.part(record, "The ship");
     let name = reader.name(who, "The ship", &part.name, &[]);
+    reader.is_free(record, &name);
     let (at, going) = (spot(record), v3(part.going_x, part.going_y, part.going_z));
     if inside(setup, at) {
         reader.say(
@@ -553,6 +565,9 @@ fn read_place(setup: &mut Setup, record: &Record, reader: &mut Reader) {
             who,
             format!("{name} is past the edge: move it in, or move the edge out"),
         );
+    }
+    if !matches!(moves, Moves::Set(c) if c.way == Way::Still) {
+        reader.is_free(record, &name);
     }
     setup.places.push(Place {
         actor: record.actor.clone(),
@@ -708,6 +723,13 @@ fn read_sight(setup: &mut Setup, record: &Record, reader: &mut Reader) {
         reader.number(who, "The sight's height", part.high, 0.01..=10_000.0),
         reader.number(who, "The sight's depth", part.deep, 0.01..=10_000.0),
     );
+    let place = &setup.places[on];
+    let rides =
+        !matches!(place.moves, Moves::Set(c) if c.way == Way::Still) && place.actor != record.actor;
+    // Hung off its own place it only goes where that does.
+    if (rides || !part.spots.is_empty()) && record.moved_by.as_deref() != Some("parent") {
+        reader.is_free(record, "This sight");
+    }
     setup.sights.push(Sight {
         actor: record.actor.clone(),
         name: record.actor.clone(),

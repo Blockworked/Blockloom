@@ -3,7 +3,7 @@ name = "blockloom-relativity"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "An optional clock gallery with an invented signal speed: lamps, clocks and observers on a rail, and puzzles about what was sent first and what arrived first."
+description = "Optional relativity for games: a ship whose clock counts by the way it went, in flat space or round a black hole drawn by traced light, and a gallery of clocks and signals."
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -1473,6 +1473,23 @@ impl Components {
         true
     }
 
+    /// What already moves this actor as the game runs: "physics", "character"
+    /// or "parent". A plugin that would move it too has to refuse.
+    pub fn moved_by(&self) -> Option<&'static str> {
+        use crate::physics::spec::BodyType;
+        let simulated = self
+            .rigidbody()
+            .is_some_and(|b| b.body_type == BodyType::Dynamic)
+            || self.physics().body == crate::scene::BodyKind::Dynamic;
+        if simulated {
+            Some("physics")
+        } else if self.character_motor().is_some() || self.character_controller().is_some() {
+            Some("character")
+        } else {
+            self.parent().map(|_| "parent")
+        }
+    }
+
     /// The actor this one hangs off, by id, if any.
     pub fn parent(&self) -> Option<&str> {
         match first!(self, Parent) {
@@ -1628,6 +1645,7 @@ mod tests {
                 ..Physics::default()
             },
         }));
+        assert_eq!(components.moved_by(), Some("physics"));
         assert!(!components.insert(ActorComponent::Body {
             physics: Physics {
                 body: BodyKind::Static,
@@ -1636,6 +1654,7 @@ mod tests {
         }));
         assert_eq!(components.physics().body, BodyKind::Static);
         assert_eq!(components.0.len(), 4);
+        assert_eq!(components.moved_by(), None);
     }
 
     #[test]

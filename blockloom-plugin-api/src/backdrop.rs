@@ -8,8 +8,9 @@ pub const MAX_SIDE: u32 = 4096;
 ///
 /// The buffer holds a word per pixel, rows from the top: nine bits each of
 /// red, green and blue from the lowest up, then a shared exponent in the top
-/// five, so a color is its nine bits times `2^(exponent - 24)`. The picture belongs to the view it
-/// was made for, so a camera that turned since still sees it in place.
+/// five, so a color is its nine bits times `2^(exponent - 24)`. The picture
+/// belongs to the view it was made for, so a camera that turned since still
+/// sees it in place.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Backdrop {
     pub buffer: String,

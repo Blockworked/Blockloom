@@ -577,11 +577,13 @@ relativity-plugin:
     cp target/wasm32-unknown-unknown/release/blockloom_relativity.wasm target/plugins/com.blockworked.relativity/portable/relativity.wasm
     cargo run -p blockloom-app --bin blockloom-shell -- --no-state --eval 'plugin-seal path=target/plugins/com.blockworked.relativity'
 
-# Make the relativity observatory and its plain-blocks twin as projects in
-# `folder`, which must not hold them yet.
+# Make the relativity samples as projects in `folder`, which must not hold
+# them yet: the observatory, its plain-blocks twin and the two flights.
 relativity-samples folder: relativity-plugin
     {{if os() == "windows" { "python" } else { "python3" }}} plugins/relativity/samples/observatory/setup.py '{{folder}}'
     {{if os() == "windows" { "python" } else { "python3" }}} plugins/relativity/samples/authored/setup.py '{{folder}}'
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/relativity/samples/voyage/setup.py '{{folder}}'
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/relativity/samples/freefall/setup.py '{{folder}}'
 
 # The SDK example plugin (com.example.tally) as a sealed portable package in
 # target/plugins/, ready for `plugin-install source=path:...`.
