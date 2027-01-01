@@ -466,6 +466,16 @@ An actor may carry more than one. Made by its own command rather than from defau
 | Field | Type | Default | About |
 |---|---|---|---|
 | `material` | record |  |  |
+| `material.finishes` | list of record | `[]` |  |
+| `material.finishes[].slot` | text |  | Empty targets the actor surface or all model materials. |
+| `material.finishes[].strength` | number |  |  |
+| `material.finishes[].angle` | number |  | Local XY axis, in degrees. The axis has no arrow. |
+| `material.finishes[].grain` | number |  | Blend from view/light separation to alignment across the grain. |
+| `material.finishes[].lighting` | number |  | Blend from a view ramp to a light-dependent ramp. |
+| `material.finishes[].midpoint` | number |  |  |
+| `material.finishes[].low` | text |  | Three sRGB stops. |
+| `material.finishes[].middle` | text |  |  |
+| `material.finishes[].high` | text |  |  |
 | `material.metallic` | number | `0.0` | How metallic the surface reads, 0 (plastic) to 1 (mirror). |
 | `material.roughness` | number | `0.6000000238418579` | How rough the surface reads, 0 (glossy) to 1 (matte). |
 | `material.emissive` | text | `#000000` | Emissive tint, added to the surface so it glows through bloom. |
@@ -1390,6 +1400,16 @@ Add component calls it "Captured place". 3D worlds only.
 | `fracture.cells` | whole number from 0 | `16` |  |
 | `fracture.seed` | whole number from 0 | `1` |  |
 | `fracture.interior` | record |  |  |
+| `fracture.interior.finishes` | list of record | `[]` |  |
+| `fracture.interior.finishes[].slot` | text |  | Empty targets the actor surface or all model materials. |
+| `fracture.interior.finishes[].strength` | number |  |  |
+| `fracture.interior.finishes[].angle` | number |  | Local XY axis, in degrees. The axis has no arrow. |
+| `fracture.interior.finishes[].grain` | number |  | Blend from view/light separation to alignment across the grain. |
+| `fracture.interior.finishes[].lighting` | number |  | Blend from a view ramp to a light-dependent ramp. |
+| `fracture.interior.finishes[].midpoint` | number |  |  |
+| `fracture.interior.finishes[].low` | text |  | Three sRGB stops. |
+| `fracture.interior.finishes[].middle` | text |  |  |
+| `fracture.interior.finishes[].high` | text |  |  |
 | `fracture.interior.metallic` | number | `0.0` | How metallic the surface reads, 0 (plastic) to 1 (mirror). |
 | `fracture.interior.roughness` | number | `0.6000000238418579` | How rough the surface reads, 0 (glossy) to 1 (matte). |
 | `fracture.interior.emissive` | text | `#000000` | Emissive tint, added to the surface so it glows through bloom. |
