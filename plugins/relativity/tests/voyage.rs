@@ -544,3 +544,43 @@ fn what_can_t_be_says_what_to_do() {
         "signal speed can't be -1",
     );
 }
+
+/// What a creator sees as a field's first value is what leaving it out means.
+#[test]
+fn the_fields_start_as_the_plugin_reads_them() {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../package/schemas/relativity.json")).unwrap();
+    let filled = |kind: &str, mut over: serde_json::Value| {
+        let all = schema["components"].as_array().unwrap();
+        let part = all.iter().find(|c| c["type_id"] == kind).unwrap();
+        for field in part["fields"].as_array().unwrap() {
+            let name = field["name"].as_str().unwrap();
+            if !field["default"].is_null() && over[name].is_null() {
+                over[name] = field["default"].clone();
+            }
+        }
+        over
+    };
+    let stages = json!([{"name": "a", "seconds": 1}, {"name": "b", "seconds": 1}]);
+    let build = |full: bool| {
+        let with =
+            |kind: &str, over: serde_json::Value| if full { filled(kind, over) } else { over };
+        Scene::new(with("space", json!({})))
+            .ship([100.0, 0.0, 0.0], with("ship", json!({})))
+            .add("a", "place", [90.0, 0.0, 0.0], with("place", json!({})))
+            .add(
+                "b",
+                "process",
+                [0.0; 3],
+                with("process", json!({"on": "a", "stages": stages})),
+            )
+            .add(
+                "c",
+                "sight",
+                [91.0, 0.0, 0.0],
+                with("sight", json!({"on": "a"})),
+            )
+            .setup()
+    };
+    assert_eq!(build(false), build(true));
+}

@@ -3,7 +3,7 @@
   "id": "com.blockworked.relativity",
   "name": "Relativity",
   "version": "0.1.0",
-  "description": "A clock gallery with an invented signal speed: lamps, moving observers and their clocks, and puzzles about what was sent first and what arrived first. An exhibit keeps its own beat and leaves the game's time alone.",
+  "description": "Space where light takes time and clocks follow their route: fly freely in flat space or outside a still black hole, see places as their light shows them, and let gardens, routines and machines run on local time. Also a clock gallery with puzzles about what was sent first and what arrived first. The game's own time is left alone.",
   "license": "AGPL-3.0-or-later",
   "engine": ">=0.0.1",
   "tier": "portable",
@@ -23,6 +23,7 @@
     "schemas/relativity.json"
   ],
   "capabilities": [
-    "project-storage"
+    "project-storage",
+    "gpu-compute"
   ]
 }

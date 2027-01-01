@@ -36,6 +36,8 @@ pub enum Act {
     Coast,
     /// Keep still here, or keep with the place it is at.
     Hold,
+    /// Seconds of the ship's clock for each second of the game.
+    Pace(f64),
     Take(usize),
     Send {
         from: Who,
@@ -170,6 +172,7 @@ pub enum Event {
 pub struct State {
     pub step: u64,
     pub t: f64,
+    pub pace: f64,
     pub ship: Option<Body>,
     pub drive: Drive,
     /// Whether the engine is too weak for what Hold asks of it.
@@ -239,6 +242,7 @@ impl State {
         let mut state = State {
             step: 0,
             t: 0.0,
+            pace: setup.pace,
             ship,
             drive: Drive::Hold,
             weak: false,
@@ -406,6 +410,50 @@ impl State {
         })
     }
 
+    /// Whether anything solid at another place stood in the way of this light,
+    /// following it back from where it came. Each thing is taken as round.
+    pub fn is_hidden(
+        &self,
+        setup: &Setup,
+        place: usize,
+        to: V3,
+        way: &super::light::Path,
+        takes: f64,
+    ) -> bool {
+        let space = &setup.space;
+        let (mut x, mut p, mut ago) = (to, way.comes, 0.0);
+        let rates = |x: V3, p: V3| {
+            let along = p.unit().unwrap_or(V3::ZERO);
+            (along * space.c + space.river(x), space.tide(x, p))
+        };
+        while ago < takes {
+            let r = space.radius(x).min(takes * space.c);
+            let h = (0.04 * r / space.c).clamp(takes * 1e-4, takes / 50.0);
+            let h = h.min(takes - ago);
+            let (k1, l1) = rates(x, p);
+            let (k2, l2) = rates(x - k1 * (h / 2.0), p - l1 * (h / 2.0));
+            let next = x - k2 * h;
+            for sight in &setup.sights {
+                if sight.on == place {
+                    continue;
+                }
+                let Some(spot) = self.spot_at(setup, sight.on, self.t - ago - h / 2.0) else {
+                    continue;
+                };
+                let at = spot.x + sight.offset;
+                let round = sight.size.0.iter().fold(0.0f64, |a, b| a.max(*b)) / 2.0;
+                let (from, gap) = (x - at, next - x);
+                let s = (-from.dot(gap) / gap.dot(gap).max(1e-300)).clamp(0.0, 1.0);
+                if (from + gap * s).length() < round {
+                    return true;
+                }
+            }
+            (x, p) = (next, p - l2 * h);
+            ago += h;
+        }
+        false
+    }
+
     fn pulse(&self, setup: &Setup, place: usize) -> i64 {
         let every = setup.places[place].pulse;
         match self.seen[place] {
@@ -513,7 +561,12 @@ impl State {
         if self.over.is_some() {
             return;
         }
-        let seconds = dt * setup.pace;
+        let seconds = dt * self.pace;
+        if seconds <= 0.0 {
+            // Held: a step of the game and none of the trip.
+            self.step += 1;
+            return;
+        }
         let (burn, weak) = self.burn(setup);
         (self.weak, self.felt) = (weak, burn.length());
         let before = self.ship;
@@ -703,6 +756,7 @@ impl State {
         }
         match act {
             Act::Step(_) => {}
+            Act::Pace(pace) => self.pace = *pace,
             Act::Coast => self.drive = Drive::Coast,
             Act::Hold => self.drive = Drive::Hold,
             Act::Burn { push, yaw, pitch } => {

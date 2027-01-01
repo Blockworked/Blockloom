@@ -14,7 +14,9 @@
 pub mod body;
 pub mod course;
 pub mod light;
+pub mod play;
 pub mod process;
+pub mod report;
 pub mod river;
 pub mod setup;
 pub mod vector;

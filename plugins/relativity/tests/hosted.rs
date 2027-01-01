@@ -2,6 +2,8 @@
 //! gate, inside the work limit its package declares.
 
 mod common;
+#[path = "common/scene.rs"]
+mod scene;
 
 use blockloom_plugin_api::manifest::Capability;
 use blockloom_plugin_api::manifest::{PluginManifest, PortableEntry};
@@ -9,6 +11,7 @@ use blockloom_plugin_api::schema::Contributions;
 use blockloom_plugin_host::native::default_services;
 use blockloom_plugin_host::portable::PortableModule;
 use common::Hall;
+use scene::Scene;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,7 +72,7 @@ fn load(wasm: &[u8], entry: &PortableEntry) -> PortableModule {
     PortableModule::load(
         wasm,
         entry,
-        [Capability::ProjectStorage].into(),
+        [Capability::ProjectStorage, Capability::GpuCompute].into(),
         default_services("0.0.1".into()),
     )
     .unwrap()
@@ -193,4 +196,91 @@ fn small() -> Value {
         .ask("Longer count", "clock_ahead", "Bell")
         .set("other", json!("Ferry"))
         .value()
+}
+
+/// As much as a trip may hold: eight places, half of them falling, with
+/// things to see and processes at every one.
+fn busy_space() -> Value {
+    let mut scene = Scene::hole().ship([100.0, 0.0, 0.0], json!({"thrust": 100}));
+    for i in 0..8 {
+        let (x, z) = (90.0 + 7.0 * f64::from(i), 20.0 * f64::from(i % 3));
+        let moves = ["stays", "falls", "circles", "falls"][i as usize % 4];
+        let name = format!("P{i}");
+        scene = scene.place(&name, [x, 3.0, z], json!({"moves": moves, "pulse": 1}));
+        for j in 0..3 {
+            scene = scene.add(
+                &format!("s{i}{j}"),
+                "sight",
+                [x + f64::from(j), 5.0, z],
+                json!({"on": name.to_lowercase(), "blink": 2}),
+            );
+        }
+        for (kind, seconds) in [("repeats", 3), ("makes", 2)] {
+            scene = scene.process(
+                &format!("{kind} {i}"),
+                &name.to_lowercase(),
+                json!({"kind": kind,
+                "seconds": seconds, "most": 1000000,
+                "stages": [{"name": "a", "seconds": 1}, {"name": "b", "seconds": 2}]}),
+            );
+        }
+    }
+    Value::Array(scene.records)
+}
+
+#[test]
+fn a_trip_leaves_time_for_the_game() {
+    let Some(wasm) = wasm() else { return };
+    let usual = Scene::hole()
+        .ship([240.0, 0.0, 0.0], json!({"thrust": 120}))
+        .place("Station", [240.0, 4.0, 0.0], json!({"pulse": 1}))
+        .process(
+            "Garden",
+            "station",
+            json!({"kind": "grows",
+            "stages": [{"name": "seed", "seconds": 30}, {"name": "ripe"}]}),
+        )
+        .add(
+            "plot",
+            "sight",
+            [242.0, 4.0, 0.0],
+            json!({"on": "station", "follows": "garden", "grows": true}),
+        );
+    let view = json!({"position": [239, 1, 0], "forward": [-1, 0, 0], "up": [0, 1, 0],
+        "viewport_width": 1280, "viewport_height": 720, "fov_y": 60});
+    for (size, records, most) in [
+        ("usual", Value::Array(usual.records), 3.0),
+        ("busiest", busy_space(), 40.0),
+    ] {
+        let mut plugin = load(&wasm, &entry());
+        let begun = plugin
+            .call_json("world.start", &json!({"records": records}))
+            .unwrap();
+        assert!(!begun.to_string().contains("error"), "{begun}");
+        // Half a minute first, for the tracks to fill.
+        for _ in 0..1800 {
+            plugin
+                .call_json("hook.keep_beat", &json!({"dt": 1.0 / 60.0}))
+                .unwrap();
+        }
+        let clock = std::time::Instant::now();
+        for _ in 0..120 {
+            plugin
+                .call_limited("hook.keep_beat", br#"{"dt": 0.0166666}"#, 200)
+                .unwrap();
+        }
+        let step = clock.elapsed().as_secs_f64() * 1000.0 / 120.0;
+        let clock = std::time::Instant::now();
+        let mut sent = 0;
+        for _ in 0..30 {
+            let ask = serde_json::to_vec(&json!({"view": view})).unwrap();
+            sent = plugin.call("hook.show_hall", &ask).unwrap().len();
+        }
+        let over = plugin.call_json("trip_ended", &json!({})).unwrap();
+        assert_eq!(over["value"], "", "{size} is over");
+        let draw = clock.elapsed().as_secs_f64() * 1000.0 / 30.0;
+        println!("{size}: a step {step:.2} ms, asking for a picture {draw:.2} ms, {sent} bytes");
+        assert!(sent > 5000, "{size} asked for nothing");
+        assert!(step + draw < most, "{size}: {step} {draw}");
+    }
 }

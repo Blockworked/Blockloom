@@ -22,6 +22,9 @@ use exact::{Ratio, TooFine};
 use model::{Ask, Chart, Model, Problem, What, read, read_variant, show, show_f};
 use puzzle::{Choice, Verdict, choices, wording};
 use run::{Answered, Mark, Run, Save, View, micros};
+use space::play::{self, Play};
+use space::setup;
+use space::voyage::Voyage;
 
 /// Seconds between two drawings while it runs.
 const FRAME: f64 = 1.0 / 30.0;
@@ -57,6 +60,8 @@ pub struct Relativity {
     /// The scene's records, to read again for another puzzle.
     records: Value,
     shown: draw::Shown,
+    /// A trip through space, apart from any exhibit.
+    play: Option<Box<Play>>,
 }
 
 /// Every hat with fitting names hears it, whatever actor it is on.
@@ -502,7 +507,23 @@ impl Relativity {
                 self.redraw(&mut effects)?;
             }
         }
+        self.launch(host, preview, &mut effects);
         Ok(effects)
+    }
+
+    /// Opens the scene's space, if it has one.
+    fn launch(&mut self, host: &Host, preview: bool, effects: &mut Vec<Value>) {
+        self.play = None;
+        match setup::read(&self.records) {
+            Ok(None) => {}
+            Ok(Some(_)) if preview => {}
+            Ok(Some(found)) => {
+                let mut play = Box::new(Play::new(found));
+                play.begin(host, effects);
+                self.play = Some(play);
+            }
+            Err(problems) => effects.extend(problems.iter().map(|p| trouble(&p.text))),
+        }
     }
 
     fn redraw(&mut self, effects: &mut Vec<Value>) -> Result<(), TooFine> {
@@ -807,6 +828,33 @@ impl Relativity {
     }
 }
 
+impl Relativity {
+    /// The panel's look at the scene's space: what is there, in numbers a
+    /// creator can plan with.
+    fn check_trip(&self, host: &Host, args: &Value) -> Value {
+        let found = match setup::read(&args["$project"]["records"]) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                let none = "There's no space in this scene: add a Space with signals to an actor";
+                host.info(none);
+                return json!({"ok": false, "problems": [none]});
+            }
+            Err(problems) => {
+                for problem in &problems {
+                    host.warn(&problem.text);
+                }
+                let problems: Vec<&str> = problems.iter().map(|p| p.text.as_str()).collect();
+                return json!({"ok": false, "problems": problems});
+            }
+        };
+        let lines = space::report::lines(&found);
+        for line in &lines {
+            host.info(line);
+        }
+        json!({"ok": true, "lines": lines})
+    }
+}
+
 impl Plugin for Relativity {
     fn start(_host: &Host) -> Result<Self, Error> {
         Ok(Relativity::default())
@@ -831,6 +879,11 @@ impl Plugin for Relativity {
                 {
                     left.push(trouble(err));
                 }
+                if let Some(mut play) = self.play.take()
+                    && let Err(err) = play.save_left(host)
+                {
+                    left.push(trouble(err));
+                }
                 self.stage = Stage::Empty;
                 self.shown.forget();
                 Ok(effects(left))
@@ -844,7 +897,7 @@ impl Plugin for Relativity {
                     "message": hall.message,
                 }),
                 _ => json!({"records": self.records}),
-            }})),
+            }, "trip": self.play.as_ref().map(|p| p.voyage.save(&p.setup))})),
             "world.restore" => {
                 let state = &args["state"];
                 self.records = state["records"].clone();
@@ -867,10 +920,23 @@ impl Plugin for Relativity {
                     }
                 }
                 self.redraw(&mut out).map_err(fine)?;
+                self.launch(host, false, &mut out);
+                if let Some(play) = &mut self.play
+                    && let Ok(save) = serde_json::from_value(state["trip"].clone())
+                {
+                    match Voyage::open(&play.setup, save) {
+                        Ok(voyage) => play.voyage = voyage,
+                        Err(err) => out.push(trouble(err)),
+                    }
+                }
                 Ok(effects(out))
             }
             "hook.keep_beat" => {
-                let out = self.step(host, args["dt"].as_f64().unwrap_or(0.0));
+                let dt = args["dt"].as_f64().unwrap_or(0.0);
+                let mut out = self.step(host, dt);
+                if let Some(play) = &mut self.play {
+                    play.step(host, dt, &mut out);
+                }
                 Ok(effects(out))
             }
             "hook.show_hall" => {
@@ -887,15 +953,36 @@ impl Plugin for Relativity {
                 if due {
                     self.redraw(&mut out).map_err(fine)?;
                 }
+                if let Some(play) = &mut self.play {
+                    play.draw(&args["view"], &mut out);
+                }
                 Ok(effects(out))
             }
             "check" => self.check(host, &args).map_err(fine),
+            "check_trip" => Ok(self.check_trip(host, &args)),
+            op if play::ACTIONS.contains(&op) => {
+                let mut out = Vec::new();
+                let done = match &mut self.play {
+                    Some(play) => play.act(host, op, &args, &mut out),
+                    None => Err(
+                        "There's no trip in this scene: add a Space with signals to an actor, or fix the one here".into(),
+                    ),
+                };
+                if let Err(err) = done {
+                    out.push(trouble(err));
+                }
+                Ok(effects(out))
+            }
             op if ACTIONS.contains(&op) => self.act(host, op, &args).map_err(fine),
             op => {
-                let answer = match &self.stage {
+                let trip = match &self.play {
+                    Some(play) => play.read(op, &args),
+                    None => play::nothing(op).map(Ok),
+                };
+                let answer = trip.or_else(|| match &self.stage {
                     Stage::Open(hall) => hall.read(op, &args),
                     _ => nothing(op).map(Ok),
-                };
+                });
                 match answer {
                     Some(Ok(value)) => Ok(json!({"value": value})),
                     Some(Err(err)) => Err(Error::bad_argument(err)),

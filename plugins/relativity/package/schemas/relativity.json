@@ -437,6 +437,759 @@
           }
         }
       ]
+    },
+    {
+      "type_id": "space",
+      "display_name": "Space with signals",
+      "version": 1,
+      "fields": [
+        {
+          "name": "signal_speed",
+          "type": "number",
+          "min": 0.1,
+          "max": 100000,
+          "default": 25.0,
+          "description": "How far light goes in a second. Nothing with a clock goes as fast.",
+          "ui": {
+            "label": "Signal speed",
+            "unit": "units/s"
+          }
+        },
+        {
+          "name": "model",
+          "type": "choice",
+          "options": [
+            "hole",
+            "flat"
+          ],
+          "default": "hole",
+          "description": "hole: the outside of one still, round hole, with its middle at this actor. flat: no hole and no pull.",
+          "ui": {
+            "label": "Space"
+          }
+        },
+        {
+          "name": "hole_size",
+          "type": "number",
+          "min": 0.1,
+          "max": 10000,
+          "default": 12.0,
+          "description": "From the middle to the horizon. What this covers ends there.",
+          "ui": {
+            "label": "Hole size",
+            "unit": "units",
+            "visible_when": {
+              "field": "model",
+              "equals": "hole"
+            }
+          }
+        },
+        {
+          "name": "edge",
+          "type": "number",
+          "min": 1,
+          "max": 100000,
+          "default": 2000.0,
+          "description": "As far from this actor as a trip may go.",
+          "ui": {
+            "label": "Edge",
+            "unit": "units"
+          }
+        },
+        {
+          "name": "pace",
+          "type": "number",
+          "min": 0.01,
+          "max": 100,
+          "default": 1.0,
+          "description": "Seconds of the ship's own clock for each second of the game.",
+          "ui": {
+            "label": "Pace"
+          }
+        },
+        {
+          "name": "reach",
+          "type": "number",
+          "min": 0.01,
+          "max": 1000,
+          "default": 14.0,
+          "description": "How near the ship has to be to be at a place.",
+          "ui": {
+            "label": "Reach",
+            "unit": "units",
+            "group": "Being there"
+          }
+        },
+        {
+          "name": "slow",
+          "type": "number",
+          "min": 0.001,
+          "max": 0.9,
+          "default": 0.08,
+          "description": "How slowly it has to go past it, as a share of the signal speed.",
+          "ui": {
+            "label": "Docking speed",
+            "group": "Being there"
+          }
+        },
+        {
+          "name": "keeps",
+          "type": "number",
+          "min": 1,
+          "max": 3600,
+          "default": 120.0,
+          "description": "How much of a falling body's track is kept. Light from before it can't be shown.",
+          "ui": {
+            "label": "Record keeps",
+            "unit": "s",
+            "group": "Being there"
+          }
+        },
+        {
+          "name": "shown",
+          "type": "bool",
+          "default": true,
+          "description": "Draws what the light that gets here shows, where the scene's sky would be. Needs a GPU that takes compute work.",
+          "ui": {
+            "label": "Draws the sky",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "rows",
+          "type": "number",
+          "min": 36,
+          "max": 1440,
+          "default": 360.0,
+          "description": "How many rows it is worked out in. More is sharper and slower.",
+          "ui": {
+            "label": "Picture rows",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "bright",
+          "type": "number",
+          "min": 0,
+          "max": 1000000,
+          "default": 4000.0,
+          "description": "What a lit white surface gives.",
+          "ui": {
+            "label": "Brightness",
+            "unit": "nits",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "even",
+          "type": "bool",
+          "default": true,
+          "description": "Light that comes quicker keeps its shift in color but not its extra brightness. Off for the whole effect.",
+          "ui": {
+            "label": "Evens bright light",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "stars",
+          "type": "number",
+          "min": 0,
+          "max": 10,
+          "default": 1.0,
+          "description": "How bright the far sky is.",
+          "ui": {
+            "label": "Stars",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "grid",
+          "type": "bool",
+          "default": false,
+          "description": "Draws a line every 15 degrees on the far sky.",
+          "ui": {
+            "label": "Sky lines",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "seed",
+          "type": "number",
+          "min": 0,
+          "max": 9999,
+          "default": 1.0,
+          "description": "Another number gives other stars.",
+          "ui": {
+            "label": "Sky number",
+            "group": "Picture"
+          }
+        },
+        {
+          "name": "save",
+          "type": "choice",
+          "options": [
+            "off",
+            "auto"
+          ],
+          "default": "off",
+          "description": "auto saves as it goes and opens where it was left.",
+          "ui": {
+            "label": "Saving",
+            "group": "Saving"
+          }
+        },
+        {
+          "name": "slot",
+          "type": "text",
+          "max_len": 40,
+          "default": "voyage",
+          "description": "The name its saves go under.",
+          "ui": {
+            "label": "Slot",
+            "group": "Saving"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "ship",
+      "display_name": "Flown ship",
+      "version": 1,
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "max_len": 40,
+          "default": "Ship",
+          "description": "What blocks call it.",
+          "ui": {
+            "label": "Name"
+          }
+        },
+        {
+          "name": "thrust",
+          "type": "number",
+          "min": 0,
+          "max": 1000000,
+          "default": 60.0,
+          "description": "The most its engine gives, as its crew feels it.",
+          "ui": {
+            "label": "Thrust",
+            "unit": "units/s2"
+          }
+        },
+        {
+          "name": "yaw",
+          "type": "number",
+          "min": -360,
+          "max": 360,
+          "default": 0.0,
+          "description": "Which way it faces first, in degrees round the up axis.",
+          "ui": {
+            "label": "Faces",
+            "unit": "deg"
+          }
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "min": -90,
+          "max": 90,
+          "default": 0.0,
+          "description": "How far up it faces first.",
+          "ui": {
+            "label": "Looks up",
+            "unit": "deg"
+          }
+        },
+        {
+          "name": "going_x",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "description": "Its velocity at the start, past someone who holds still there.",
+          "ui": {
+            "label": "Starts going x",
+            "unit": "units/s",
+            "group": "Start"
+          }
+        },
+        {
+          "name": "going_y",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "ui": {
+            "label": "Starts going y",
+            "unit": "units/s",
+            "group": "Start"
+          }
+        },
+        {
+          "name": "going_z",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "ui": {
+            "label": "Starts going z",
+            "unit": "units/s",
+            "group": "Start"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "place",
+      "display_name": "Place with a clock",
+      "version": 1,
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "max_len": 40,
+          "default": "Station",
+          "description": "What blocks call it.",
+          "ui": {
+            "label": "Name"
+          }
+        },
+        {
+          "name": "moves",
+          "type": "choice",
+          "options": [
+            "stays",
+            "circles",
+            "falls"
+          ],
+          "default": "stays",
+          "description": "stays: held still. circles: goes round the Space actor. falls: let go at the start.",
+          "ui": {
+            "label": "Moves"
+          }
+        },
+        {
+          "name": "round",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "description": "Seconds for a round. 0 circles the hole freely.",
+          "ui": {
+            "label": "Round takes",
+            "unit": "s",
+            "visible_when": {
+              "field": "moves",
+              "equals": "circles"
+            }
+          }
+        },
+        {
+          "name": "axle",
+          "type": "choice",
+          "options": [
+            "y",
+            "x",
+            "z"
+          ],
+          "default": "y",
+          "description": "The axis it circles about.",
+          "ui": {
+            "label": "Goes round",
+            "visible_when": {
+              "field": "moves",
+              "equals": "circles"
+            }
+          }
+        },
+        {
+          "name": "falls_x",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "description": "Its velocity as it is let go, past someone who holds still there.",
+          "ui": {
+            "label": "Let go at x",
+            "unit": "units/s",
+            "visible_when": {
+              "field": "moves",
+              "equals": "falls"
+            }
+          }
+        },
+        {
+          "name": "falls_y",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "ui": {
+            "label": "Let go at y",
+            "unit": "units/s",
+            "visible_when": {
+              "field": "moves",
+              "equals": "falls"
+            }
+          }
+        },
+        {
+          "name": "falls_z",
+          "type": "number",
+          "min": -100000,
+          "max": 100000,
+          "default": 0.0,
+          "ui": {
+            "label": "Let go at z",
+            "unit": "units/s",
+            "visible_when": {
+              "field": "moves",
+              "equals": "falls"
+            }
+          }
+        },
+        {
+          "name": "known",
+          "type": "number",
+          "min": 0,
+          "max": 100000,
+          "default": 60.0,
+          "description": "Seconds before the start that it was already there, as it stood. Light from before that shows as no record.",
+          "ui": {
+            "label": "There since",
+            "unit": "s",
+            "group": "Signals"
+          }
+        },
+        {
+          "name": "pulse",
+          "type": "number",
+          "min": 0,
+          "max": 3600,
+          "default": 0.0,
+          "description": "Seconds of its own clock between pulses, 0 for none.",
+          "ui": {
+            "label": "Pulse every",
+            "unit": "s",
+            "group": "Signals"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "sight",
+      "display_name": "Seen from afar",
+      "version": 1,
+      "fields": [
+        {
+          "name": "on",
+          "type": "actor",
+          "description": "The Place with a clock this is part of. Empty for this actor's own.",
+          "ui": {
+            "label": "At"
+          }
+        },
+        {
+          "name": "shape",
+          "type": "choice",
+          "options": [
+            "ball",
+            "box",
+            "ring"
+          ],
+          "default": "ball",
+          "description": "What light from far away shows in place of the actor.",
+          "ui": {
+            "label": "Shape"
+          }
+        },
+        {
+          "name": "wide",
+          "type": "number",
+          "min": 0.01,
+          "max": 10000,
+          "default": 2.0,
+          "ui": {
+            "label": "Width",
+            "unit": "units"
+          }
+        },
+        {
+          "name": "high",
+          "type": "number",
+          "min": 0.01,
+          "max": 10000,
+          "default": 2.0,
+          "ui": {
+            "label": "Height",
+            "unit": "units"
+          }
+        },
+        {
+          "name": "deep",
+          "type": "number",
+          "min": 0.01,
+          "max": 10000,
+          "default": 2.0,
+          "ui": {
+            "label": "Depth",
+            "unit": "units"
+          }
+        },
+        {
+          "name": "axis",
+          "type": "choice",
+          "options": [
+            "y",
+            "x",
+            "z"
+          ],
+          "default": "y",
+          "description": "Which way a ring faces.",
+          "ui": {
+            "label": "Faces",
+            "visible_when": {
+              "field": "shape",
+              "equals": "ring"
+            }
+          }
+        },
+        {
+          "name": "color",
+          "type": "color",
+          "default": "#D8DEE9",
+          "ui": {
+            "label": "Color"
+          }
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "min": 0,
+          "max": 1000,
+          "default": 1.0,
+          "description": "How much brighter than paint it is.",
+          "ui": {
+            "label": "Glow"
+          }
+        },
+        {
+          "name": "stripes",
+          "type": "bool",
+          "default": false,
+          "description": "Dark checks, to tell its sides apart.",
+          "ui": {
+            "label": "Checks"
+          }
+        },
+        {
+          "name": "blink",
+          "type": "number",
+          "min": 0,
+          "max": 3600,
+          "default": 0.0,
+          "description": "Seconds of its place's clock for one blink, 0 for steady.",
+          "ui": {
+            "label": "Blinks every",
+            "unit": "s",
+            "group": "Changes"
+          }
+        },
+        {
+          "name": "lit",
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "default": 0.3,
+          "description": "How much of each blink it is lit for.",
+          "ui": {
+            "label": "Lit share",
+            "group": "Changes"
+          }
+        },
+        {
+          "name": "follows",
+          "type": "actor",
+          "description": "The actor with the local process it shows.",
+          "ui": {
+            "label": "Follows",
+            "group": "Changes"
+          }
+        },
+        {
+          "name": "grows",
+          "type": "bool",
+          "default": false,
+          "description": "Small at the first stage and whole at the last.",
+          "ui": {
+            "label": "Grows with it",
+            "group": "Changes"
+          }
+        },
+        {
+          "name": "colors",
+          "type": "list",
+          "max_len": 8,
+          "item": {
+            "type": "color"
+          },
+          "default": [],
+          "description": "Its color at each stage.",
+          "ui": {
+            "label": "Stage colors",
+            "group": "Changes"
+          }
+        },
+        {
+          "name": "spots",
+          "type": "list",
+          "max_len": 8,
+          "item": {
+            "type": "struct",
+            "fields": [
+              {
+                "name": "x",
+                "type": "number",
+                "default": 0.0,
+                "ui": {
+                  "label": "x"
+                }
+              },
+              {
+                "name": "y",
+                "type": "number",
+                "default": 0.0,
+                "ui": {
+                  "label": "y"
+                }
+              },
+              {
+                "name": "z",
+                "type": "number",
+                "default": 0.0,
+                "ui": {
+                  "label": "z"
+                }
+              }
+            ]
+          },
+          "default": [],
+          "description": "Where it goes at each stage, from where it stands.",
+          "ui": {
+            "label": "Stage spots",
+            "group": "Changes"
+          }
+        },
+        {
+          "name": "swaps",
+          "type": "bool",
+          "default": true,
+          "description": "Hides the actor while the ship is away, so only its light is seen.",
+          "ui": {
+            "label": "Swaps with the actor"
+          }
+        }
+      ]
+    },
+    {
+      "type_id": "process",
+      "display_name": "Runs on local time",
+      "version": 1,
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "max_len": 40,
+          "default": "Garden",
+          "description": "What blocks call it.",
+          "ui": {
+            "label": "Name"
+          }
+        },
+        {
+          "name": "on",
+          "type": "actor",
+          "description": "The place, or the ship, whose clock it goes by. Empty for this actor's own.",
+          "ui": {
+            "label": "Clock of"
+          }
+        },
+        {
+          "name": "kind",
+          "type": "choice",
+          "options": [
+            "grows",
+            "repeats",
+            "drains",
+            "makes"
+          ],
+          "default": "grows",
+          "description": "grows: through its stages once, until collected. repeats: round its stages, such as someone's day. drains: runs down until charged. makes: one thing after another until full.",
+          "ui": {
+            "label": "Does"
+          }
+        },
+        {
+          "name": "stages",
+          "type": "list",
+          "max_len": 8,
+          "item": {
+            "type": "struct",
+            "fields": [
+              {
+                "name": "name",
+                "type": "text",
+                "max_len": 40,
+                "default": "stage",
+                "ui": {
+                  "label": "Name"
+                }
+              },
+              {
+                "name": "seconds",
+                "type": "number",
+                "min": 0,
+                "max": 1000000,
+                "default": 20.0,
+                "description": "Of its own clock.",
+                "ui": {
+                  "label": "Seconds"
+                }
+              }
+            ]
+          },
+          "default": [],
+          "description": "In order. The last stage of something that grows stays.",
+          "ui": {
+            "label": "Stages"
+          }
+        },
+        {
+          "name": "seconds",
+          "type": "number",
+          "min": 0.1,
+          "max": 1000000,
+          "default": 60.0,
+          "description": "How long it lasts from full, or takes to make one.",
+          "ui": {
+            "label": "Seconds",
+            "unit": "s"
+          }
+        },
+        {
+          "name": "most",
+          "type": "number",
+          "min": 1,
+          "max": 1000000,
+          "default": 10.0,
+          "description": "The most it holds.",
+          "ui": {
+            "label": "Holds"
+          }
+        }
+      ]
     }
   ],
   "commands": [
@@ -899,6 +1652,616 @@
       "action": {
         "do": "module",
         "op": "check"
+      }
+    },
+    {
+      "name": "ship_fly",
+      "summary": "Burns that share of the ship's thrust, the way it faces, until told otherwise.",
+      "args": [
+        {
+          "name": "ahead",
+          "type": "number",
+          "default": 1,
+          "min": -1,
+          "max": 1
+        },
+        {
+          "name": "right",
+          "type": "number",
+          "default": 0,
+          "min": -1,
+          "max": 1
+        },
+        {
+          "name": "up",
+          "type": "number",
+          "default": 0,
+          "min": -1,
+          "max": 1
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "ship_fly"
+      }
+    },
+    {
+      "name": "ship_coast",
+      "summary": "Engine off. It falls as the hole has it, and feels nothing.",
+      "action": {
+        "do": "module",
+        "op": "ship_coast"
+      }
+    },
+    {
+      "name": "ship_hold",
+      "summary": "Brakes, then burns just enough to stay, or to keep with the place it is at. Too near the hole for its thrust, it falls.",
+      "action": {
+        "do": "module",
+        "op": "ship_hold"
+      }
+    },
+    {
+      "name": "ship_point",
+      "summary": "In degrees. Facing changes nothing until it burns.",
+      "args": [
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0,
+          "min": -360,
+          "max": 360
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "default": 0,
+          "min": -90,
+          "max": 90
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "ship_point"
+      }
+    },
+    {
+      "name": "ship_turn",
+      "summary": "In degrees.",
+      "args": [
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0,
+          "min": -360,
+          "max": 360
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "default": 0,
+          "min": -180,
+          "max": 180
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "ship_turn"
+      }
+    },
+    {
+      "name": "take_from",
+      "summary": "Takes what is ready, or charges it. Only works there, not from a picture of it.",
+      "args": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "take_from"
+      }
+    },
+    {
+      "name": "send_signal",
+      "summary": "Goes at signal speed. Empty is the ship.",
+      "args": [
+        {
+          "name": "text",
+          "type": "text",
+          "default": "Hello"
+        },
+        {
+          "name": "from",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "to",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "send_signal"
+      }
+    },
+    {
+      "name": "trip_pace",
+      "summary": "Seconds of the ship's clock for each second of the game. 0 holds the trip.",
+      "args": [
+        {
+          "name": "pace",
+          "type": "number",
+          "default": 1,
+          "min": 0,
+          "max": 100
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "trip_pace"
+      }
+    },
+    {
+      "name": "trip_restart",
+      "summary": "Everything back to the start.",
+      "action": {
+        "do": "module",
+        "op": "trip_restart"
+      }
+    },
+    {
+      "name": "trip_save",
+      "summary": "Every clock, process, message and place. Empty for the space's own slot.",
+      "args": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "trip_save"
+      }
+    },
+    {
+      "name": "trip_load",
+      "summary": "Goes on exactly from the save, and refuses one that was changed.",
+      "args": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "trip_load"
+      }
+    },
+    {
+      "name": "trip_erase",
+      "summary": "Removes a save.",
+      "args": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "trip_erase"
+      }
+    },
+    {
+      "name": "trip_replay",
+      "summary": "Plays what was done again from the start. It changes nothing.",
+      "action": {
+        "do": "module",
+        "op": "trip_replay"
+      }
+    },
+    {
+      "name": "trip_end_replay",
+      "summary": "Back to the trip as it stands.",
+      "action": {
+        "do": "module",
+        "op": "trip_end_replay"
+      }
+    },
+    {
+      "name": "view_from",
+      "summary": "Whose motion the picture is drawn for. Changes only what is shown. Put the camera there yourself.",
+      "args": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "view_from"
+      }
+    },
+    {
+      "name": "own_clock",
+      "summary": "What its own clock reads on the map's present. From afar nobody can see it yet. Empty is the ship.",
+      "args": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "own_clock"
+      }
+    },
+    {
+      "name": "clock_in_light",
+      "summary": "What the light that gets to the ship now shows. 0 when there is none: ask whether it can be seen.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "clock_in_light"
+      }
+    },
+    {
+      "name": "can_see",
+      "summary": "Whether its record goes back far enough and nothing is in between.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "can_see"
+      }
+    },
+    {
+      "name": "light_state",
+      "summary": "clear, behind something or no record.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "light_state"
+      }
+    },
+    {
+      "name": "light_age",
+      "summary": "Seconds of the map's time it was on its way.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "light_age"
+      }
+    },
+    {
+      "name": "light_shift",
+      "summary": "How much quicker its color and its beat come than they left: over 1 is bluer, under 1 redder.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "light_shift"
+      }
+    },
+    {
+      "name": "clock_rate",
+      "summary": "What it counts for each second of a still clock far away.",
+      "args": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "clock_rate"
+      }
+    },
+    {
+      "name": "is_with",
+      "summary": "Near enough and slow enough to do things there.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "is_with"
+      }
+    },
+    {
+      "name": "distance_to",
+      "summary": "On the map, at its present.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "distance_to"
+      }
+    },
+    {
+      "name": "ship_depth",
+      "summary": "Its distance from the middle over the hole's size. 1 is the horizon.",
+      "action": {
+        "do": "module",
+        "op": "ship_depth"
+      }
+    },
+    {
+      "name": "ship_speed",
+      "summary": "Past someone holding still there, as a share of the signal speed.",
+      "action": {
+        "do": "module",
+        "op": "ship_speed"
+      }
+    },
+    {
+      "name": "ship_weight",
+      "summary": "How hard the engine presses the crew. 0 in a fall.",
+      "action": {
+        "do": "module",
+        "op": "ship_weight"
+      }
+    },
+    {
+      "name": "ship_yaw",
+      "summary": "In degrees.",
+      "action": {
+        "do": "module",
+        "op": "ship_yaw"
+      }
+    },
+    {
+      "name": "ship_pitch",
+      "summary": "In degrees.",
+      "action": {
+        "do": "module",
+        "op": "ship_pitch"
+      }
+    },
+    {
+      "name": "ship_doing",
+      "summary": "holding, burning, falling free, too weak to hold, horizon or edge.",
+      "action": {
+        "do": "module",
+        "op": "ship_doing"
+      }
+    },
+    {
+      "name": "stage_of",
+      "summary": "Where it stands by its own clock.",
+      "args": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "stage_of"
+      }
+    },
+    {
+      "name": "stage_seen",
+      "summary": "Where it stood when the light that gets to the ship now left.",
+      "args": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "stage_seen"
+      }
+    },
+    {
+      "name": "amount_in",
+      "summary": "Things made, charge left, or 1 for something ripe.",
+      "args": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "amount_in"
+      }
+    },
+    {
+      "name": "part_of",
+      "summary": "How far through its stage, 0 to 1.",
+      "args": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "part_of"
+      }
+    },
+    {
+      "name": "taken_from",
+      "summary": "In all, on this trip.",
+      "args": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "taken_from"
+      }
+    },
+    {
+      "name": "last_signal",
+      "summary": "Empty when none has come.",
+      "args": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "last_signal"
+      }
+    },
+    {
+      "name": "clock_gap",
+      "summary": "How much more its clock counted than the ship's, from parting to the last return.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "clock_gap"
+      }
+    },
+    {
+      "name": "why_clocks",
+      "summary": "The last return there in words, from the way that was flown.",
+      "args": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "why_clocks"
+      }
+    },
+    {
+      "name": "map_time",
+      "summary": "The one order everything happens in. Nobody's clock, unless they fell from rest far away.",
+      "action": {
+        "do": "module",
+        "op": "map_time"
+      }
+    },
+    {
+      "name": "trip_ended",
+      "summary": "horizon or edge, empty while it goes on.",
+      "action": {
+        "do": "module",
+        "op": "trip_ended"
+      }
+    },
+    {
+      "name": "trip_message",
+      "summary": "The last thing it had to say, such as why something can't be done.",
+      "action": {
+        "do": "module",
+        "op": "trip_message"
+      }
+    },
+    {
+      "name": "trip_replaying",
+      "summary": "Whether a replay is on show.",
+      "action": {
+        "do": "module",
+        "op": "trip_replaying"
+      }
+    },
+    {
+      "name": "viewed_from",
+      "summary": "Whose motion the picture is drawn for.",
+      "action": {
+        "do": "module",
+        "op": "viewed_from"
+      }
+    },
+    {
+      "name": "trip_mark",
+      "summary": "Short text that changes when any number of the trip does, for tests.",
+      "action": {
+        "do": "module",
+        "op": "trip_mark"
+      }
+    },
+    {
+      "name": "body_sample",
+      "summary": "Its stable id, frame, time, position, velocity and who pulls on it, as JSON for other systems.",
+      "args": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "action": {
+        "do": "module",
+        "op": "body_sample"
+      }
+    },
+    {
+      "name": "check_trip",
+      "summary": "Check the space in this scene: how deep the ship can hold still, how every clock runs and how long light takes.",
+      "action": {
+        "do": "module",
+        "op": "check_trip"
       }
     }
   ],
@@ -1547,6 +2910,850 @@
         }
       ],
       "event": "opened"
+    },
+    {
+      "type_id": "ship_fly",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "fly {ahead} ahead {right} right {up} up",
+      "slots": [
+        {
+          "name": "ahead",
+          "type": "number",
+          "default": 1,
+          "min": -1,
+          "max": 1
+        },
+        {
+          "name": "right",
+          "type": "number",
+          "default": 0,
+          "min": -1,
+          "max": 1
+        },
+        {
+          "name": "up",
+          "type": "number",
+          "default": 0,
+          "min": -1,
+          "max": 1
+        }
+      ],
+      "command": "ship_fly",
+      "help": "Burns that share of the ship's thrust, the way it faces, until told otherwise."
+    },
+    {
+      "type_id": "ship_coast",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "let the ship fall free",
+      "command": "ship_coast",
+      "help": "Engine off. It falls as the hole has it, and feels nothing."
+    },
+    {
+      "type_id": "ship_hold",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "hold the ship still",
+      "command": "ship_hold",
+      "help": "Brakes, then burns just enough to stay, or to keep with the place it is at. Too near the hole for its thrust, it falls."
+    },
+    {
+      "type_id": "ship_point",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "point the ship at yaw {yaw} pitch {pitch}",
+      "slots": [
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0,
+          "min": -360,
+          "max": 360
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "default": 0,
+          "min": -90,
+          "max": 90
+        }
+      ],
+      "command": "ship_point",
+      "help": "In degrees. Facing changes nothing until it burns."
+    },
+    {
+      "type_id": "ship_turn",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "turn the ship by yaw {yaw} pitch {pitch}",
+      "slots": [
+        {
+          "name": "yaw",
+          "type": "number",
+          "default": 0,
+          "min": -360,
+          "max": 360
+        },
+        {
+          "name": "pitch",
+          "type": "number",
+          "default": 0,
+          "min": -180,
+          "max": 180
+        }
+      ],
+      "command": "ship_turn",
+      "help": "In degrees."
+    },
+    {
+      "type_id": "take_from",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "collect from {process}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "take_from",
+      "help": "Takes what is ready, or charges it. Only works there, not from a picture of it."
+    },
+    {
+      "type_id": "send_signal",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "send {text} from {from} to {to}",
+      "slots": [
+        {
+          "name": "text",
+          "type": "text",
+          "default": "Hello"
+        },
+        {
+          "name": "from",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "to",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "send_signal",
+      "help": "Goes at signal speed. Empty is the ship."
+    },
+    {
+      "type_id": "trip_pace",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "set the trip's pace to {pace}",
+      "slots": [
+        {
+          "name": "pace",
+          "type": "number",
+          "default": 1,
+          "min": 0,
+          "max": 100
+        }
+      ],
+      "command": "trip_pace",
+      "help": "Seconds of the ship's clock for each second of the game. 0 holds the trip."
+    },
+    {
+      "type_id": "trip_restart",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "start the trip again",
+      "command": "trip_restart",
+      "help": "Everything back to the start."
+    },
+    {
+      "type_id": "trip_save",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "save the trip to {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "trip_save",
+      "help": "Every clock, process, message and place. Empty for the space's own slot."
+    },
+    {
+      "type_id": "trip_load",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "open the trip from {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "trip_load",
+      "help": "Goes on exactly from the save, and refuses one that was changed."
+    },
+    {
+      "type_id": "trip_erase",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "erase the trip in {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "trip_erase",
+      "help": "Removes a save."
+    },
+    {
+      "type_id": "trip_replay",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "replay the trip",
+      "command": "trip_replay",
+      "help": "Plays what was done again from the start. It changes nothing."
+    },
+    {
+      "type_id": "trip_end_replay",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "leave the trip's replay",
+      "command": "trip_end_replay",
+      "help": "Back to the trip as it stands."
+    },
+    {
+      "type_id": "view_from",
+      "kind": "statement",
+      "category": "Space and clocks",
+      "label": "see the sky from {who}",
+      "slots": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "command": "view_from",
+      "help": "Whose motion the picture is drawn for. Changes only what is shown. Put the camera there yourself."
+    },
+    {
+      "type_id": "own_clock",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "clock of {who}",
+      "slots": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "own_clock",
+      "help": "What its own clock reads on the map's present. From afar nobody can see it yet. Empty is the ship."
+    },
+    {
+      "type_id": "clock_in_light",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "clock of {place} in its light",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "clock_in_light",
+      "help": "What the light that gets to the ship now shows. 0 when there is none: ask whether it can be seen."
+    },
+    {
+      "type_id": "can_see",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "light of {place} reaches the ship",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "bool"
+      },
+      "command": "can_see",
+      "help": "Whether its record goes back far enough and nothing is in between."
+    },
+    {
+      "type_id": "light_state",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "view of {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "light_state",
+      "help": "clear, behind something or no record."
+    },
+    {
+      "type_id": "light_age",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "age of the light of {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "light_age",
+      "help": "Seconds of the map's time it was on its way."
+    },
+    {
+      "type_id": "light_shift",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "light shift of {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "light_shift",
+      "help": "How much quicker its color and its beat come than they left: over 1 is bluer, under 1 redder."
+    },
+    {
+      "type_id": "clock_rate",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "pace of the clock of {who}",
+      "slots": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "clock_rate",
+      "help": "What it counts for each second of a still clock far away."
+    },
+    {
+      "type_id": "is_with",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "ship is at {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "bool"
+      },
+      "command": "is_with",
+      "help": "Near enough and slow enough to do things there."
+    },
+    {
+      "type_id": "distance_to",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "distance to {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "distance_to",
+      "help": "On the map, at its present."
+    },
+    {
+      "type_id": "ship_depth",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "depth of the ship",
+      "returns": {
+        "type": "number"
+      },
+      "command": "ship_depth",
+      "help": "Its distance from the middle over the hole's size. 1 is the horizon."
+    },
+    {
+      "type_id": "ship_speed",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "speed of the ship",
+      "returns": {
+        "type": "number"
+      },
+      "command": "ship_speed",
+      "help": "Past someone holding still there, as a share of the signal speed."
+    },
+    {
+      "type_id": "ship_weight",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "weight aboard",
+      "returns": {
+        "type": "number"
+      },
+      "command": "ship_weight",
+      "help": "How hard the engine presses the crew. 0 in a fall."
+    },
+    {
+      "type_id": "ship_yaw",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "yaw of the ship",
+      "returns": {
+        "type": "number"
+      },
+      "command": "ship_yaw",
+      "help": "In degrees."
+    },
+    {
+      "type_id": "ship_pitch",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "pitch of the ship",
+      "returns": {
+        "type": "number"
+      },
+      "command": "ship_pitch",
+      "help": "In degrees."
+    },
+    {
+      "type_id": "ship_doing",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "what the ship does",
+      "returns": {
+        "type": "text"
+      },
+      "command": "ship_doing",
+      "help": "holding, burning, falling free, too weak to hold, horizon or edge."
+    },
+    {
+      "type_id": "stage_of",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "stage of {process}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "stage_of",
+      "help": "Where it stands by its own clock."
+    },
+    {
+      "type_id": "stage_seen",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "stage of {process} in its light",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "stage_seen",
+      "help": "Where it stood when the light that gets to the ship now left."
+    },
+    {
+      "type_id": "amount_in",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "amount in {process}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "amount_in",
+      "help": "Things made, charge left, or 1 for something ripe."
+    },
+    {
+      "type_id": "part_of",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "part done of {process}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "part_of",
+      "help": "How far through its stage, 0 to 1."
+    },
+    {
+      "type_id": "taken_from",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "collected from {process}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "taken_from",
+      "help": "In all, on this trip."
+    },
+    {
+      "type_id": "last_signal",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "last message to {who}",
+      "slots": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "last_signal",
+      "help": "Empty when none has come."
+    },
+    {
+      "type_id": "clock_gap",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "clock gap at {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "number"
+      },
+      "command": "clock_gap",
+      "help": "How much more its clock counted than the ship's, from parting to the last return."
+    },
+    {
+      "type_id": "why_clocks",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "why clocks differ at {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "why_clocks",
+      "help": "The last return there in words, from the way that was flown."
+    },
+    {
+      "type_id": "map_time",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "map time",
+      "returns": {
+        "type": "number"
+      },
+      "command": "map_time",
+      "help": "The one order everything happens in. Nobody's clock, unless they fell from rest far away."
+    },
+    {
+      "type_id": "trip_ended",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "how the trip ended",
+      "returns": {
+        "type": "text"
+      },
+      "command": "trip_ended",
+      "help": "horizon or edge, empty while it goes on."
+    },
+    {
+      "type_id": "trip_message",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "trip message",
+      "returns": {
+        "type": "text"
+      },
+      "command": "trip_message",
+      "help": "The last thing it had to say, such as why something can't be done."
+    },
+    {
+      "type_id": "trip_replaying",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "trip is replaying",
+      "returns": {
+        "type": "bool"
+      },
+      "command": "trip_replaying",
+      "help": "Whether a replay is on show."
+    },
+    {
+      "type_id": "viewed_from",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "sky seen from",
+      "returns": {
+        "type": "text"
+      },
+      "command": "viewed_from",
+      "help": "Whose motion the picture is drawn for."
+    },
+    {
+      "type_id": "trip_mark",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "mark of the trip",
+      "returns": {
+        "type": "text"
+      },
+      "command": "trip_mark",
+      "help": "Short text that changes when any number of the trip does, for tests."
+    },
+    {
+      "type_id": "body_sample",
+      "kind": "reporter",
+      "category": "Space and clocks",
+      "label": "body sample of {who}",
+      "slots": [
+        {
+          "name": "who",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "returns": {
+        "type": "text"
+      },
+      "command": "body_sample",
+      "help": "Its stable id, frame, time, position, velocity and who pulls on it, as JSON for other systems."
+    },
+    {
+      "type_id": "when_ship_met",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the ship comes to {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "ship_met",
+      "help": "Near and slow enough. What went on there meanwhile has been settled."
+    },
+    {
+      "type_id": "when_ship_left",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the ship leaves {place}",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "ship_left"
+    },
+    {
+      "type_id": "when_stage",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when {process} is {stage}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "name": "stage",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "stage",
+      "help": "While the ship is there. Coming back tells only the stage it is at, once."
+    },
+    {
+      "type_id": "when_taken",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when something is collected from {process}",
+      "slots": [
+        {
+          "name": "process",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "taken",
+      "help": "Once for each time it is collected."
+    },
+    {
+      "type_id": "when_signal",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when a message reaches {to}",
+      "slots": [
+        {
+          "name": "to",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "signal",
+      "help": "At the receiver, when it gets there."
+    },
+    {
+      "type_id": "when_pulse",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when a pulse of {place} reaches the ship",
+      "slots": [
+        {
+          "name": "place",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "pulse",
+      "help": "As its light comes, quicker or slower than it was sent."
+    },
+    {
+      "type_id": "when_trip_ended",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the trip ends at {reason}",
+      "slots": [
+        {
+          "name": "reason",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "trip_ended",
+      "help": "horizon or edge. Empty for both."
+    },
+    {
+      "type_id": "when_trip_refused",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the trip refuses something",
+      "event": "trip_refused",
+      "help": "The trip message says why."
+    },
+    {
+      "type_id": "when_trip_replayed",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the trip's replay is over",
+      "event": "trip_replayed"
+    },
+    {
+      "type_id": "when_trip_saved",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the trip is saved to {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "trip_saved"
+    },
+    {
+      "type_id": "when_trip_opened",
+      "kind": "hat",
+      "category": "Space and clocks",
+      "label": "when the trip is opened from {slot}",
+      "slots": [
+        {
+          "name": "slot",
+          "type": "text",
+          "default": ""
+        }
+      ],
+      "event": "trip_opened"
     }
   ],
   "hooks": [
@@ -1557,28 +3764,6 @@
     {
       "name": "show_hall",
       "stage": "presentation"
-    }
-  ],
-  "panels": [
-    {
-      "name": "gallery",
-      "title": "Clock gallery",
-      "description": "Checks the exhibit in the open scene.",
-      "items": [
-        {
-          "kind": "text",
-          "text": "Put Relativity exhibit on one actor, then Signal lamp, Observer and Signal question on others. An actor's place left or right of the exhibit is its place on the rail. Their fields are under Plugins, Project data, for the actor you have selected: press Enter after typing a number, then Save."
-        },
-        {
-          "kind": "command",
-          "command": "check",
-          "label": "Check this exhibit"
-        },
-        {
-          "kind": "text",
-          "text": "Puzzle 0 is the one you placed. Try other numbers for made sets of flashes, then put the number you like in the exhibit's Puzzle field."
-        }
-      ]
     }
   ],
   "kernels": [
@@ -1601,6 +3786,44 @@
           "name": "pixels",
           "binding": 1,
           "kind": "read_write"
+        }
+      ]
+    }
+  ],
+  "panels": [
+    {
+      "name": "trip",
+      "title": "Space and clocks",
+      "description": "Checks the space in the open scene.",
+      "items": [
+        {
+          "kind": "text",
+          "text": "Put Space with signals on one actor: the hole's middle is where it stands. Flown ship goes on the actor the player flies, with no body or controller, as nothing else may move it. Place with a clock goes on a station. Seen from afar goes on each thing at a place that can be seen from far away, and Runs on local time on whatever goes by a place's clock. The fields are under Plugins, Project data, for the actor you have selected: press Enter after typing a number, then Save."
+        },
+        {
+          "kind": "command",
+          "command": "check_trip",
+          "label": "Check this space"
+        }
+      ]
+    },
+    {
+      "name": "gallery",
+      "title": "Clock gallery",
+      "description": "Checks the exhibit in the open scene.",
+      "items": [
+        {
+          "kind": "text",
+          "text": "Put Relativity exhibit on one actor, then Signal lamp, Observer and Signal question on others. An actor's place left or right of the exhibit is its place on the rail. Their fields are under Plugins, Project data, for the actor you have selected: press Enter after typing a number, then Save."
+        },
+        {
+          "kind": "command",
+          "command": "check",
+          "label": "Check this exhibit"
+        },
+        {
+          "kind": "text",
+          "text": "Puzzle 0 is the one you placed. Try other numbers for made sets of flashes, then put the number you like in the exhibit's Puzzle field."
         }
       ]
     }
