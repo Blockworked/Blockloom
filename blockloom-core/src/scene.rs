@@ -1439,6 +1439,9 @@ pub struct World {
     pub mode: Mode,
     #[serde(default = "default_background")]
     pub background: String,
+    /// How the ground curves. Off is the ordinary engine.
+    #[serde(default, skip_serializing_if = "crate::curved::Geometry::is_default")]
+    pub geometry: crate::curved::Geometry,
     /// World units per second squared: metres in 3D (-9.81), pixels in 2D
     /// (-981, the same pull at 100 pixels a metre).
     #[serde(default = "default_gravity_2d")]
@@ -1551,6 +1554,7 @@ impl World {
     /// Clamps and tidies every setting the way its own editor command does,
     /// after a generic write (`registry::set_world_property`).
     pub fn normalize_settings(&mut self) {
+        self.geometry.normalize();
         self.soundscape.normalize();
         self.sky.normalize();
         self.fog.normalize();
@@ -1571,6 +1575,7 @@ impl Default for World {
             screens: Vec::new(),
             mode: Mode::TwoD,
             background: default_background(),
+            geometry: Default::default(),
             gravity: default_gravity_2d(),
             fixed_rate: default_fixed_rate(),
             camera: Camera::default(),

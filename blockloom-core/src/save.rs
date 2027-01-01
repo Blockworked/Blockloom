@@ -39,6 +39,9 @@ pub struct SaveData {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(skip)]
     pub machines: BTreeMap<String, crate::machine::run::Saved>,
+    /// Where walkers and needles of curved worlds are, by scene.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub curved: BTreeMap<String, crate::curved::needle::Saved>,
 }
 
 impl SaveData {

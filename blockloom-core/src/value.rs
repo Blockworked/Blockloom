@@ -115,6 +115,9 @@ fn element(id: &str, f: impl FnOnce(&sense::UiSense) -> Evaluated) -> Result<Eva
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f64 {
+    if let Some(true_way) = sense::read(|s| s.curved.distance(a, b)) {
+        return true_way;
+    }
     let dx = (a[0] - b[0]) as f64;
     let dy = (a[1] - b[1]) as f64;
     let dz = (a[2] - b[2]) as f64;

@@ -147,6 +147,12 @@ const PART: VerbArg = VerbArg {
     default: "Door",
 };
 
+const NEEDLE: VerbArg = VerbArg {
+    name: "needle",
+    ty: ArgType::Actor,
+    default: "Needle",
+};
+
 const fn text(name: &'static str, default: &'static str) -> VerbArg {
     VerbArg {
         name,
@@ -2150,6 +2156,140 @@ pub static VERBS: &[VerbSpec] = &[
             read: read_part_why,
         },
     },
+    VerbSpec {
+        name: "take_needle",
+        label: "pick up the needle in reach",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "Picks up the nearest Needle this actor can reach. It goes on pointing where it did, whichever way this actor turns. Put it under a key on the player.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "lay_needle",
+        label: "lay down the needle I carry",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "Lets the carried Needle straight down where this actor stands. It says no where it would tip or get stuck.",
+        icon: "arrow-down-to-line",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "needle_start_over",
+        label: "put walkers and needles back",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "Puts every walker and needle of this curved world back where the scene has them, and forgets where the save had them.",
+        icon: "rotate-ccw",
+        args: &[],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "needle_carried",
+        label: "needle I carry",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "The Needle this actor carries now, or empty.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_needle_carried,
+        },
+    },
+    VerbSpec {
+        name: "needle_near",
+        label: "needle in reach",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "The Needle that 'pick up the needle in reach' would pick up now, or empty.",
+        icon: "hand",
+        args: &[],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_needle_near,
+        },
+    },
+    VerbSpec {
+        name: "needle_bearing",
+        label: "bearing of needle {needle}",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "Where a Needle points, in degrees from 0 to 360, counterclockwise from above. 0 is straight away from the map's near side, as an actor with no turn faces.",
+        icon: "compass",
+        args: &[NEEDLE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_needle_bearing,
+        },
+    },
+    VerbSpec {
+        name: "needle_turned",
+        label: "turn of needle {needle}",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "How many degrees a Needle turned since it was last picked up. Only the way it was carried turns it.",
+        icon: "rotate-cw",
+        args: &[NEEDLE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_needle_turned,
+        },
+    },
+    VerbSpec {
+        name: "needle_way",
+        label: "metres needle {needle} was carried",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "How far a Needle was carried since it was last picked up.",
+        icon: "footprints",
+        args: &[NEEDLE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_needle_way,
+        },
+    },
+    VerbSpec {
+        name: "needle_off",
+        label: "how far needle {needle} points off {target}",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "Degrees from 0 to 180 between where a Needle points and the straight way from it to another actor.",
+        icon: "crosshair",
+        args: &[NEEDLE, SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_needle_off,
+        },
+    },
+    VerbSpec {
+        name: "ground_distance",
+        label: "ground distance to {target}",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "Metres of the shortest way over the ground to another actor, height left out.",
+        icon: "ruler",
+        args: &[SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_ground_distance,
+        },
+    },
+    VerbSpec {
+        name: "ground_bearing",
+        label: "bearing to {target}",
+        category: "motion",
+        section: "Curved worlds",
+        purpose: "The direction the shortest way to another actor starts in, in the same degrees as a needle's bearing.",
+        icon: "compass",
+        args: &[SPOT],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: read_ground_bearing,
+        },
+    },
 ];
 
 /// The verb called `name`.
@@ -2550,6 +2690,72 @@ fn read_part_state(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
 
 fn read_part_why(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     part_of(args, |part| Evaluated::Text(part.why.clone()))
+}
+
+const NOT_CURVED: &str =
+    "This scene isn't a curved world: set its Geometry to Flat, Spherical or Hyperbolic";
+
+fn needle_of<R>(
+    at: &Evaluated,
+    f: impl FnOnce(&crate::curved::CurvedSense, &crate::curved::needle::View) -> Result<R, String>,
+) -> Result<R, String> {
+    let at = at.as_text();
+    sense::read(|s| match s.curved.needles.get(&at) {
+        Some(view) => f(&s.curved, view),
+        None if s.curved.space.is_none() => Err(NOT_CURVED.into()),
+        None => Err(format!("\"{at}\" is no Needle: pick an actor with one")),
+    })
+}
+
+fn read_needle_carried(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    let held = sense::read(|s| {
+        let mut all = s.curved.needles.iter();
+        all.find(|(_, n)| n.holder == me).map(|(id, _)| id.clone())
+    });
+    Ok(Evaluated::Text(held.unwrap_or_default()))
+}
+
+fn read_needle_near(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    let near = sense::read(|s| s.curved.near.get(me).cloned());
+    Ok(Evaluated::Text(near.unwrap_or_default()))
+}
+
+fn read_needle_bearing(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    needle_of(&args[0], |_, n| Ok(Evaluated::Number(n.bearing)))
+}
+
+fn read_needle_turned(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    needle_of(&args[0], |_, n| Ok(Evaluated::Number(n.turned)))
+}
+
+fn read_needle_way(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    needle_of(&args[0], |_, n| Ok(Evaluated::Number(n.carried)))
+}
+
+/// Where the named actor stands.
+fn spot_of(name: &Evaluated) -> Result<[f32; 3], String> {
+    let name = name.as_text();
+    sense::read(|s| s.find(&name).map(|a| a.position))
+        .ok_or_else(|| format!("there's no actor named \"{name}\""))
+}
+
+fn read_needle_off(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let to = spot_of(&args[1])?;
+    needle_of(&args[0], |world, n| {
+        let (bearing, _) = world.way(n.position, to)?;
+        let off = (bearing - n.bearing + 540.0).rem_euclid(360.0) - 180.0;
+        Ok(Evaluated::Number(off.abs()))
+    })
+}
+
+fn read_ground_distance(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let (from, to) = (spot_of(&Evaluated::Text(me.into()))?, spot_of(&args[0])?);
+    sense::read(|s| s.curved.way(from, to)).map(|(_, far)| Evaluated::Number(far))
+}
+
+fn read_ground_bearing(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let (from, to) = (spot_of(&Evaluated::Text(me.into()))?, spot_of(&args[0])?);
+    sense::read(|s| s.curved.way(from, to)).map(|(bearing, _)| Evaluated::Number(bearing))
 }
 
 fn read_corridor_length(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {

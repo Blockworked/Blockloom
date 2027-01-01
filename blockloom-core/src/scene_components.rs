@@ -131,6 +131,8 @@ pub enum SceneComponent {
     Environment {
         environment: crate::linked::AssetLink,
     },
+    /// How the ground curves. Only carried once it isn't the default.
+    Geometry { geometry: crate::curved::Geometry },
     /// The `.blockui` screens drawn over the scene. Only carried while
     /// there are some.
     Screens {
@@ -182,6 +184,7 @@ impl SceneComponent {
             SceneComponent::Post2d { .. } => "Post2d",
             SceneComponent::Camera2d { .. } => "Camera2d",
             SceneComponent::Environment { .. } => "Environment",
+            SceneComponent::Geometry { .. } => "Geometry",
             SceneComponent::Screens { .. } => "Screens",
         }
     }
@@ -274,6 +277,11 @@ impl SceneComponents {
                 environment: environment.clone(),
             });
         }
+        if !world.geometry.is_default() {
+            list.push(SceneComponent::Geometry {
+                geometry: world.geometry,
+            });
+        }
         if !world.screens.is_empty() {
             list.push(SceneComponent::Screens {
                 screens: world.screens.clone(),
@@ -357,6 +365,7 @@ impl SceneComponents {
                 SceneComponent::Environment { environment } => {
                     world.environment = Some(environment.clone());
                 }
+                SceneComponent::Geometry { geometry } => world.geometry = *geometry,
                 SceneComponent::Screens { screens } => world.screens.clone_from(screens),
             }
         }
@@ -411,6 +420,10 @@ mod tests {
         let linked = SceneComponents::from_world(&world);
         assert_eq!(linked.0.len(), BUILT_IN_SCENE_NAMES.len() + 1);
         assert_eq!(linked.to_world(), world);
+        world.geometry.curve = crate::curved::Curve::Hyperbolic;
+        let curved = SceneComponents::from_world(&world);
+        assert_eq!(curved.0.len(), BUILT_IN_SCENE_NAMES.len() + 2);
+        assert_eq!(curved.to_world(), world);
     }
 
     #[test]

@@ -1,0 +1,10 @@
+[package]
+name = "blockloom-curved"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ground that curves on its own: distance, straight lines, carried directions, footprints and sight on a sphere or a hyperbolic plane. No engine, no files, wasm-safe."
+
+[dependencies]
+# The same sine on every computer, so a walk ends in the same place everywhere.
+libm = "0.2"

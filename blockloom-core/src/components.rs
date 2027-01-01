@@ -76,6 +76,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Worldgen",
     "Captured",
     "Machine",
+    "Needle",
     "Sprite",
     "Fracture",
     "Water",
@@ -543,6 +544,9 @@ pub enum ActorComponent {
     Machine {
         machine: Box<crate::machine::MachineSpec>,
     },
+    /// On a free pivot: it keeps its direction whoever carries it, so in a
+    /// curved world the way taken shows in where it points. 3D only.
+    Needle { needle: crate::curved::NeedleSpec },
     /// 2D dials over the look: flips, 9-slice, stacking, palette swap,
     /// outline, and the order and Y-sort inside the Render layer.
     Sprite { sprite: SpriteSpec },
@@ -634,6 +638,7 @@ impl ActorComponent {
             ActorComponent::Worldgen { .. } => "Worldgen",
             ActorComponent::Captured { .. } => "Captured",
             ActorComponent::Machine { .. } => "Machine",
+            ActorComponent::Needle { .. } => "Needle",
             ActorComponent::Sprite { .. } => "Sprite",
             ActorComponent::Fracture { .. } => "Fracture",
             ActorComponent::Water { .. } => "Water",
@@ -1218,6 +1223,14 @@ impl Components {
     pub fn worldgen(&self) -> Option<&crate::worldgen::Worldgen> {
         match first!(self, Worldgen) {
             Some(ActorComponent::Worldgen { worldgen }) => Some(worldgen),
+            _ => None,
+        }
+    }
+
+    /// The pivot it is carried on, if it has one.
+    pub fn needle(&self) -> Option<&crate::curved::NeedleSpec> {
+        match first!(self, Needle) {
+            Some(ActorComponent::Needle { needle }) => Some(needle),
             _ => None,
         }
     }

@@ -27,8 +27,11 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 11;
+pub const PACK_VERSION: u32 = 12;
 const PACK_MATERIALS: u32 = 11;
+
+/// A scene on curved ground, which older players would run flat.
+const PACK_CURVED: u32 = 12;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
@@ -241,6 +244,7 @@ pub fn validate_native_physics_target(
     native_desktop: bool,
 ) -> Result<(), String> {
     project.multiplayer.require_standard_player()?;
+    crate::curved::check::validate(project, native_desktop)?;
     if project.living.enabled
         && let Some(spec) = &project.living.materials
     {
@@ -394,6 +398,9 @@ impl GamePack {
         if let Some(required) = native_pack_version(&project) {
             pack = pack.max(required);
         }
+        if crate::curved::check::curved_scene(&project).is_some() {
+            pack = pack.max(PACK_CURVED);
+        }
         Self {
             pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
@@ -419,6 +426,10 @@ impl GamePack {
 
     fn check_physics_version(&self) -> Result<(), String> {
         self.project.multiplayer.require_standard_player()?;
+        if crate::curved::check::curved_scene(&self.project).is_some() != (self.pack == PACK_CURVED)
+        {
+            return Err("Geometry settings do not match this pack: rebuild the game".into());
+        }
         let materials = self.project.living.enabled && self.project.living.materials.is_some();
         if materials != (self.pack == PACK_MATERIALS) {
             return Err("Material settings do not match this pack: rebuild the game".into());
