@@ -157,7 +157,7 @@ fn reflected_mesh_and_column_samples_are_symmetric_and_triangles_point_out() {
     assert!(a.facets(1.) == b.facets(-1.));
     assert!(a.outward() && b.outward());
     let mesh = load_mesh("slot.glb", &a.glb(s).unwrap(), &|_| None).unwrap();
-    for index in mesh.indices.chunks_exact(3) {
+    for index in mesh.indices.as_chunks::<3>().0 {
         let p = |i: usize| Vec3::from_array(mesh.positions[index[i] as usize]);
         let normal = (p(1) - p(0)).cross(p(2) - p(0));
         assert!(normal.length_squared() > 0.);

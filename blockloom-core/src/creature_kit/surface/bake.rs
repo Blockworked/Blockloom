@@ -6,7 +6,7 @@ use crate::{
     scene::Visual,
 };
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
+use std::{collections::btree_map::Entry, fs, path::Path};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Metrics {
@@ -142,11 +142,11 @@ impl Book {
                                 visual: model(&path),
                             },
                         );
-                        if !assets.contains_key(&path) {
+                        if let Entry::Vacant(file) = assets.entry(path) {
                             metrics.file_bytes += data.len();
                             metrics.texture_bytes += (m.atlas.as_ref())
                                 .map_or(0, |img| (img.width() * img.height() * 4) as usize);
-                            assets.insert(path, data);
+                            file.insert(data);
                         }
                     }
                     let data = m.glb(s)?;
@@ -170,10 +170,10 @@ impl Book {
                         texture,
                     )
                 };
-                if !assets.contains_key(&path) {
+                if let Entry::Vacant(file) = assets.entry(path) {
                     metrics.texture_bytes += texture;
                     metrics.file_bytes += data.len();
-                    assets.insert(path, data);
+                    file.insert(data);
                 }
                 metrics.slots += 1;
                 if metrics.file_bytes > 64 * 1024 * 1024

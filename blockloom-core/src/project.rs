@@ -1061,6 +1061,12 @@ impl Default for StoredSystems {
     }
 }
 
+type SavedParts = (
+    Vec<crate::systems::GameSystem>,
+    Option<crate::simulation::Graph>,
+    Option<crate::checkpoint_room::Spec>,
+);
+
 impl StoredSystems {
     fn for_project(project: &Project) -> Self {
         let scripts = project.systems.clone();
@@ -1083,16 +1089,7 @@ impl StoredSystems {
         matches!(self, Self::Scripts(scripts) if scripts.is_empty())
     }
 
-    fn split(
-        self,
-    ) -> Result<
-        (
-            Vec<crate::systems::GameSystem>,
-            Option<crate::simulation::Graph>,
-            Option<crate::checkpoint_room::Spec>,
-        ),
-        String,
-    > {
+    fn split(self) -> Result<SavedParts, String> {
         match self {
             Self::Scripts(scripts) => Ok((scripts, None, None)),
             Self::WithCheckpoint {

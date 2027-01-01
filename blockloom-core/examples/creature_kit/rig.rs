@@ -194,7 +194,7 @@ pub fn walk(plan: Plan, f: &Form) -> Result<Walk, String> {
     };
     let mut legs = vec![];
     let mut sockets = vec![];
-    let radius = if crawler { 0.049 } else { 0.049 };
+    let radius = 0.049;
     for row in 0..if crawler { 3 } else { 1 } {
         for (side, label) in [(-1., "Far"), (1., "Near")] {
             let x = if crawler {

@@ -75,9 +75,10 @@ impl Load {
                 "Invalid grip on {path}: choose a face of a cargo box and an interval covered by both tracks"
             ));
         }
-        for i in pad.first..=pad.last {
+        let held = self.poses.iter().enumerate().take(pad.last + 1);
+        for (i, cargo) in held.skip(pad.first) {
             let pose = shape.pose(i);
-            let at = self.poses[i].at + face;
+            let at = cargo.at + face;
             let outward = pose.turn.inverse() * normal;
             if (pose.point(point) - at).length() > 0.025
                 || !shape.contains(point + 0.05 * outward)

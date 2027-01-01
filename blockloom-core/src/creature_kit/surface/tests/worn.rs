@@ -139,7 +139,7 @@ fn a_right_side_is_the_exact_mirror_image_of_a_part_that_has_two_different_sides
     // Both skins face out, or one side would be drawn hollow.
     for mesh in [&a, &b] {
         let at = |i: u32| Vec3::from(mesh.positions[i as usize]);
-        let volume: f32 = (mesh.indices.chunks_exact(3))
+        let volume: f32 = (mesh.indices.as_chunks::<3>().0.iter())
             .map(|t| at(t[0]).cross(at(t[1])).dot(at(t[2])) / 6.)
             .sum();
         assert!(volume > 0.0004, "{volume}");

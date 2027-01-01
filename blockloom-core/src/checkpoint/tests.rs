@@ -205,7 +205,7 @@ fn invalid_or_missing_file_never_becomes_defaults() {
         )
         .is_err()
     );
-    assert_eq!(fs::read(&dir.join("kept")).unwrap(), before);
+    assert_eq!(fs::read(dir.join("kept")).unwrap(), before);
     assert_eq!(fs::read(&heads).unwrap()[0], before[0] ^ 1);
 }
 

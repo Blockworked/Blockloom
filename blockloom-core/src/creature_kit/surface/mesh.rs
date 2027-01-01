@@ -31,7 +31,7 @@ impl Mesh {
     pub(super) fn outward(&self) -> bool {
         self.triangles
             .values()
-            .flat_map(|t| t.chunks_exact(3))
+            .flat_map(|t| t.as_chunks::<3>().0)
             .all(|t| {
                 let v = |i: usize| self.vertices[t[i] as usize];
                 let n = (v(1).position - v(0).position).cross(v(2).position - v(0).position);
@@ -43,7 +43,7 @@ impl Mesh {
         let mut facets: Vec<_> = self
             .triangles
             .values()
-            .flat_map(|t| t.chunks_exact(3))
+            .flat_map(|t| t.as_chunks::<3>().0)
             .map(|t| {
                 let mut f: [_; 3] = std::array::from_fn(|i| {
                     let v = self.vertices[t[i] as usize];
@@ -85,7 +85,7 @@ impl Mesh {
                 .collect(),
             triangles: (self.triangles.iter())
                 .map(|(r, t)| {
-                    let turned = t.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]);
+                    let turned = t.as_chunks().0.iter().flat_map(|&[a, b, c]| [a, c, b]);
                     (*r, turned.collect())
                 })
                 .collect(),

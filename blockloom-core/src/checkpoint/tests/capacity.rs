@@ -155,7 +155,7 @@ fn pending_reserve_covers_every_living_step_and_a_wider_turn() {
     let mut deltas = vec![];
     for tick in 1..=6 {
         let delta = size(calendar(tick)) as i64 - size(calendar(tick - 1)) as i64;
-        assert!(delta + 1 <= disk::STEP as i64);
+        assert!(delta < disk::STEP as i64);
         deltas.push(delta);
     }
     println!("Living step byte changes {deltas:?}, plus at most one turn digit");
@@ -234,7 +234,7 @@ fn mark(book: &mut SupplyBook, index: usize, extra: u64) {
 
 fn bind(book: &mut SupplyBook, extra: u64) {
     let source = book.branches[0].checkpoints[0].record.unwrap();
-    let name = if extra % 2 == 0 { "A" } else { "AA" };
+    let name = if extra.is_multiple_of(2) { "A" } else { "AA" };
     step(
         book,
         Change::Fork {
