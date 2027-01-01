@@ -201,6 +201,12 @@ pub struct PluginHost {
     /// GPU commands plugins asked for, waiting for `plugin_compute::feed`.
     #[cfg(feature = "plugins")]
     pub gpu: Vec<(String, blockloom_plugin_api::compute::GpuCommand)>,
+    /// The picture a plugin wants behind everything, when that just changed.
+    #[cfg(feature = "plugins")]
+    pub backdrop: Option<Option<(String, blockloom_plugin_api::backdrop::Backdrop)>>,
+    /// Actors plugins moved, showed or hid, waiting for `place_actors`.
+    #[cfg(feature = "plugins")]
+    pub actors: Vec<blockloom_plugin_api::backdrop::ActorChange>,
     /// The run ended: the compute engine drops the plugins' buffers.
     #[cfg(feature = "plugins")]
     pub gpu_clear: bool,
@@ -333,6 +339,8 @@ enum Applied {
         plugin: String,
         name: String,
     },
+    Actor(blockloom_plugin_api::backdrop::ActorChange),
+    Backdrop(Option<(String, blockloom_plugin_api::backdrop::Backdrop)>),
     Gpu {
         plugin: String,
         command: blockloom_plugin_api::compute::GpuCommand,
@@ -418,6 +426,9 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                 Effect::MeshJoint(joint) => Applied::MeshJoint { plugin, joint },
                 Effect::RemoveMeshJoint { name } => Applied::RemoveMeshJoint { plugin, name },
                 Effect::Pilot(effect) => Applied::Pilot { plugin, effect },
+                Effect::Actor(change) => Applied::Actor(change),
+                Effect::Backdrop(view) => Applied::Backdrop(Some((plugin, view))),
+                Effect::RemoveBackdrop => Applied::Backdrop(None),
                 Effect::MeshVisibility { name, visible } => Applied::MeshVisibility {
                     plugin,
                     name,
@@ -453,6 +464,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 | Applied::MeshJoint { .. }
                 | Applied::RemoveMeshJoint { .. }
                 | Applied::Pilot { .. }
+                | Applied::Actor(_)
                 | Applied::NavDirty => continue,
                 Applied::Mesh { mesh, .. } => {
                     // The host solves dynamic bodies. Guests follow the resulting poses.
@@ -567,6 +579,8 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 .plugins
                 .meshes
                 .push(MeshOp::CullCells { plugin, set }),
+            Applied::Actor(change) => engine.plugins.actors.push(change),
+            Applied::Backdrop(view) => engine.plugins.backdrop = Some(view),
             Applied::NavDirty => engine.plugins.nav_dirty.set(true),
             Applied::Gpu { plugin, command } => engine.plugins.gpu.push((plugin, command)),
         }
@@ -827,6 +841,8 @@ pub fn scene_changed(engine: &mut Engine) {
         engine.plugins.joints.push(JointOp::Clear);
         engine.plugins.pilots.push(PilotOp::Clear);
         engine.plugins.gpu.clear();
+        engine.plugins.actors.clear();
+        engine.plugins.backdrop = Some(None);
         engine.plugins.gpu_clear = true;
         apply(engine, applied(outcomes));
     }
@@ -1277,6 +1293,8 @@ pub fn end(engine: &mut Engine) {
         engine.plugins.joints.push(JointOp::Clear);
         engine.plugins.pilots.push(PilotOp::Clear);
         engine.plugins.gpu.clear();
+        engine.plugins.actors.clear();
+        engine.plugins.backdrop = Some(None);
         engine.plugins.gpu_clear = true;
     }
     #[cfg(not(feature = "plugins"))]
@@ -1630,6 +1648,37 @@ pub fn run_block(
     }
 }
 
+/// Hands the actors plugins moved to the tick's effects, where a script's own
+/// moves go, so bodies and attached actors follow them the same way.
+pub fn place_actors(
+    mut engine: NonSendMut<Engine>,
+    mut effects: ResMut<crate::engine::PendingEffects>,
+) {
+    #[cfg(feature = "plugins")]
+    for change in std::mem::take(&mut engine.plugins.actors) {
+        use blockloom_core::vm::Effect;
+        if !engine.entities.contains_key(&change.actor) {
+            bridge::send(&RuntimeMessage::Error {
+                actor: String::new(),
+                message: format!("a plugin moved {}, which is not in the scene", change.actor),
+            });
+            continue;
+        }
+        let actor = change.actor;
+        if let Some(visible) = change.visible {
+            effects.0.push(Effect::SetVisible {
+                actor: actor.clone(),
+                visible,
+            });
+        }
+        if let Some(position) = change.position {
+            effects.0.push(Effect::GoTo { actor, position });
+        }
+    }
+    #[cfg(not(feature = "plugins"))]
+    let _ = (&mut engine, &mut effects);
+}
+
 /// How long the fixed tick spends on plugin jobs, at most (one slice always runs).
 #[cfg(feature = "plugins")]
 const JOB_BUDGET_MS: f64 = 4.0;
@@ -1846,6 +1895,40 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_moved_actor_joins_the_tick_s_effects_and_a_stranger_does_not() {
+        use blockloom_core::vm::Effect as Act;
+        use blockloom_plugin_api::backdrop::ActorChange;
+        let mut host = engine();
+        host.entities.insert("ship".into(), Entity::PLACEHOLDER);
+        let change = |actor: &str| Outcome::Effect {
+            plugin: "p".into(),
+            effect: Effect::Actor(ActorChange {
+                actor: actor.into(),
+                position: Some([1.0, 2.0, 3.0]),
+                visible: Some(false),
+            }),
+        };
+        apply(&mut host, applied(vec![change("ship"), change("nobody")]));
+        let mut app = App::new();
+        app.insert_non_send(host)
+            .init_resource::<crate::engine::PendingEffects>()
+            .add_systems(Update, place_actors);
+        app.update();
+        let effects = &app.world().resource::<crate::engine::PendingEffects>().0;
+        assert!(matches!(
+            effects.as_slice(),
+            [
+                Act::SetVisible { visible: false, .. },
+                Act::GoTo {
+                    position: [1.0, 2.0, 3.0],
+                    ..
+                }
+            ]
+        ));
     }
 
     #[cfg(feature = "plugins")]

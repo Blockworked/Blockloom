@@ -8,11 +8,13 @@
 
 use crate::bridge;
 use crate::engine::Engine;
+use crate::plugin_backdrop::BackdropSource;
 use bevy::prelude::*;
 use bevy::render::mesh::{RenderMesh, allocator::MeshAllocator};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use blockloom_plugin_api::backdrop::Backdrop;
 use blockloom_plugin_api::compute::{GpuCommand, LoadoutKernel};
 use blockloom_plugin_gpu::engine::{ComputeEngine, Report};
 use blockloom_protocol::RuntimeMessage;
@@ -43,6 +45,7 @@ struct Batch {
 #[derive(Resource, Default)]
 struct ComputeFrame {
     batch: Batch,
+    backdrop: Option<(String, Backdrop)>,
     epoch: u64,
     visible: HashMap<AssetId<Mesh>, u64>,
 }
@@ -56,6 +59,7 @@ struct Link {
     available: Option<bool>,
     meshes: HashMap<AssetId<Mesh>, MeshBinding>,
     mesh_order: u64,
+    backdrop: Option<(String, Backdrop)>,
     completed_meshes: Vec<(String, u32)>,
 }
 
@@ -75,6 +79,7 @@ impl Link {
         self.pending.commands.clear();
         self.pending.reset.clear();
         self.meshes.clear();
+        self.backdrop = None;
         self.completed_meshes.clear();
         self.reports.clear();
     }
@@ -87,6 +92,7 @@ impl Link {
         self.meshes
             .retain(|_, binding| !changed.contains(&binding.plugin));
         self.completed_meshes.retain(|(p, _)| !changed.contains(p));
+        self.backdrop = (self.backdrop.take()).filter(|(p, _)| !changed.contains(p));
         self.reports
             .retain(|r| !owner(r).is_empty() && !changed.contains(owner(r)));
         self.pending.reset.extend(changed);
@@ -143,6 +149,10 @@ impl ComputeLink {
         self.0.lock().unwrap().meshes.remove(&asset);
     }
 
+    pub fn has_backdrop(&self) -> bool {
+        self.0.lock().unwrap().backdrop.is_some()
+    }
+
     /// `Some(false)` when there is no device to compute on.
     pub fn available(&self) -> Option<bool> {
         self.0.lock().unwrap().available
@@ -182,6 +192,7 @@ fn extract(
     let mut shared = link.0.lock().unwrap();
     frame.epoch = shared.epoch;
     frame.batch = std::mem::take(&mut shared.pending);
+    frame.backdrop.clone_from(&shared.backdrop);
     frame.visible.clear();
     if shared.meshes.is_empty() {
         return;
@@ -214,6 +225,7 @@ impl CopyBudget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     link: Res<ComputeLink>,
     device: Res<RenderDevice>,
@@ -225,6 +237,7 @@ fn run(
     depth: Option<Res<crate::plugin_lod::DepthRequests>>,
     mut copied: Local<HashMap<AssetId<Mesh>, u64>>,
     mut failed: Local<HashSet<String>>,
+    mut behind: Option<ResMut<BackdropSource>>,
 ) {
     let Batch {
         kernels,
@@ -268,6 +281,17 @@ fn run(
     for report in &reports {
         if let Report::Error { plugin, .. } = report {
             failed.insert(plugin.clone());
+        }
+    }
+    if let Some(behind) = &mut behind {
+        let wanted = frame.backdrop.clone();
+        // While commands still queue, the last whole picture stays up.
+        let ready = wanted.as_ref().and_then(|(plugin, view)| {
+            let pixels = engine.mesh_buffer(plugin, &view.buffer, view.words())?;
+            Some((view.clone(), pixels.clone()))
+        });
+        if ready.is_some() || wanted.is_none() || clear {
+            behind.0 = ready;
         }
     }
     // Prepared Bevy meshes use position, normal, color in a 40-byte vertex.
@@ -374,6 +398,9 @@ fn feed(
             shared.clear();
         }
         shared.replace(std::mem::take(&mut engine.plugins.gpu_reset));
+        if let Some(backdrop) = engine.plugins.backdrop.take() {
+            shared.backdrop = backdrop;
+        }
         (
             std::mem::take(&mut shared.completed_meshes),
             std::mem::take(&mut shared.reports),

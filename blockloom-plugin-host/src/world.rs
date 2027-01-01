@@ -48,11 +48,17 @@ use web_time::Instant;
 #[allow(clippy::large_enum_variant)]
 pub enum Effect {
     /// A line in the run log.
-    Say { text: String },
+    Say {
+        text: String,
+    },
     /// Fires the message hats, as the `broadcast` block does.
-    Broadcast { message: String },
+    Broadcast {
+        message: String,
+    },
     /// Reports a problem in the run log; the run carries on.
-    Error { message: String },
+    Error {
+        message: String,
+    },
     /// Fires the plugin's own event: the hats naming it start, on `actor`
     /// when one is named and on every actor otherwise. `args` are what the
     /// hat's slots match against.
@@ -66,7 +72,9 @@ pub enum Effect {
     /// Draws a mesh, replacing the plugin's mesh of the same name.
     Mesh(MeshSubmission),
     /// Request repeating project images before a surface first comes into view.
-    PreloadTiles { textures: Vec<String> },
+    PreloadTiles {
+        textures: Vec<String>,
+    },
     /// Coordinate a visual replacement independently of collider lifetime.
     MeshHandoff(blockloom_plugin_api::lod::MeshHandoff),
     /// Replaces a bounded set of visual tile jobs for GPU visibility priorities.
@@ -74,28 +82,45 @@ pub enum Effect {
     /// Which faces air joins in tiles of the plugin's world, for cave culling.
     CullCells(blockloom_plugin_api::cull::CullCells),
     /// Takes the plugin's mesh of that name out of the world.
-    RemoveMesh { name: String },
+    RemoveMesh {
+        name: String,
+    },
     /// Replaces the texture coordinates of the plugin's mesh of that name.
     MeshUvs(blockloom_plugin_api::mesh::MeshUvs),
     /// Changes drawing without removing the mesh or its collider.
-    MeshVisibility { name: String, visible: bool },
+    MeshVisibility {
+        name: String,
+        visible: bool,
+    },
     /// Moves one of the plugin's kinematic meshes, carrying what rides on it.
     MeshPose(blockloom_plugin_api::mesh::MeshPose),
     /// Install new material moments and the resulting velocities together.
     MeshMass(blockloom_plugin_api::mesh::MeshMass),
     /// Submit this plugin's named terrain replacements before the next physics solve.
-    MeshBeforeSolve { names: Vec<String> },
+    MeshBeforeSolve {
+        names: Vec<String>,
+    },
     /// Installs or updates a native joint between two plugin member sockets.
     MeshJoint(blockloom_plugin_api::mesh::MeshJoint),
     /// Removes the plugin's joint of that name.
-    RemoveMeshJoint { name: String },
+    RemoveMeshJoint {
+        name: String,
+    },
     /// Seats or stands up a host-owned player on a plugin member seat.
     Pilot(blockloom_plugin_api::pilot::PilotEffect),
+    /// Puts one of the scene's actors somewhere, or shows or hides it.
+    Actor(blockloom_plugin_api::backdrop::ActorChange),
+    /// Shows one of the plugin's GPU buffers behind everything, until the
+    /// next one or `remove_backdrop`. Needs the `gpu-compute` capability.
+    Backdrop(blockloom_plugin_api::backdrop::Backdrop),
+    RemoveBackdrop,
     /// Draws many copies of one of the plugin's meshes in one batch,
     /// replacing the plugin's set of the same name.
     Instances(InstanceData),
     /// Takes the plugin's instance set of that name out of the world.
-    RemoveInstances { name: String },
+    RemoveInstances {
+        name: String,
+    },
     /// The ground changed: the navigation mesh is baked again. `min` and
     /// `max` say where, for the run log; the bake covers the whole level.
     NavDirty {
@@ -106,7 +131,10 @@ pub enum Effect {
     },
     /// Makes (or replaces, zeroed) a GPU buffer of `words` 32-bit words.
     /// The GPU effects need the `gpu-compute` capability.
-    GpuBuffer { name: String, words: u32 },
+    GpuBuffer {
+        name: String,
+        words: u32,
+    },
     /// Writes `f32`, `u32` or `i32` values into a buffer at a word offset.
     GpuWrite {
         buffer: String,
@@ -136,7 +164,9 @@ pub enum Effect {
         as_type: ReadAs,
     },
     /// Frees a buffer.
-    GpuFree { buffer: String },
+    GpuFree {
+        buffer: String,
+    },
 }
 
 impl Effect {
@@ -149,6 +179,8 @@ impl Effect {
                 | Effect::GpuDispatch { .. }
                 | Effect::GpuRead { .. }
                 | Effect::GpuFree { .. }
+                | Effect::Backdrop(_)
+                | Effect::RemoveBackdrop
         )
     }
 
@@ -1210,6 +1242,14 @@ fn effects_of(plugin: &str, op: &str, answer: &Value, gpu_allowed: bool) -> Vec<
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", effect.check().unwrap_err()),
                 },
+                Ok(Effect::Actor(change)) if change.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", change.check().unwrap_err()),
+                },
+                Ok(Effect::Backdrop(view)) if view.check().is_err() => Outcome::Error {
+                    plugin: plugin.to_string(),
+                    message: format!("{op}: {}", view.check().unwrap_err()),
+                },
                 Ok(Effect::LodTiles(set)) if set.check().is_err() => Outcome::Error {
                     plugin: plugin.to_string(),
                     message: format!("{op}: {}", set.check().unwrap_err()),
@@ -1852,6 +1892,39 @@ mod tests {
             }
         );
         assert!(matches!(outcomes[1], Outcome::Error { .. }));
+    }
+
+    #[test]
+    fn actor_and_backdrop_effects_are_read_and_checked() {
+        let backdrop = json!({"effect":"backdrop","buffer":"view","width":4,"height":2,
+            "forward":[0,0,-1],"up":[0,1,0],"fov_y":60});
+        let list = json!({"effects":[
+            {"effect":"actor","actor":"ship","position":[1,2,3],"visible":true},
+            {"effect":"actor","actor":""},
+            backdrop.clone(),
+            {"effect":"remove_backdrop"}
+        ]});
+        let outcomes = effects_of("p", "hook.x", &list, true);
+        assert!(matches!(&outcomes[0],
+            Outcome::Effect { effect: Effect::Actor(c), .. } if c.position == Some([1.0, 2.0, 3.0])));
+        assert!(matches!(&outcomes[1], Outcome::Error { .. }));
+        assert!(matches!(&outcomes[2],
+            Outcome::Effect { effect: Effect::Backdrop(view), .. } if view.words() == 16));
+        assert!(matches!(
+            &outcomes[3],
+            Outcome::Effect {
+                effect: Effect::RemoveBackdrop,
+                ..
+            }
+        ));
+        // A picture needs the GPU, moving an actor doesn't.
+        let outcomes = effects_of("p", "hook.x", &list, false);
+        assert!(matches!(&outcomes[0], Outcome::Effect { .. }));
+        assert!(matches!(&outcomes[2], Outcome::Error { .. }));
+        let mut narrow = backdrop;
+        narrow["width"] = json!(0);
+        let outcomes = effects_of("p", "hook.x", &json!({"effects":[narrow]}), true);
+        assert!(matches!(&outcomes[0], Outcome::Error { .. }));
     }
 
     #[test]

@@ -24,6 +24,7 @@
 
 pub mod abi;
 pub mod assets;
+pub mod backdrop;
 pub mod compute;
 pub mod cull;
 pub mod data;

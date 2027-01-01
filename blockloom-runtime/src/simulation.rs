@@ -221,7 +221,12 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                     .in_set(SimStep::Scripts),
                 crate::systems::step_systems.in_set(SimStep::Systems),
             ),
-            plugins::stage(Stage::FixedSimulation).in_set(SimStep::PluginFixed),
+            (
+                plugins::stage(Stage::FixedSimulation),
+                plugins::place_actors.run_if(is_authority),
+            )
+                .chain()
+                .in_set(SimStep::PluginFixed),
             world::apply_saved_data.in_set(SimStep::SavedData),
             (
                 crate::verbs::apply_property_writes,

@@ -126,6 +126,8 @@ pub mod player;
 pub mod playtest;
 mod plugin_arrays;
 #[cfg(feature = "plugins")]
+mod plugin_backdrop;
+#[cfg(feature = "plugins")]
 mod plugin_compute;
 mod plugin_joints;
 #[cfg(feature = "plugins")]
@@ -649,7 +651,10 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
             .before(bevy::transform::TransformSystems::Propagate),
     );
     #[cfg(feature = "plugins")]
-    plugin_compute::register(app);
+    {
+        plugin_compute::register(app);
+        plugin_backdrop::register(app);
+    }
     visual_simulation::register(app);
     #[cfg(feature = "plugins")]
     plugin_lod::register(app);

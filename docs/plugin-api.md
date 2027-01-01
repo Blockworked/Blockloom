@@ -139,6 +139,9 @@ asks the world to act, in order. A plugin never touches the world itself.
 | `instances` | `name`, `mesh`, `positions`, `yaw?`, `scales?` (many copies of one of your meshes, drawn in one batch) |
 | `remove_instances` | `name` |
 | `nav_dirty` | `min?`, `max?` (the ground changed: bake the navigation mesh again) |
+| `actor` | `actor`, `position?`, `visible?` (moves, shows or hides one of the scene's actors within the same fixed step, as its own script would) |
+| `backdrop` | `buffer`, `width`, `height`, `forward`, `up`, `fov_y`, `intensity?` (shows one of your GPU buffers where the sky would be, see below; needs `gpu-compute`) |
+| `remove_backdrop` | none (the scene's sky is back) |
 | `gpu_buffer`, `gpu_write`, `gpu_dispatch`, `gpu_read`, `gpu_free` | GPU compute, see below (needs `gpu-compute`) |
 
 A mesh is checked (array lengths, indices in range, finite, at most
@@ -158,6 +161,14 @@ member replacement or expiry cancels the old wait.
 
 `world.save` answers `{"state": ...}`; `world.restore` receives that same state
 under `state`. This is module hot reload, separate from player save storage.
+
+A `backdrop` is a picture your kernels draw and the world shows behind
+everything else. Its buffer holds two words a pixel, rows from the top:
+`pack2x16float` of red and green, then of blue and one, where 1.0 is
+`intensity` nits (1000 unless you say). `forward`, `up` and `fov_y` say which
+view it was made for; the world looks it up by direction, so a camera that
+turned since still sees it in place. The last whole picture stays up while new
+work is queued, and it goes when the run ends.
 
 A mesh may name `gpu: {buffer, vertices}` with `gpu-compute`. The buffer contains
 10 f32 words per vertex: position, normal, RGBA. The host copies those vertices
