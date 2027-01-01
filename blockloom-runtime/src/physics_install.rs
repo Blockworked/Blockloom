@@ -163,6 +163,16 @@ pub fn install_with(
     crate::motor::clear();
     crate::constraints::clear();
     commands.insert_resource(crate::controller::ControllerEntities::default());
+    commands.insert_resource(crate::curved::CurvedGround::default());
+    commands.insert_resource(crate::curved::space::CurvedSpace::default());
+    if project.world.geometry.is_on() && mode == Mode::ThreeD {
+        if project.world.geometry.is_space() {
+            crate::curved::space::install(commands, project, entities, &plan);
+        } else {
+            crate::curved::install(commands, project, entities, &plan);
+        }
+        return;
+    }
     if !plan.is_runnable() || plan.is_empty() {
         return;
     }

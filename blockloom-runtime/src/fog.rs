@@ -459,7 +459,11 @@ fn resolve_fog(
             fog.volumetric.quality = cap;
         }
     }
-    let uniforms = FogUniforms::resolve(&fog, &environment, &scene);
+    // Space that curves all ways has haze of its own: this pass reads depth
+    // as flat distance.
+    let uniforms = (!world.geometry.is_space())
+        .then(|| FogUniforms::resolve(&fog, &environment, &scene))
+        .flatten();
     if let Some(sources) = sources.as_mut() {
         sources.fog_density = environment.fog_density;
         let [day, dusk, night] = color_weights(environment.sun.direction.y);

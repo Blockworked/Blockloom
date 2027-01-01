@@ -484,13 +484,14 @@ pub fn publish_sensors(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     actors: Sensed,
-    (sound, player, cine, input_run, mut workbench, thumbs): (
+    (sound, player, cine, input_run, mut workbench, thumbs, curved): (
         Res<crate::sound::SoundState>,
         Option<Res<crate::xr::PlayerSpace>>,
         Option<Res<crate::cinematic::CinePlayer>>,
         Option<Res<InputRun>>,
         Option<ResMut<crate::workbench::WorkbenchHost>>,
         Option<Res<crate::touch_controls::TouchControls>>,
+        Option<Res<crate::curved::CurvedGround>>,
     ),
     (atmosphere, water, particles, scaling, lights): (
         Option<Res<crate::atmosphere::Atmosphere>>,
@@ -528,6 +529,7 @@ pub fn publish_sensors(
             screen_to_world(dimension.0, pos, &cameras)
         })
         .or_else(|| mouse_world_position(dimension.0, &windows, &cameras))
+        .map(|at| crate::curved::under(curved.as_deref(), &cameras, at))
         .unwrap_or_default();
     // The pointer travels a few pixels a frame, not a teleport: sum the
     // motion events into one delta so a reporter reads what moved since last
@@ -552,6 +554,12 @@ pub fn publish_sensors(
     if !focused || fenced || menu_open {
         mouse_delta = [0.0; 2];
     }
+    let look = blockloom_core::sense::read(|s| {
+        [
+            s.look[0] + f64::from(mouse_delta[0]),
+            s.look[1] + f64::from(mouse_delta[1]),
+        ]
+    });
 
     let senses = if engine.running {
         blockloom_core::sense::take_actors()
@@ -907,6 +915,7 @@ pub fn publish_sensors(
                 continue;
             }
             if let Some(point) = screen_to_world(dimension.0, touch.position(), &cameras) {
+                let point = crate::curved::under(curved.as_deref(), &cameras, point);
                 touch_points.push(TouchSense {
                     id: touch.id(),
                     position: point,
@@ -935,6 +944,7 @@ pub fn publish_sensors(
         keys: keys_live,
         mouse,
         mouse_delta,
+        look,
         mouse_locked,
         mouse_down,
         mouse_buttons,
@@ -971,6 +981,8 @@ pub fn publish_sensors(
         corridors: blockloom_core::sense::read(|s| s.corridors.clone()),
         // `machines::step` sets them each step.
         machines: blockloom_core::sense::read(|s| s.machines.clone()),
+        // `curved::finish` sets these each step.
+        curved: blockloom_core::sense::read(|s| s.curved.clone()),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.

@@ -170,6 +170,8 @@ pub struct ControllerAccess<'w, 's> {
     two: d2::Access2<'w, 's>,
     three: d3::Access3<'w, 's>,
     layers: Option<Res<'w, PhysicsLayers>>,
+    curved: Option<Res<'w, crate::curved::CurvedGround>>,
+    space: Option<Res<'w, crate::curved::space::CurvedSpace>>,
 }
 
 impl ControllerAccess<'_, '_> {
@@ -183,6 +185,16 @@ impl ControllerAccess<'_, '_> {
             .held
             .as_ref()
             .is_some_and(|held| held.holds(player, item))
+    }
+
+    /// Whether this scene stands on curved ground.
+    pub(crate) fn curved(&self) -> Option<&blockloom_core::curved::ground::Ground> {
+        self.curved.as_ref()?.get()
+    }
+
+    /// The space the scene is in, where all of it curves.
+    pub(crate) fn space(&self) -> Option<&blockloom_core::curved::space::SpaceWorld> {
+        self.space.as_ref()?.get()
     }
 
     pub fn mode(&self) -> Mode {
@@ -210,6 +222,9 @@ impl ControllerAccess<'_, '_> {
         f: impl FnOnce() -> R,
     ) -> R {
         use blockloom_core::physics::controller::with_service;
+        if let Some(ground) = self.curved() {
+            return with_service(ground, tick, f);
+        }
         match self.layers.as_ref().and_then(|layers| layers.mode) {
             Some(Mode::TwoD) => with_service(&self.two.service(at, predict), tick, f),
             Some(Mode::ThreeD) => {
@@ -323,7 +338,7 @@ pub fn apply_motion(
 /// and had not met on its last move is an Enter, one it keeps meeting a Stay
 /// and one it no longer meets an Exit; bodies that move are left to the
 /// contact lifecycle, which already hears them.
-fn announce_hits(
+pub(crate) fn announce_hits(
     engine: &mut crate::engine::Engine,
     touching: &mut HashMap<String, HashSet<String>>,
     dt: f32,

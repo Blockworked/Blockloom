@@ -99,6 +99,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     ai::register_simulation(app);
     crate::routes::register_simulation(app);
     crate::machines::register_simulation(app);
+    crate::curved::register_simulation(app);
     crate::living::register_simulation(app);
     atmosphere::register(app);
     crate::lan::register(app);
@@ -240,7 +241,15 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
                     .run_if(crate::is_3d)
                     .run_if(is_authority),
                 motor::drive_motors.run_if(is_authority),
-                controller::apply_motion.run_if(is_authority),
+                controller::apply_motion
+                    .run_if(is_authority)
+                    .run_if(not(crate::curved::is_bent)),
+                crate::curved::apply_motion
+                    .run_if(is_authority)
+                    .run_if(crate::curved::is_curved),
+                crate::curved::space::step
+                    .run_if(is_authority)
+                    .run_if(crate::curved::space::is_space),
                 world::apply_common,
             )
                 .chain()
@@ -308,12 +317,20 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
             plugins::stage(Stage::PostPhysics)
                 .run_if(is_authority)
                 .after(crate::plugin_meshes::PluginReadbackSet),
-            world::apply_parenting,
+            world::apply_parenting.run_if(not(crate::curved::space::is_space)),
             // Both recorders visit all poses. Advancing twice loses the previous step.
             dim2::record_poses.run_if(crate::is_2d),
             dim3::record_poses.run_if(crate::is_3d),
             dim2::track_contacts.run_if(crate::is_2d),
-            dim3::track_contacts.run_if(crate::is_3d),
+            dim3::track_contacts
+                .run_if(crate::is_3d)
+                .run_if(not(crate::curved::is_bent)),
+            crate::curved::finish
+                .run_if(is_authority)
+                .run_if(crate::curved::is_curved),
+            crate::curved::space::finish
+                .run_if(is_authority)
+                .run_if(crate::curved::space::is_space),
             crate::record::record,
         )
             .chain()

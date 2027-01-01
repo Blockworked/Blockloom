@@ -402,7 +402,7 @@ pub fn drive_motors(
             &actor,
             before_support
                 .as_deref()
-                .filter(|id| riding && !access.holds(&actor, id)),
+                .filter(|id| riding && !access.holds(&actor, id) && access.curved().is_none()),
             if portal {
                 transform.translation
             } else {

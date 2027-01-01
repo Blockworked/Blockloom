@@ -126,6 +126,8 @@ struct Drag {
     actor: String,
     handle: Handle,
     start: Transform,
+    /// The same as the world has it, which in curved space is another.
+    was: Transform,
     /// Where parallax showed it at the press, off `start`.
     shown: Vec3,
     press: Vec2,
@@ -216,6 +218,9 @@ pub struct SceneEditor {
     overlay_error: Option<String>,
     /// The cutscene open in the editor.
     reel: reel::Reel,
+    /// Where the editor's eye is in a scene whose whole space curves, and how
+    /// its handles move there.
+    bent: Option<crate::curved::studio::Bent>,
 }
 
 /// The casts a plugin tool has made since the button went down.
@@ -275,11 +280,17 @@ impl Default for SceneEditor {
             overlay_asked: None,
             overlay_error: None,
             reel: Default::default(),
+            bent: None,
         }
     }
 }
 
 impl SceneEditor {
+    /// The editor's eye in curved space, once there is one.
+    pub(crate) fn space_eye(&self) -> Option<blockloom_core::curved::kernel::volume::Pose> {
+        self.bent.as_ref().map(|b| b.eye)
+    }
+
     /// The corridor whose grip is held.
     pub(crate) fn shaping(&self) -> Option<&str> {
         let drag = self.drag.as_ref()?;
@@ -445,6 +456,7 @@ pub fn interact(
     target: Option<Res<crate::preview::PreviewTarget>>,
     terrains: Option<Res<crate::terrain::TerrainIndex>>,
     corridors: Option<Res<crate::corridors::Corridors>>,
+    curved: crate::curved::Bends,
     #[cfg(any(target_os = "linux", target_os = "windows"))] surface: Option<
         Res<crate::embed::GameSurface>,
     >,
@@ -455,6 +467,11 @@ pub fn interact(
     }
     let editor = editor.as_mut();
     seed_camera(&engine, editor, dimension.0);
+    editor.bent = crate::curved::studio::Bent::keep(
+        editor.bent.take(),
+        curved.space(),
+        &engine.project.world.camera,
+    );
 
     let space = windows
         .single()
@@ -508,6 +525,7 @@ pub fn interact(
                         &posed,
                         terrains.as_deref(),
                         corridors.as_deref(),
+                        curved.ground(),
                     );
                 } else {
                     // The release is where the drag ends, not where the
@@ -761,6 +779,11 @@ fn lens<'a>(
             scale: editor.flat.zoom * px_scale,
             size,
         },
+        // Everything is worked out about the eye there.
+        Mode::ThreeD if editor.bent.is_some() => Lens::Deep {
+            camera,
+            transform: GlobalTransform::IDENTITY,
+        },
         Mode::ThreeD => Lens::Deep {
             camera,
             transform: GlobalTransform::from(
@@ -782,6 +805,7 @@ fn press(
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     terrains: Option<&crate::terrain::TerrainIndex>,
     corridors: Option<&crate::corridors::Corridors>,
+    curved: Option<&blockloom_core::curved::ground::Ground>,
 ) {
     let alt = editor.held(&["AltLeft", "AltRight"]);
     let flat = matches!(lens, Lens::Flat { .. });
@@ -847,8 +871,10 @@ fn press(
                 posed,
                 terrains,
                 corridors,
+                curved,
                 &editor.parallax,
                 &editor.screens,
+                editor.bent.as_ref(),
             );
             let Some(actor) = picked else {
                 return;
@@ -896,6 +922,20 @@ fn steer_3d(
     dt: f32,
 ) {
     let fast = editor.held(&["ShiftLeft", "ShiftRight"]);
+    if let Some(bent) = editor.bent.as_mut() {
+        return steer_bent(
+            bent,
+            &mut editor.fly,
+            editor.nav,
+            &editor.keys,
+            fast,
+            size,
+            px_scale,
+            motion,
+            notches,
+            dt,
+        );
+    }
     let fly = &mut editor.fly;
     match editor.nav {
         Some(Nav::Look) => {
@@ -942,6 +982,55 @@ fn steer_3d(
     }
 }
 
+/// The same hands on the controls, in space that curves all ways.
+#[allow(clippy::too_many_arguments)]
+fn steer_bent(
+    bent: &mut crate::curved::studio::Bent,
+    fly: &mut Fly,
+    nav: Option<Nav>,
+    keys: &HashSet<String>,
+    fast: bool,
+    size: Vec2,
+    px_scale: f32,
+    motion: Vec2,
+    notches: f32,
+    dt: f32,
+) {
+    let turn = [motion.x, -motion.y].map(|v| f64::from(v * LOOK_RADIANS_PER_PX));
+    match nav {
+        Some(Nav::Look) => {
+            bent.look(turn[0], turn[1]);
+            if notches != 0.0 {
+                fly.speed = (fly.speed * 1.2f32.powf(notches)).clamp(0.2, 500.0);
+            }
+            let axis = |plus: &str, minus: &str| {
+                f32::from(i8::from(keys.contains(plus)) - i8::from(keys.contains(minus)))
+            };
+            let wish = Vec3::new(
+                axis("KeyD", "KeyA"),
+                axis("KeyE", "KeyQ"),
+                axis("KeyS", "KeyW"),
+            );
+            let speed = fly.speed * if fast { 4.0 } else { 1.0 };
+            let along = wish.normalize_or_zero() * speed * dt;
+            bent.fly(along.to_array().map(f64::from));
+        }
+        Some(Nav::Orbit) => bent.orbit(f64::from(fly.focus), turn[0], turn[1]),
+        Some(Nav::Pan) => {
+            let height = size.y / px_scale;
+            let per_px =
+                2.0 * fly.focus * (fly.fov.to_radians() / 2.0).tan() / height.max(1.0) / px_scale;
+            bent.fly([-motion.x * per_px, motion.y * per_px, 0.0].map(f64::from));
+        }
+        None => {}
+    }
+    if nav != Some(Nav::Look) && notches != 0.0 {
+        let step = (fly.focus * 0.15).max(0.2) * notches;
+        bent.fly([0.0, 0.0, f64::from(-step)]);
+        fly.focus = (fly.focus - step).max(0.5);
+    }
+}
+
 fn steer_2d(editor: &mut SceneEditor, size: Vec2, px_scale: f32, motion: Vec2, notches: f32) {
     let flat = &mut editor.flat;
     let scale = flat.zoom * px_scale;
@@ -969,6 +1058,19 @@ fn frame_selected(
     let Some(transform) = selected_transform(engine, editor, posed) else {
         return;
     };
+    if let Some(bent) = editor.bent.as_mut() {
+        let at = bent.typed(&transform);
+        let visual = editor
+            .selected
+            .as_deref()
+            .and_then(|id| engine.actor(id)?.visual());
+        let radius = visual
+            .map_or(0.5, |v| (half_extents3(v) * at.scale.abs()).length())
+            .max(0.5);
+        editor.fly.focus = radius * 3.0;
+        bent.frame(&at, f64::from(editor.fly.focus));
+        return;
+    }
     let visual = editor
         .selected
         .as_deref()
@@ -1006,12 +1108,25 @@ fn frame_selected(
     }
 }
 
+/// The selected actor's pose: where it is, or in curved space where it is
+/// about the eye.
 fn selected_transform(
     engine: &Engine,
     editor: &SceneEditor,
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
 ) -> Option<Transform> {
-    let entity = entity_of(engine, &editor.screens, editor.selected.as_deref()?)?;
+    let pose = placed_transform(engine, editor, editor.selected.as_deref()?, posed)?;
+    Some(editor.bent.as_ref().map_or(pose, |bent| bent.about(&pose)))
+}
+
+/// Where the world has something, as it is typed.
+fn placed_transform(
+    engine: &Engine,
+    editor: &SceneEditor,
+    id: &str,
+    posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
+) -> Option<Transform> {
+    let entity = entity_of(engine, &editor.screens, id)?;
     posed.get(entity).ok().map(|(_, pose, _)| pose.0)
 }
 
@@ -1033,8 +1148,10 @@ fn pick(
     posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
     terrains: Option<&crate::terrain::TerrainIndex>,
     corridors: Option<&crate::corridors::Corridors>,
+    curved: Option<&blockloom_core::curved::ground::Ground>,
     parallax: &HashMap<String, Vec3>,
     screens: &HashMap<String, ScreenAt>,
+    bent: Option<&crate::curved::studio::Bent>,
 ) -> Option<String> {
     let ray = lens.ray(at)?;
     let mut best: Option<(f32, String)> = None;
@@ -1053,6 +1170,13 @@ fn pick(
         let visual = engine.actor(&id.0).and_then(|actor| actor.visual());
         let ground = terrains.and_then(|t| t.terrains.get(&id.0));
         let hit = match (lens, ground) {
+            (Lens::Deep { .. }, _) if let Some(bent) = bent => {
+                bent.hit(visual, &pose, *ray.direction)
+            }
+            (Lens::Deep { .. }, _) if let Some(laid) = curved => {
+                let solid = crate::curved::map::filled(laid, visual, &pose);
+                crate::curved::map::hit(laid, &solid, ray)
+            }
             (Lens::Deep { .. }, Some((_, built))) => {
                 // A terrain is picked where the ray meets its ground.
                 let inverse = pose.compute_affine().inverse();
@@ -1183,6 +1307,11 @@ fn along_actor(view: &SceneView) -> bool {
     view.local || view.tool == SceneTool::Scale
 }
 
+/// The scene's own axes where something stands.
+fn scene_axes(editor: &SceneEditor, at: &Transform) -> Quat {
+    (editor.bent.as_ref()).map_or(Quat::IDENTITY, |bent| bent.axes(&bent.typed(at)))
+}
+
 fn gizmo_frame(
     engine: &Engine,
     editor: &SceneEditor,
@@ -1195,7 +1324,7 @@ fn gizmo_frame(
     let rotation = if turned {
         transform.rotation
     } else {
-        Quat::IDENTITY
+        scene_axes(editor, &transform)
     };
     let origin = transform.translation + editor.shown(editor.selected.as_deref()?);
     Some(Frame {
@@ -1502,8 +1631,9 @@ fn start_drag(
     let rotation = if turned {
         start.rotation
     } else {
-        Quat::IDENTITY
+        scene_axes(editor, &start)
     };
+    let was = placed_transform(engine, editor, &actor, posed).unwrap_or(start);
     let axes = [rotation * Vec3::X, rotation * Vec3::Y, rotation * Vec3::Z];
     let stretch = engine.stretch_of(&actor);
     let size = crate::world::size_of(&start, stretch);
@@ -1512,6 +1642,7 @@ fn start_drag(
         actor,
         handle,
         start,
+        was,
         press: at,
         axes,
         anchor: Vec3::ZERO,
@@ -1581,6 +1712,8 @@ fn drag_plane(drag: &Drag, lens: &Lens, ray: Ray3d) -> Vec3 {
     match (drag.handle, lens) {
         (_, Lens::Flat { .. }) => Vec3::Z,
         (Handle::Plane(axis), _) => drag.axes[axis],
+        // About an eye in curved space no one way is down.
+        _ if drag.was != drag.start => lens.forward(),
         // Across the ground, unless the ground is seen edge on.
         (Handle::Body, _) if ray.direction.y.abs() > 0.2 => Vec3::Y,
         _ => lens.forward(),
@@ -1618,6 +1751,8 @@ fn update_drag(
 ) {
     let snapping = editor.snapping();
     let view = editor.view.clone();
+    let bent = editor.bent.clone();
+    let typed = |at: Transform| bent.as_ref().map_or(at, |b| b.typed(&at));
     let Some(drag) = editor.drag.as_mut() else {
         return;
     };
@@ -1652,7 +1787,7 @@ fn update_drag(
         }
         let (spec, pose) = resize(grip, drag.handle, &drag.start, length);
         let actor = drag.actor.clone();
-        set_pose(posed, entity, pose);
+        set_pose(posed, entity, typed(pose));
         set_volume(engine, &actor, spec);
         carry_children(engine, &actor, posed);
         return;
@@ -1733,7 +1868,7 @@ fn update_drag(
                 _ => &[0, 1, 2],
             };
             let gizmo_axes = matches!(handle, Handle::Axis(_) | Handle::Plane(_));
-            if snapping && view.local && gizmo_axes {
+            if snapping && (view.local || bent.is_some()) && gizmo_axes {
                 // Along the actor's own axes: the distance snaps, not the spot.
                 let mut snapped = Vec3::ZERO;
                 for &axis in moved_axes {
@@ -1742,13 +1877,25 @@ fn update_drag(
                 next.translation = drag.start.translation + snapped;
             } else {
                 next.translation = drag.start.translation + delta;
-                if snapping {
+                if snapping && bent.is_none() {
                     for &axis in moved_axes {
                         next.translation[axis] = snap(next.translation[axis], view.grid);
                     }
                 }
             }
         }
+    }
+    let mut next = typed(next);
+    let across = matches!(drag.handle, Handle::Free | Handle::Body);
+    if bent.is_some() && snapping && across && view.tool != SceneTool::Scale {
+        next.translation = next
+            .translation
+            .to_array()
+            .map(|v| snap(v, view.grid))
+            .into();
+    }
+    if bent.is_some() && view.tool == SceneTool::Scale {
+        (next.translation, next.rotation) = (drag.was.translation, drag.was.rotation);
     }
     set_pose(posed, entity, next);
     let actor = drag.actor.clone();
@@ -1862,7 +2009,7 @@ fn finish_drag(
         return;
     };
     if let Some(screen) = editor.screens.get(&drag.actor) {
-        if pose != drag.start {
+        if pose != drag.was {
             let space = placed(&screen.space, &screen.base, &pose);
             let path = drag.actor[SCREEN_SELECTION.len()..].to_owned();
             editor.landed = Some((path.clone(), space.clone(), 60));
@@ -1878,7 +2025,7 @@ fn finish_drag(
         let now = actor?.components.volume()?;
         (now != &grip.start).then(|| bounds_of(now))
     });
-    if pose == drag.start && volume.is_none() {
+    if pose == drag.was && volume.is_none() {
         return;
     }
     // A child placed in its parent's frame keeps that frame.
@@ -1912,7 +2059,7 @@ fn cancel_drag(
         set_volume(engine, &drag.actor, grip.start);
     }
     if let Some(entity) = entity_of(engine, &editor.screens, &drag.actor) {
-        set_pose(posed, entity, drag.start);
+        set_pose(posed, entity, drag.was);
         carry_children(engine, &drag.actor, posed);
     }
 }
@@ -1948,8 +2095,11 @@ pub fn apply_view(
         let mut next = *transform;
         match dimension.0 {
             Mode::ThreeD => {
-                next.translation = editor.fly.position;
-                next.rotation = editor.fly.rotation();
+                // In curved space the picture itself places the camera.
+                if editor.bent.is_none() {
+                    next.translation = editor.fly.position;
+                    next.rotation = editor.fly.rotation();
+                }
                 if let Projection::Perspective(perspective) = projection.as_ref()
                     && perspective.fov != editor.fly.fov.to_radians()
                     && let Projection::Perspective(perspective) = projection.as_mut()
@@ -1993,6 +2143,7 @@ pub fn draw(
     mut lines: Gizmos,
     mut handles: Gizmos<HandleGizmos>,
     mut outline_of: Local<corridor::Outline>,
+    curved: crate::curved::Bends,
 ) {
     // A playing cutscene has the view to itself.
     if !editing(&engine, &editor) || (editor.following() && editor.reel_playing()) {
@@ -2013,7 +2164,20 @@ pub fn draw(
 
     let stand = |entity| posed.get(entity).ok().map(|(_, pose, _)| pose.0);
     reel::draw(&mut lines, &mut handles, &engine, &editor, mode, &stand);
-    if editor.view.show_grid && !editor.following() {
+    if let Some(bent) = &editor.bent {
+        draw_bent(
+            &mut handles,
+            &engine,
+            &editor,
+            bent,
+            &lens,
+            px_scale,
+            environment.background,
+            &actors,
+            &posed,
+        );
+    }
+    if editor.view.show_grid && !editor.following() && editor.bent.is_none() {
         let background = environment.background;
         match mode {
             Mode::ThreeD => draw_grid_3d(&mut lines, &editor, grid_ink(background)),
@@ -2027,6 +2191,7 @@ pub fn draw(
     // right where it is.
     let game_camera = &engine.project.world.camera;
     if mode == Mode::ThreeD
+        && editor.bent.is_none()
         && Vec3::from(game_camera.position).distance(editor.fly.position) > 1.0
         && !engine
             .project
@@ -2058,7 +2223,7 @@ pub fn draw(
     }
 
     // Actors with nothing to draw still get a marker, so they can be found.
-    for (id, visibility) in &actors {
+    for (id, visibility) in actors.iter().filter(|_| editor.bent.is_none()) {
         let Some(entity) = engine.entities.get(&id.0) else {
             continue;
         };
@@ -2105,7 +2270,17 @@ pub fn draw(
         if selected {
             let mut shown = pose.0;
             shown.translation += editor.shown(&id.0);
-            outline(&mut handles, visual, &shown, mode, &lens, px_scale);
+            match curved.ground() {
+                Some(ground) => {
+                    let needle = engine
+                        .actor(&id.0)
+                        .is_some_and(|a| a.components.needle().is_some());
+                    for line in crate::curved::map::marks(ground, visual, &shown, needle) {
+                        handles.linestrip(line, SELECTED);
+                    }
+                }
+                None => outline(&mut handles, visual, &shown, mode, &lens, px_scale),
+            }
         }
     }
 
@@ -2136,6 +2311,10 @@ pub fn draw(
         px_scale,
         &posed,
     );
+
+    if let Some(ground) = curved.ground() {
+        lines.linestrip(crate::curved::map::edge(ground), GRIP);
+    }
 
     for stroke in &engine.machine_watch.strokes {
         let color = crate::scene_gizmos::machine_ink(stroke.ink);
@@ -2261,6 +2440,50 @@ fn centre_handle(handles: &mut Gizmos<HandleGizmos>, frame: &Frame, lens: &Lens,
         frame.length * 0.1,
         color,
     );
+}
+
+/// The selection, markers and level of a scene whose whole space curves.
+#[allow(clippy::too_many_arguments)]
+fn draw_bent(
+    handles: &mut Gizmos<HandleGizmos>,
+    engine: &Engine,
+    editor: &SceneEditor,
+    bent: &crate::curved::studio::Bent,
+    lens: &Lens,
+    px_scale: f32,
+    background: Color,
+    actors: &Query<(&ActorId, &Visibility)>,
+    posed: &Query<(&mut Transform, &mut PhysicsPose, &mut PrevPose)>,
+) {
+    if editor.view.show_grid {
+        let ink = grid_ink(background).with_alpha(0.10);
+        for line in bent.sheet(f64::from(editor.view.grid.max(0.25) * 4.0)) {
+            handles.linestrip(line, ink);
+        }
+    }
+    for (id, visibility) in actors {
+        let Some(at) = placed_transform(engine, editor, &id.0, posed) else {
+            continue;
+        };
+        let actor = engine.actor(&id.0);
+        let visual = actor.and_then(|actor| actor.visual());
+        let hidden = *visibility == Visibility::Hidden;
+        let light = actor.and_then(|a| a.components.light());
+        if visual.is_none() || hidden || light.is_some() {
+            let shown = bent.about(&at).translation;
+            let size = 10.0 * px_scale * lens.world_per_px(shown);
+            let color = match light {
+                Some(light) => crate::world::parse_color(&light.color).with_alpha(0.8),
+                None => Color::srgba(1.0, 1.0, 1.0, if hidden { 0.25 } else { 0.6 }),
+            };
+            handles.cross(Isometry3d::from_translation(shown), size, color);
+        }
+        if editor.selected.as_deref() == Some(id.0.as_str()) {
+            for line in bent.outline(visual, &at) {
+                handles.linestrip(line, SELECTED);
+            }
+        }
+    }
 }
 
 fn outline(

@@ -211,6 +211,7 @@ pub fn detect_clicks(
     )>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
+    curved: crate::curved::Standing,
 ) {
     if workbench.is_some_and(|w| w.is_fenced() || w.is_mouse_fenced("left"))
         || !engine.running
@@ -342,7 +343,9 @@ pub fn detect_clicks(
                     Err(_) => return,
                 },
             };
-            for (id, transform) in &actors {
+            // What shows there, and nothing behind it.
+            hits.extend(curved.under(&engine, ray));
+            for (id, transform) in actors.iter().filter(|_| !curved.bent()) {
                 let Some(visual) = engine.actor(&id.0).and_then(|a| a.visual()).cloned() else {
                     continue;
                 };

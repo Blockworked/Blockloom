@@ -590,6 +590,7 @@ pub fn batch_meshes(
             Without<crate::materials::TilemapLook>,
             Without<crate::model::ModelChild>,
             Without<crate::light_probes::ProbeOwner>,
+            Without<crate::curved::draw::Laid>,
         ),
     >,
 ) {

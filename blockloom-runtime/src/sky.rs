@@ -426,7 +426,10 @@ fn resolve_sky(
         .as_ref()
         .and_then(|hdri| images.get(hdri))
         .map_or(1, |image| image.texture_descriptor.mip_level_count);
-    let mut params = SkyParams::resolve(&document.world.sky, &environment, hdri_mips);
+    // Space that curves all ways has no sky round it, only its haze.
+    let mut params = (!document.world.geometry.is_space())
+        .then(|| SkyParams::resolve(&document.world.sky, &environment, hdri_mips))
+        .flatten();
     // An HDRI still loading is no sky yet.
     if params.is_some_and(|p| p.info.x == KIND_HDRI) && state.hdri.is_none() {
         params = None;

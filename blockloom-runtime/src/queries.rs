@@ -132,6 +132,8 @@ pub struct PhysicsAccess<'w, 's> {
     two: d2::World2<'w, 's>,
     three: d3::World3<'w, 's>,
     layers: Option<Res<'w, PhysicsLayers>>,
+    curved: Option<Res<'w, crate::curved::CurvedGround>>,
+    space: Option<Res<'w, crate::curved::space::CurvedSpace>>,
 }
 
 impl PhysicsAccess<'_, '_> {
@@ -140,6 +142,12 @@ impl PhysicsAccess<'_, '_> {
     pub fn scope<R>(&self, tick: u64, f: impl FnOnce() -> R) -> R {
         use blockloom_core::physics::query::with_service;
         use blockloom_core::scene::Mode;
+        if let Some(ground) = self.curved.as_ref().and_then(|c| c.get()) {
+            return with_service(ground, tick, f);
+        }
+        if let Some(space) = self.space.as_ref().and_then(|c| c.get()) {
+            return with_service(space, tick, f);
+        }
         match self.layers.as_ref().and_then(|layers| layers.mode) {
             Some(Mode::TwoD) => with_service(&self.two.service(), tick, f),
             Some(Mode::ThreeD) => with_service(&self.three.service(), tick, f),
@@ -160,6 +168,11 @@ pub struct QueryAccess<'w, 's> {
 }
 
 impl QueryAccess<'_, '_> {
+    /// The curved ground the scene stands on, if it does.
+    pub(crate) fn curved(&self) -> Option<&blockloom_core::curved::ground::Ground> {
+        self.controllers.curved()
+    }
+
     // A third-person boom meets the displayed aperture and the same Rapier colliders.
     pub(crate) fn camera_scope<R>(
         &self,
@@ -184,6 +197,12 @@ impl QueryAccess<'_, '_> {
     pub fn scope<R>(&self, tick: u64, f: impl FnOnce() -> R) -> R {
         use blockloom_core::physics::query::with_service;
         use blockloom_core::scene::Mode;
+        if let Some(ground) = self.controllers.curved() {
+            return with_service(ground, tick, || self.controllers.scope(tick, f));
+        }
+        if let Some(space) = self.controllers.space() {
+            return with_service(space, tick, f);
+        }
         match self.layers.as_ref().and_then(|layers| layers.mode) {
             Some(Mode::TwoD) => with_service(&self.two.service(), tick, || {
                 self.controllers.scope(tick, f)

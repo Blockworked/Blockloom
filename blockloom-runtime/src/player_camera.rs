@@ -120,6 +120,13 @@ pub fn seat_actor(engine: &Engine, seat: u8) -> Option<String> {
 }
 
 pub fn wants_lock(engine: &Engine) -> bool {
+    use blockloom_core::curved::free::Steered;
+    if engine.project.world.geometry.is_space() {
+        return engine.project.actors.iter().any(|actor| {
+            (actor.components.space_mover())
+                .is_some_and(|m| m.camera && m.look > 0.0 && m.steered == Steered::Player)
+        });
+    }
     engine.attached.any("PlayerCamera")
         && engine.project.actors.iter().any(|actor| {
             actor.components.contains("Camera")
@@ -199,6 +206,14 @@ pub fn pose_3d(
     let continuous = rooms.is_some_and(RoomViews::continuous);
     if spec.is_none() && !continuous {
         legacy_3d(engine, rig, target, offset, Quat::IDENTITY, camera);
+        if let Some(ground) = queries.curved() {
+            let ahead = camera.rotation * Vec3::NEG_Z;
+            facing.1 = Some((-ahead.x).atan2(-ahead.z));
+            let (eye, turn) =
+                crate::curved::carried(ground, target.translation, camera.translation);
+            camera.translation = eye;
+            camera.rotation = turn * camera.rotation;
+        }
         return;
     }
     let entity = engine.entities.get(actor).copied();
@@ -215,6 +230,15 @@ pub fn pose_3d(
     }
     if let Some(rooms) = rooms {
         state.cross(rooms, entity, target.translation, rig, spec);
+    }
+    let curved = queries.curved();
+    if let Some(ground) = curved {
+        // The view keeps looking the same way as its actor is carried along.
+        let to = target.translation;
+        if let Some(from) = state.last.replace(to) {
+            let turned = ground.turned(from.to_array(), to.to_array()) as f32;
+            state.yaw += turned.to_degrees();
+        }
     }
     let live = engine.running && !engine.paused;
     if !engine.running {
@@ -272,6 +296,9 @@ pub fn pose_3d(
         0.0
     };
     let pivot = target.translation + target.rotation * (offset - Vec3::Y * drop);
+    // Worked out as if on flat ground, then laid along it: first from the
+    // actor to the pivot, then from there to the eye.
+    let laid = curved.map(|g| (g, crate::curved::carried(g, target.translation, pivot)));
     let (eye, rotation) = match rig.view {
         CameraView::FirstPerson => (pivot, yaw * Quat::from_rotation_x(rig.pitch.to_radians())),
         CameraView::ThirdPerson => {
@@ -285,7 +312,14 @@ pub fn pose_3d(
                     queries.camera_scope(
                         engine.contact_ticks,
                         rooms.and_then(RoomViews::moving_geometry),
-                        || first_contact(spec, actor, pivot, back, wanted),
+                        || match laid {
+                            Some((ground, (at, turn))) => {
+                                let to = at + turn * back * wanted;
+                                let (to, _) = crate::curved::carried(ground, at, to);
+                                first_contact(spec, actor, at, to)
+                            }
+                            None => first_contact(spec, actor, pivot, pivot + back * wanted),
+                        },
                     )
                 })
                 .flatten();
@@ -304,6 +338,16 @@ pub fn pose_3d(
         }
     };
     facing.1 = settled_yaw(rotation);
+    let (eye, rotation) = match laid {
+        Some((ground, (at, turn))) => {
+            // Walking goes by the actor's own axes, not the eye's.
+            let ahead = rotation * Vec3::NEG_Z;
+            facing.1 = live.then(|| (-ahead.x).atan2(-ahead.z));
+            let (eye, more) = crate::curved::carried(ground, at, at + turn * (eye - pivot));
+            (eye, more * turn * rotation)
+        }
+        None => (eye, rotation),
+    };
     if rig.view == CameraView::FirstPerson && spec.turn_body && spec.look && live {
         facing.0.insert(
             actor.to_string(),
@@ -325,21 +369,15 @@ pub fn pose_3d(
     camera.rotation = rotation;
 }
 
-/// How far along `direction` from `pivot` a swept ball gets before touching
-/// the world, ignoring the camera's own actor.
-fn first_contact(
-    spec: &PlayerCameraSpec,
-    actor: &str,
-    pivot: Vec3,
-    direction: Vec3,
-    wanted: f32,
-) -> Option<f32> {
+/// How far from `pivot` toward `to` a swept ball gets before touching the
+/// world, ignoring the camera's own actor.
+fn first_contact(spec: &PlayerCameraSpec, actor: &str, pivot: Vec3, to: Vec3) -> Option<f32> {
     let request = QueryRequest::Cast {
         shape: QueryShape::Ball {
             radius: spec.collision_radius.max(0.01),
         },
         from: pivot.to_array(),
-        to: (pivot + direction * wanted).to_array(),
+        to: to.to_array(),
     };
     let filter = QueryFilter {
         triggers: TriggerPolicy::Ignore,

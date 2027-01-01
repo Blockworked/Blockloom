@@ -53,6 +53,7 @@ mod contacts;
 mod controller;
 pub mod corridors;
 mod culling;
+pub mod curved;
 mod decals;
 mod decals_deferred;
 mod destruction;
@@ -740,6 +741,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         cloud_layers::register(app);
         beams::register(app);
         terrain::register(app);
+        curved::register_presentation(app);
         app.add_systems(
             PostUpdate,
             (doorways3::draw, cloth::render::draw)

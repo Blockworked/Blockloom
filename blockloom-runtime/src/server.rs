@@ -119,6 +119,10 @@ pub struct ServerTick {
     pub poses: Vec<ActorPose>,
     #[serde(skip)]
     pub(crate) cloth: crate::cloth::Frames,
+    /// True poses of a scene whose whole space curves, which ten numbers can't
+    /// hold. Such a scene never leaves this process.
+    #[serde(skip)]
+    pub(crate) space: Option<std::sync::Arc<blockloom_core::curved::frame::Frame>>,
     /// Segment anchors travel with their settled poses on the integrated link.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) crossings: Vec<(String, CrossingPose)>,
@@ -728,6 +732,7 @@ fn take_input(mut sensors: Sensors) {
         sensors.lan_games = s.lan_games.clone();
         sensors.lan_hosting = s.lan_hosting;
         sensors.machines = s.machines.clone();
+        sensors.curved = s.curved.clone();
     });
     sensors.actors = blockloom_core::sense::take_actors();
     // Characters live here too, and an approach waits on what they know.
@@ -788,7 +793,10 @@ fn send_tick(
     changed: Query<Posed, PoseChanged>,
     doors: Option<Res<crate::doorways3::Doorways3>>,
     previous: Query<&PrevPose>,
-    cloth: Query<(&ActorId, &crate::cloth::Surface)>,
+    (cloth, bent): (
+        Query<(&ActorId, &crate::cloth::Surface)>,
+        Option<Res<crate::curved::space::SpaceSeen>>,
+    ),
     // Whether the last tick was sent by a running world.
     mut ran: Local<Option<bool>>,
 ) {
@@ -884,6 +892,7 @@ fn send_tick(
         } else {
             Vec::new()
         },
+        space: bent.filter(|_| engine.running).and_then(|s| s.now.clone()),
         crossings,
         portal_interval,
         partial,
@@ -1233,9 +1242,12 @@ fn preview_frame(
     facing: Res<crate::player_camera::BodyFacing>,
     mut workbench: Option<ResMut<crate::workbench::WorkbenchHost>>,
     standing: Option<Res<crate::xr::stand::Standing>>,
+    curved: Option<Res<crate::curved::CurvedGround>>,
 ) {
-    // A headset draws its player on a clock of its own (`VrTrack`).
-    if standing.is_some_and(|standing| standing.actor.is_some()) {
+    // A headset draws its player on a clock of its own (`VrTrack`), and curved
+    // ground draws its where the server left it.
+    if standing.is_some_and(|standing| standing.actor.is_some()) || crate::curved::is_curved(curved)
+    {
         following.prediction.rest();
         return;
     }
@@ -1433,7 +1445,10 @@ fn take_ticks(
     mut own: ResMut<crate::vr_player::OwnSeat>,
     transforms: Query<&Transform, With<ActorId>>,
     colors: Query<&roster::LiveColor>,
-    mut cloth: Query<&mut crate::cloth::Surface>,
+    (mut cloth, mut bent): (
+        Query<&mut crate::cloth::Surface>,
+        ResMut<crate::curved::space::SpaceSeen>,
+    ),
     time: Res<Time>,
 ) {
     let ticks = following.server.lock().expect("server link").ticks();
@@ -1507,6 +1522,9 @@ fn take_ticks(
         }
         if !remote && !engine.rebuild {
             crate::cloth::receive(&engine, &mut cloth, tick.cloth);
+            if let Some(frame) = tick.space {
+                bent.push(frame);
+            }
         }
         // Only the authority runs the VM. Its bridge leaves editor output to the client.
         for effect in tick.effects.into_iter().filter(for_clients) {
