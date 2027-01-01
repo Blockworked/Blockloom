@@ -320,6 +320,8 @@ fn lasting_state(world: vec3<f32>, frame: vec4<f32>, map: texture_2d<f32>) -> ve
     let uv = (world.xz - frame.xy) / frame.z;
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return vec2<f32>(0.0); }
     let size = vec2<i32>(textureDimensions(map));
+    // A new surface has a white pixel here until it is handed the map.
+    if (size.x <= 1) { return vec2<f32>(0.0); }
     let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
     let low = vec2<i32>(floor(p));
     let f = fract(p);
@@ -338,6 +340,7 @@ fn wetness_at(world: vec3<f32>, frame: vec4<f32>, map: texture_2d<f32>) -> f32 {
     let uv = (world.xz - (frame.xy - vec2<f32>(frame.z * 0.5))) / frame.z;
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return -1.0; }
     let size = vec2<i32>(textureDimensions(map));
+    if (size.x <= 1) { return -1.0; }
     let p = uv * vec2<f32>(size) - vec2<f32>(0.5);
     let low = vec2<i32>(floor(p));
     let f = fract(p);

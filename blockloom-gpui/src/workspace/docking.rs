@@ -248,6 +248,9 @@ impl Editor {
             PanelId::Captures => {
                 self.ensure_captures(cx);
             }
+            PanelId::Textures => {
+                self.ensure_textures(cx);
+            }
             PanelId::Problems => {
                 let existed = self.problems.is_some();
                 self.ensure_problems(window, cx);
@@ -283,6 +286,7 @@ impl Editor {
             PanelId::Living => self.living.clone().map(Into::into),
             PanelId::Machines => self.machines.clone().map(Into::into),
             PanelId::Captures => self.captures.clone().map(Into::into),
+            PanelId::Textures => self.textures.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -337,6 +341,11 @@ impl Editor {
             PanelId::Captures => {
                 if let Some(view) = &self.captures {
                     view.update(cx, |c, cx| c.set_width(width, cx));
+                }
+            }
+            PanelId::Textures => {
+                if let Some(view) = &self.textures {
+                    view.update(cx, |t, cx| t.set_width(width, cx));
                 }
             }
             PanelId::Profiler => {}
@@ -394,6 +403,10 @@ impl Editor {
                 .captures
                 .as_ref()
                 .is_some_and(|c| c.read(cx).editing(window, cx)),
+            PanelId::Textures => self
+                .textures
+                .as_ref()
+                .is_some_and(|t| t.read(cx).editing(window, cx)),
             PanelId::Plugin { key } => self
                 .plugin_views
                 .get(key)

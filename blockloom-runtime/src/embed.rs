@@ -1912,6 +1912,8 @@ mod tests {
     use super::*;
     use blockloom_protocol::SceneView;
 
+    mod texture_sets;
+
     fn images(count: usize) -> Vec<SharedImage> {
         (0..count)
             .map(|_| SharedImage {

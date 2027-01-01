@@ -986,6 +986,12 @@ impl Editor {
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
             ("editor.captures", PanelId::Captures, "Captures", "camera"),
+            (
+                "editor.textures",
+                PanelId::Textures,
+                "Texture sets",
+                "image",
+            ),
         ] {
             let active = self.panel_visible_anywhere(&panel);
             let tone = if active { "accent" } else { "textDim" };

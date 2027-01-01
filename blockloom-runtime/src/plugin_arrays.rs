@@ -10,7 +10,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::ShaderRef;
 use std::collections::HashMap;
-mod mips;
+pub(crate) mod mips;
 
 pub type ArrayMaterial = ExtendedMaterial<StandardMaterial, ArraySurface>;
 

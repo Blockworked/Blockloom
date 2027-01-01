@@ -12,6 +12,7 @@ pub enum PanelReply {
     Loom(u64, Result<Value, String>),
     Machines(u64, Result<Value, String>),
     Captures(u64, Result<Value, String>),
+    Textures(u64, Result<Value, String>),
     Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
     Scene(u64, Result<Value, String>),
@@ -311,6 +312,25 @@ pub fn start(
                         std::thread::spawn(move || {
                             let result = worker.dispatch(name, args);
                             let _ = sent.send(PanelReply::Captures(token, result));
+                        });
+                    }
+                }
+                Ok((name, mut args)) if args.get("_textures").is_some() => {
+                    let taken = args.as_object_mut().and_then(|a| a.remove("_textures"));
+                    let token = taken.and_then(|v| v.as_u64()).unwrap_or_default();
+                    // Everything else reads or makes pictures.
+                    let quick = [
+                        "cancel_texture_set",
+                        "texture_set_progress",
+                        "stop_texture_preview",
+                    ];
+                    if quick.contains(&name) {
+                        panel = Some(PanelReply::Textures(token, backend.dispatch(name, args)));
+                    } else {
+                        let (worker, sent) = (backend.clone(), published.clone());
+                        std::thread::spawn(move || {
+                            let result = worker.dispatch(name, args);
+                            let _ = sent.send(PanelReply::Textures(token, result));
                         });
                     }
                 }

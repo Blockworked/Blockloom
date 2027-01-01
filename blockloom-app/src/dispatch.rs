@@ -910,6 +910,37 @@ impl Backend {
                 app,
                 arg(&args, "actorId")?,
             )?),
+            "find_texture_sets" => commands::texture_sets::find(state, arg(&args, "paths")?),
+            "check_texture_set" => commands::texture_sets::check(state, &arg(&args, "set")?),
+            "view_texture_set" => {
+                commands::texture_sets::view(state, &arg(&args, "set")?, arg(&args, "look")?)
+            }
+            "preview_texture_set" => commands::texture_sets::preview(
+                state,
+                &arg(&args, "set")?,
+                &arg::<String>(&args, "actorId")?,
+                arg::<Option<bool>>(&args, "white")?.unwrap_or(false),
+            ),
+            "stop_texture_preview" => to_json(commands::texture_sets::end_preview(state)?),
+            "create_texture_set" => commands::texture_sets::create(
+                state,
+                app,
+                &arg(&args, "set")?,
+                arg(&args, "actorId")?,
+                arg::<Option<bool>>(&args, "white")?.unwrap_or(false),
+            ),
+            "read_texture_set" => {
+                commands::texture_sets::read(state, &arg::<String>(&args, "path")?)
+            }
+            "reimport_texture_set" => commands::texture_sets::reimport(
+                state,
+                app,
+                &arg::<String>(&args, "path")?,
+                arg(&args, "set")?,
+                arg(&args, "edited")?,
+            ),
+            "cancel_texture_set" => to_json(commands::texture_sets::cancel(state)?),
+            "texture_set_progress" => commands::texture_sets::progress(state),
             "list_captures" => commands::captures::list(state),
             "create_capture" => {
                 commands::captures::create(state, app, &arg::<String>(&args, "name")?)

@@ -45,6 +45,8 @@ enum Op {
 
 enum Action {
     Art(bool, Option<String>),
+    /// The Texture sets panel, on a folder or a material if one is named.
+    Textures(Option<String>),
     Request(Command),
     Scene(String),
     Assign(String),
@@ -152,6 +154,9 @@ impl Editor {
                 match action {
                     Action::Art(model, path) => {
                         this.open_art(*model, path.clone(), None, window, cx)
+                    }
+                    Action::Textures(path) => {
+                        this.open_textures(path.iter().cloned().collect(), window, cx)
                     }
                     Action::Close => {
                         this.hide_panel(&crate::workspace::PanelId::Assets, window, cx)
@@ -879,6 +884,20 @@ impl Assets {
                 },
             )));
         }
+        let material = blockloom_core::material_asset::is_material(&entry.path);
+        if folder || material {
+            let title = if folder {
+                "Find texture sets"
+            } else {
+                "Texture set"
+            };
+            row = row.child(tool(kit, title, "image", false, text).on_click(cx.listener(
+                |this, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(Action::Textures(Some(this.selected.clone())));
+                },
+            )));
+        }
         if let Some((title, icon)) = use_asset::button(kind, &entry.path) {
             row = row.child(tool(kit, title, icon, false, text).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -1113,6 +1132,10 @@ impl Assets {
                 tool(kit, "Sound effects", "volume-2", false, wide).on_click(
                     cx.listener(|this, _, window, cx| this.open_baker(false, window, cx)),
                 ),
+            );
+            bar = bar.child(
+                tool(kit, "Texture sets", "image", false, wide)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Action::Textures(None)))),
             );
             bar = bar.child(
                 tool(

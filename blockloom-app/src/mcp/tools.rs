@@ -787,6 +787,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "add-land",
     "use-worldgen-graph",
     "grow-world",
+    "read-texture-set",
     "list-captures",
     "create-capture",
     "read-capture",

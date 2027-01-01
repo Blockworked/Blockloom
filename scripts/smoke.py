@@ -581,6 +581,69 @@ def flow_captures(shell, work, env, args):
     shell.run("close-project")
 
 
+def flow_textures(shell, work, env, args):
+    """A texture set made into a material, made again around a scale set by hand, then built with its folder gone."""
+    origin = work / "fabric-origin"
+    shutil.copytree(ROOT / "res" / "samples" / "material-inspection", origin)
+    state = shell.run(f'create-project name="Textured" location="{work}" mode=ThreeD')["state"]
+    folder = pathlib.Path(state["project_path"])
+    ball = next(a["id"] for a in actors(state) if a["name"] == "Player")
+
+    def worn():
+        actor = next(a for a in actors(shell.run("sync-status")["state"]) if a["id"] == ball)
+        return next(c for c in actor["components"] if c["component"] == "Material")
+
+    def run(command, **args):
+        return shell.run(f"{command} {json.dumps(args)}")["result"]
+
+    found = run("find-texture-sets", paths=[str(origin)])["sets"]
+    check(len(found) == 1, f"one set was read as {len(found)}")
+    chosen = found[0]["set"] | {"coverage": [0.5, 0.5]}
+    said = run("check-texture-set", set=chosen)
+    if not said["ready"]:
+        # Its normal map is OpenGL's, as glTF has them, and doesn't say so.
+        chosen["normal"]["green"] = "opengl"
+        asked = [i["id"] for i in run("check-texture-set", set=chosen)["issues"] if i["level"] == "ask"]
+        chosen["confirmed"] = asked
+    path = run("create-texture-set", set=chosen, actorId=ball, white=True)["material"]
+    made = worn()
+    check(made["material"]["tiling"] == [2.0, 2.0], f"half a metre came to {made['material']['tiling']}")
+    check(made["material"]["maps"]["metallic"] and made["material"]["maps"]["occlusion"], "a packed map lost a channel")
+    made["material"]["tiling"] = [3.0, 3.0]
+    run("set-actor-component", actorId=ball, name="Material", component=made)
+
+    color = origin / "technicalFabricSmall_basecolor_256.png"
+    color.write_bytes((origin / "technicalFabricSmall_sheen_256.png").read_bytes())
+    read = run("read-texture-set", path=path)
+    source = next(s for s in read["sources"] if s["role"] == "base_color")
+    check(source["originStanding"] == "changed", f"nobody noticed the new color: {source}")
+    drawn = folder / worn()["material"]["albedo_texture"]
+    before = drawn.read_bytes()
+    again = read["set"]
+    again["base_color"]["source"] = source["origin"]
+    run("reimport-texture-set", path=path, set=again)
+    check(drawn.read_bytes() != before, "the new color isn't in the texture")
+    check(worn()["material"]["tiling"] == [3.0, 3.0], "making it again undid a scale set by hand")
+    shell.run("undo")
+    check(drawn.read_bytes() == before, "undo left the new texture")
+    shell.run("redo")
+
+    shell.run("save-project")
+    shell.run("close-project")
+    shutil.rmtree(origin)
+    shell.run(f'open-project path="{folder}"')
+    check(worn()["material"]["tiling"] == [3.0, 3.0], "the scale is gone once it is opened again")
+    out = work / "textured-build"
+    shell.run(f'build-game path="{out}" fast=false')
+    built = next(p for p in out.iterdir() if p.is_dir())
+    for name in ("albedo_texture", "normal_texture", "roughness_texture"):
+        carried = list(built.rglob(pathlib.Path(worn()["material"][name]).name))
+        check(len(carried) == 1, f"the built game has {len(carried)} of its {name}")
+    check(not list(built.rglob("references")), "the built game carries the original maps")
+    run_player(built, 6, env)
+    shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -700,6 +763,7 @@ FLOWS = {
     "lan": flow_lan,
     "living": flow_living,
     "captures": flow_captures,
+    "textures": flow_textures,
     "machines": flow_machines,
     "ways": flow_ways,
     "server": flow_server,

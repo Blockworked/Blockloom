@@ -46,6 +46,9 @@ pub struct SurfaceMaterial {
     pub normal_texture: String,
     #[serde(default)]
     pub roughness_texture: String,
+    /// What the maps above hold, and how they are laid on.
+    #[serde(default, skip_serializing_if = "MapReading::is_plain")]
+    pub maps: MapReading,
     #[serde(default = "default_tiling")]
     pub tiling: [f32; 2],
     #[serde(default)]
@@ -105,6 +108,7 @@ impl Default for SurfaceMaterial {
             albedo_texture: String::new(),
             normal_texture: String::new(),
             roughness_texture: String::new(),
+            maps: MapReading::default(),
             tiling: default_tiling(),
             offset: [0.0; 2],
             rotation: 0.0,
@@ -158,6 +162,7 @@ impl SurfaceMaterial {
             || !self.albedo_texture.is_empty()
             || !self.normal_texture.is_empty()
             || !self.roughness_texture.is_empty()
+            || !self.maps.is_plain()
             || self.tiling != default_tiling()
             || self.offset != [0.0; 2]
             || self.rotation != 0.0
@@ -173,8 +178,82 @@ impl SurfaceMaterial {
     /// Whether the surface needs the projected (box) material rather than a
     /// plain standard one.
     pub fn is_projected(&self) -> bool {
-        self.box_projection || !self.roughness_texture.is_empty() || self.detail.is_active()
+        self.box_projection
+            || !self.roughness_texture.is_empty()
+            || !self.maps.is_plain()
+            || self.detail.is_active()
     }
+
+    /// The files of its color, normal and roughness maps.
+    pub fn maps_named(&self) -> impl Iterator<Item = &str> {
+        let maps = [
+            &self.albedo_texture,
+            &self.normal_texture,
+            &self.roughness_texture,
+        ];
+        maps.into_iter().map(|m| m.trim()).filter(|m| !m.is_empty())
+    }
+
+    /// Whether it names a map of any kind.
+    pub fn has_maps(&self) -> bool {
+        self.maps_named().next().is_some()
+    }
+}
+
+/// What a material's maps hold. The defaults read them as they were before
+/// there was a choice, so an older material draws as it did. A texture set
+/// import fills this in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Schema)]
+#[serde(default)]
+pub struct MapReading {
+    /// The roughness map's green multiplies the Roughness dial.
+    pub roughness: bool,
+    /// Its blue is metal, and multiplies the Metallic dial.
+    pub metallic: bool,
+    /// Its red is occlusion, which dims sky and ambient light.
+    pub occlusion: bool,
+    /// Which way green points in the normal map.
+    pub normal: NormalGreen,
+    /// With box projection: pictures stand upright on every wall, and relief
+    /// turns with them.
+    pub upright: bool,
+    /// With box projection: measured from the object's own middle, so the
+    /// picture moves, turns and grows with it.
+    pub object_space: bool,
+    /// Smaller copies of the maps for far away, so they don't shimmer.
+    pub mipmaps: bool,
+}
+
+impl Default for MapReading {
+    fn default() -> Self {
+        Self {
+            roughness: true,
+            metallic: false,
+            occlusion: false,
+            normal: NormalGreen::AsDrawn,
+            upright: false,
+            object_space: false,
+            mipmaps: false,
+        }
+    }
+}
+
+impl MapReading {
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Schema)]
+pub enum NormalGreen {
+    /// As it was always drawn: down the image with box projection, up the
+    /// image without.
+    #[default]
+    AsDrawn,
+    /// Up the image.
+    OpenGl,
+    /// Down the image.
+    DirectX,
 }
 
 // ─── Surface detail ──────────────────────────────────────────────────────

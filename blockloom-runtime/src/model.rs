@@ -684,7 +684,28 @@ pub fn drive_animations(
 /// On an actor whose Material names a texture: what its model is drawn with
 /// in place of the file's own materials.
 #[derive(Component)]
-pub struct Dress(pub Handle<StandardMaterial>);
+pub struct Dress(pub Surface);
+
+/// A surface of either kind a model is drawn with.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Surface {
+    Standard(Handle<StandardMaterial>),
+    /// One whose maps the box shader reads.
+    Box(Handle<crate::materials::BoxMaterial>),
+}
+
+impl Surface {
+    fn wear(self, part: &mut EntityCommands) {
+        match self {
+            Self::Standard(material) => part
+                .remove::<MeshMaterial3d<crate::materials::BoxMaterial>>()
+                .insert(MeshMaterial3d(material)),
+            Self::Box(material) => part
+                .remove::<MeshMaterial3d<StandardMaterial>>()
+                .insert(MeshMaterial3d(material)),
+        };
+    }
+}
 
 /// On a part of a dressed model: the material its file gave it.
 #[derive(Component)]
@@ -700,7 +721,10 @@ pub fn dress(
     mut undressed: RemovedComponents<Dress>,
     actors: Query<(&ModelChild, Option<&Dress>)>,
     children: Query<&Children>,
-    parts: Query<(&MeshMaterial3d<StandardMaterial>, Option<&Undressed>)>,
+    parts: Query<(
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&Undressed>,
+    )>,
 ) {
     let again: std::collections::HashSet<Entity> = changed
         .iter()
@@ -712,20 +736,21 @@ pub fn dress(
             let Ok((now, own)) = parts.get(part) else {
                 continue;
             };
-            match (wanted, own) {
-                (Some(Dress(wanted)), own) => {
-                    if own.is_none() {
-                        commands.entity(part).insert(Undressed(now.0.clone()));
-                    }
-                    commands.entity(part).insert(MeshMaterial3d(wanted.clone()));
+            match (wanted, own, now) {
+                (Some(Dress(wanted)), Some(_), _) => {
+                    wanted.clone().wear(&mut commands.entity(part))
                 }
-                (None, Some(Undressed(own))) => {
-                    commands
-                        .entity(part)
-                        .insert(MeshMaterial3d(own.clone()))
-                        .remove::<Undressed>();
+                (Some(Dress(wanted)), None, Some(now)) => {
+                    let mut part = commands.entity(part);
+                    part.insert(Undressed(now.0.clone()));
+                    wanted.clone().wear(&mut part);
                 }
-                (None, None) => {}
+                (None, Some(Undressed(own)), _) => {
+                    let mut part = commands.entity(part);
+                    Surface::Standard(own.clone()).wear(&mut part);
+                    part.remove::<Undressed>();
+                }
+                _ => {}
             }
         }
     }
@@ -831,7 +856,7 @@ mod tests {
             .id();
         world
             .entity_mut(actor)
-            .insert((ModelChild(scene), Dress(wanted.clone())));
+            .insert((ModelChild(scene), Dress(Surface::Standard(wanted.clone()))));
         let worn = |app: &App| {
             app.world()
                 .get::<MeshMaterial3d<StandardMaterial>>(part)
@@ -851,6 +876,16 @@ mod tests {
             .insert(RestPose(HashMap::new()));
         app.update();
         assert_eq!(worn(&app), wanted);
+        // One of the other kind takes the place of both.
+        let boxed = Handle::<crate::materials::BoxMaterial>::default();
+        app.world_mut()
+            .entity_mut(actor)
+            .insert(Dress(Surface::Box(boxed.clone())));
+        app.update();
+        let part_of = app.world().entity(part);
+        assert!(!part_of.contains::<MeshMaterial3d<StandardMaterial>>());
+        let held = part_of.get::<MeshMaterial3d<crate::materials::BoxMaterial>>();
+        assert_eq!(held.unwrap().0, boxed);
         app.world_mut().entity_mut(actor).remove::<Dress>();
         app.update();
         assert_eq!(worn(&app), own);

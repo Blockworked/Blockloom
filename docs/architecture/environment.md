@@ -734,6 +734,8 @@ wetness also follow `World.surface`, volume overrides (`snow`, `wetness`) and
 the `set_surface` verb (`environment::SurfaceRun`); `materials::SurfaceGlobals` is one storage buffer of weather
 and wind every surface reads, written only on change. `DebugView::SurfaceBlend`
 draws layer weights and masks as flat colors.
+What a material's maps hold, and their relief, metal and occlusion, is in
+`docs/architecture/texture-sets.md`.
 
 ## Terrain and vegetation
 

@@ -24,7 +24,7 @@ pub fn calls<'a>(
 
 /// Components rebuilt from their spec only when attached: a property write
 /// re-attaches them. Everything else reads its spec each frame.
-const REATTACH: &[&str] = &["Look", "Body", "Sprite", "Camera", "Render"];
+const REATTACH: &[&str] = &["Look", "Body", "Sprite", "Camera", "Render", "Material"];
 
 /// `set property`: writes the run's copy of one component of an actor and,
 /// for components built only when attached, re-attaches it so the change
@@ -51,7 +51,21 @@ pub fn apply_property_writes(mut effects: ResMut<PendingEffects>, mut engine: No
                 if REATTACH.contains(&component.as_str())
                     && engine.has_component(target, &component)
                 {
-                    reattach.push((target.to_string(), component));
+                    // A model wears its material: it is drawn anew with it.
+                    let model = |actor: &blockloom_core::project::Actor| {
+                        matches!(
+                            actor.visual(),
+                            Some(blockloom_core::scene::Visual::Model { .. })
+                        )
+                    };
+                    let part = match component.as_str() {
+                        "Material" if engine.actor(target).is_some_and(model) => "Look".into(),
+                        _ => component,
+                    };
+                    let one = (target.to_string(), part);
+                    if !reattach.contains(&one) {
+                        reattach.push(one);
+                    }
                 }
             }
             Err(message) => bridge::send(&RuntimeMessage::Error {

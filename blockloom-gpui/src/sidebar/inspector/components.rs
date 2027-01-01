@@ -23,6 +23,9 @@ pub(super) struct Panel {
     list: ScrollHandle,
     scope: Value,
     parts: Value,
+    /// The material here when it was made from a texture set, to open it in
+    /// the panel. Materials aren't among `parts`, for they have a dialog.
+    pub texture_set: Option<String>,
     encounter_trace: Value,
     workbench_rehearsal: Value,
     portal: Option<portals::Portal>,
@@ -143,6 +146,7 @@ impl Inspector {
             self.components = Some(Panel {
                 scope,
                 parts: json!({}),
+                texture_set: None,
                 encounter_trace: Value::Null,
                 workbench_rehearsal: Value::Null,
                 portal: None,
@@ -169,6 +173,15 @@ impl Inspector {
         let next_rehearsal = state["workbench_rehearsal"].clone();
         if panel.workbench_rehearsal != next_rehearsal {
             panel.workbench_rehearsal = next_rehearsal;
+            changed = true;
+        }
+        let texture_set = parts
+            .iter()
+            .find(|c| c["component"] == "Material" && c["material"]["maps"].is_object())
+            .and_then(|c| c["source"]["source"]["path"].as_str())
+            .filter(|path| !path.is_empty());
+        if panel.texture_set.as_deref() != texture_set {
+            panel.texture_set = texture_set.map(String::from);
             changed = true;
         }
         for part in parts {

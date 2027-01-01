@@ -131,6 +131,8 @@ pub(crate) struct AppState {
     /// The machine the Machines panel has open, and what was worked out for
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
+    /// Maps that were read for a texture set, and what was made of them.
+    pub(crate) textures: crate::commands::texture_sets::Shared,
     /// The capture that was last worked out.
     pub(crate) captures: crate::commands::captures::Shared,
     /// Goes up with every change of a capture's document.

@@ -1,5 +1,5 @@
 use super::model::{Kind::*, Page, field};
-use blockloom_core::material::GraphEffect;
+use blockloom_core::material::{GraphEffect, MapReading};
 use serde_json::{Value, json};
 
 pub(super) fn prepare(source: &mut Value) {
@@ -11,6 +11,10 @@ pub(super) fn prepare(source: &mut Value) {
         json!(GraphEffect::default())
     };
     source["_effect"] = json!({"enabled":enabled, "settings":effect});
+    // Written down only where it isn't what it always was.
+    if source["material"].is_object() && source["material"]["maps"].is_null() {
+        source["material"]["maps"] = json!(MapReading::default());
+    }
 }
 
 pub(super) fn finish(data: &mut Value) {
@@ -57,9 +61,18 @@ pub(super) fn pages(source: &Value) -> Vec<Page> {
                     Choice(&["Repeat", "Mirror", "Clamp"]),
                 ),
                 field("Anisotropy", "/material/anisotropy", Integer(0, 16)),
+                field("Green is roughness", "/material/maps/roughness", Toggle),
+                field("Blue is metal", "/material/maps/metallic", Toggle),
+                field("Red is occlusion", "/material/maps/occlusion", Toggle),
+                field(
+                    "Normal map is",
+                    "/material/maps/normal",
+                    Choice(&["AsDrawn", "OpenGl", "DirectX"]),
+                ),
+                field("Smaller copies far away", "/material/maps/mipmaps", Toggle),
             ],
         )
-        .hint("Use paths relative to the project. Clear a texture path to remove the map."),
+        .hint("Use paths relative to the project. Clear a texture path to remove the map. The Texture sets panel fills all of this in from a folder of maps."),
         Page::new(
             "Mapping",
             vec![
@@ -69,6 +82,8 @@ pub(super) fn pages(source: &Value) -> Vec<Page> {
                 field("Offset Y", "/material/offset/1", Number(f32::MIN, f32::MAX)),
                 field("Rotation", "/material/rotation", Number(f32::MIN, f32::MAX)),
                 field("Box projection", "/material/box_projection", Toggle),
+                field("Upright on walls", "/material/maps/upright", Toggle),
+                field("Moves with the object", "/material/maps/object_space", Toggle),
                 field(
                     "Repeats per metre",
                     "/material/texel_density",

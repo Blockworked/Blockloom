@@ -165,7 +165,9 @@ scene component only while there is one. `commands/materials.rs` and
 `commands/environments.rs` mirror `prefabs.rs`: create, assign, apply (file
 then every follower), revert, unlink, `mark_overrides` before every commit
 and `sync_*` on open, so a file edited outside the editor reaches its
-followers. `.blocklighting` still links just a scene's lighting. The 2D look
+followers. One made from texture maps also keeps how
+(`docs/architecture/texture-sets.md`). `.blocklighting` still links just a
+scene's lighting. The 2D look
 (`Lighting2d`, `Post2d`, `Camera2d`) is a scene component too.
 
 ## Game settings

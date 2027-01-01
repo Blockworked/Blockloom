@@ -52,6 +52,7 @@ mod sidebar;
 mod simulation;
 mod startup;
 mod stream;
+mod textures;
 mod updates;
 use blockstitch_gpui::canvas::{CanvasEvent, StitchCanvas};
 use blockstitch_gpui::resize::SidebarWidth;
@@ -98,6 +99,7 @@ struct Editor {
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
+    textures: Option<Entity<textures::TexturesPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -255,6 +257,9 @@ impl Editor {
                             Some(backend::PanelReply::Captures(token, result)) => {
                                 this.captures_reply(token, result, cx);
                             }
+                            Some(backend::PanelReply::Textures(token, result)) => {
+                                this.textures_reply(token, result, cx);
+                            }
                             Some(backend::PanelReply::Loom(token, result)) => {
                                 if let Some(modal) = &this.modal {
                                     modal.loom_reply(token, result, cx);
@@ -384,6 +389,7 @@ impl Editor {
                             this.living = None;
                             this.machines = None;
                             this.captures = None;
+                            this.textures = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -396,6 +402,7 @@ impl Editor {
                         this.sync_living(cx);
                         this.sync_machines(cx);
                         this.sync_captures(cx);
+                        this.sync_textures(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -458,6 +465,7 @@ impl Editor {
             living: None,
             machines: None,
             captures: None,
+            textures: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -760,6 +768,11 @@ impl Editor {
             "_gpui_capture" => {
                 let capture = args["capture"].as_str().unwrap_or_default();
                 self.open_capture(capture.into(), window, cx);
+            }
+            "_gpui_textures" => {
+                let paths = args["paths"].as_array().into_iter().flatten();
+                let paths = paths.filter_map(|p| p.as_str()).map(String::from);
+                self.open_textures(paths.collect(), window, cx);
             }
             "remove_actor" => {
                 self.open_dialog(dialogs::Action::DeleteActor(actor(), name()), window, cx)
@@ -1068,6 +1081,9 @@ impl Render for Editor {
             if let Some(captures) = &self.captures {
                 captures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(textures) = &self.textures {
+                textures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(living) = &self.living {
                 living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1206,6 +1222,7 @@ impl Render for Editor {
         self.show_living(cx);
         self.show_machines(cx);
         self.show_captures(cx);
+        self.show_textures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)

@@ -310,15 +310,23 @@ fn insert_surface(
     let material = actor.components.material();
     // A model wears its file's own materials until one here names a texture.
     let dress = material.filter(|m| {
-        let named = !m.albedo_texture.trim().is_empty();
+        let named = match m.maps.is_plain() {
+            true => !m.albedo_texture.trim().is_empty(),
+            false => m.has_maps(),
+        };
         matches!(visual, Visual::Model { .. }) && named && m.shader.is_none()
     });
-    if let Some(material) = dress {
+    // One that says what its maps hold is worn with all of them, below.
+    let whole = dress.is_some_and(|m| !m.maps.is_plain());
+    let color = if whole { Color::WHITE } else { color };
+    if let Some(material) = dress.filter(|_| !whole) {
         let surface =
             crate::materials::surface_standard(commands, material, Color::WHITE, dir, assets);
         commands
             .entity(id)
-            .insert(crate::model::Dress(materials.add(surface)));
+            .insert(crate::model::Dress(crate::model::Surface::Standard(
+                materials.add(surface),
+            )));
     }
     if let Some((material, effect)) =
         material.and_then(|material| material.shader.as_ref().map(|effect| (material, effect)))
@@ -347,7 +355,7 @@ fn insert_surface(
         let key = format!(
             "projected:{:?}:{}:{}",
             dir,
-            visual.color().unwrap_or(""),
+            visual.color().filter(|_| !whole).unwrap_or(""),
             serde_json::to_string(material).unwrap_or_default()
         );
         commands.queue(move |world: &mut World| {
@@ -360,7 +368,12 @@ fn insert_surface(
                         world.resource_mut::<Assets<crate::materials::BoxMaterial>>();
                     cache.box_material(key, || surface, &mut materials)
                 });
-            world.entity_mut(id).insert(MeshMaterial3d(handle));
+            let mut actor = world.entity_mut(id);
+            if whole {
+                let worn = crate::model::Surface::Box(handle.clone());
+                actor.insert(crate::model::Dress(worn));
+            }
+            actor.insert(MeshMaterial3d(handle));
         });
         return;
     }

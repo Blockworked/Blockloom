@@ -155,6 +155,7 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
         }
     }
     out.extend(body_parts(&open.dir, project));
+    out.extend(missing_maps(&open.dir, project));
     for scene in &project.scenes {
         for wrong in blockloom_core::nav::agent::problems(&scene.actors) {
             let message = format!("{}: {wrong}", scene.name);
@@ -229,6 +230,38 @@ fn failed_blocks(run: &BlockRun, project: &Project) -> Vec<Problem> {
         }
     }
     out
+}
+
+/// Maps that materials draw and that aren't there. Nothing is drawn of an
+/// object until all of its maps are.
+fn missing_maps(dir: &Path, project: &Project) -> Vec<Problem> {
+    let mut gone: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+    for actor in project.scenes.iter().flat_map(|s| &s.actors) {
+        for path in actor
+            .components
+            .material()
+            .into_iter()
+            .flat_map(|m| m.maps_named())
+        {
+            let there = || blockloom_core::assets::resolve(dir, path).is_some_and(|p| p.is_file());
+            if gone.contains_key(path) || !there() {
+                gone.entry(path).or_default().push(&actor.name);
+            }
+        }
+    }
+    let all = gone.into_iter().map(|(path, names)| {
+        let others = match names.len() - 1 {
+            0 => String::new(),
+            1 => " and 1 other".into(),
+            n => format!(" and {n} others"),
+        };
+        let message = format!(
+            "{path} isn't there, so {}{others} can't be seen: update its texture set, or pick another map",
+            names[0]
+        );
+        Problem::new("assets", "warning", message).at(path, None)
+    });
+    all.collect()
 }
 
 /// Every actor whose Animation names a bone its model doesn't have, or one

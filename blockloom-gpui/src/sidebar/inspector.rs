@@ -754,6 +754,15 @@ impl Render for Inspector {
                     ),
                 );
             }
+            if let Some(parts) = &self.components {
+                // The one its material was made from, or none to start with.
+                let args = json!({"paths": Vec::from_iter(&parts.texture_set)});
+                tools = tools.child(
+                    crate::workspace::tool(kit, "Texture set", "image", false, true).on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(("_gpui_textures", args.clone()))),
+                    ),
+                );
+            }
             body.when(self.components.is_some(), |b| b.child(tools))
         };
         #[cfg(target_arch = "wasm32")]

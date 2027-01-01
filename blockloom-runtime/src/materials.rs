@@ -87,6 +87,20 @@ struct TextureVariants {
     /// Total `lod_min_clamp` already written per variant, so a texture whose
     /// camera distance moved re-uploads while a still one costs nothing.
     applied_total: HashMap<AssetId<Image>, f32>,
+    /// The variants with smaller copies of themselves, and the work on them
+    /// while it goes on off the main thread.
+    chains: HashMap<AssetId<Image>, Option<bevy::tasks::Task<Image>>>,
+}
+
+impl TextureVariants {
+    fn keep(&mut self, id: AssetId<Image>, variant: TextureVariant, mipmaps: bool) {
+        if mipmaps {
+            // Work that goes on is for these same pixels: to drop it would
+            // leave the picture as it was before they changed.
+            self.chains.entry(id).or_default();
+        }
+        self.variants.insert(id, variant);
+    }
 }
 
 struct TextureVariant {
@@ -181,7 +195,9 @@ fn sync_texture_variants(
     mut events: MessageReader<AssetEvent<Image>>,
     scaling: Option<Res<crate::quality::Scaling>>,
     distances: Res<TextureDistances>,
+    materials: Option<ResMut<Assets<BoxMaterial>>>,
 ) {
+    let mut replaced = HashSet::new();
     // One quality preset maps onto every streaming dial: the lod clamp
     // pushes mip selection coarser and the anisotropy cap trims bandwidth.
     // Baked data textures (cloud noise volumes, grading LUTs, lens dirt)
@@ -209,14 +225,19 @@ fn sync_texture_variants(
     let TextureVariants {
         variants,
         applied_total,
+        chains,
         ..
     } = &mut *variants;
     for (id, request) in variants {
+        let mut chain = chains.get_mut(id);
         // A texture's floor is the preset bias plus whole mip steps for its
         // nearest user: far walls stream coarser while near ones stay sharp.
+        // One with its own smaller copies is picked from by the GPU, pixel by
+        // pixel: a floor is near however far its middle is.
         let extra = distances
             .nearest
             .get(id)
+            .filter(|_| chain.is_none())
             .map(|distance| {
                 blockloom_core::quality::Quality::distance_mip_steps(*distance, distance_budget)
             })
@@ -224,15 +245,40 @@ fn sync_texture_variants(
         request.distance_m = distances.nearest.get(id).copied().unwrap_or(0.0);
         let total = bias + extra;
         let applied = applied_total.get(id).copied();
-        if images.get(*id).is_some()
-            && !streaming_moved
-            && applied == Some(total)
-            && !changed.contains(&request.source.id())
+        let moved_on = changed.contains(&request.source.id());
+        let mut ready = None;
+        if let Some(work) = chain.as_deref_mut() {
+            if moved_on {
+                *work = None;
+            }
+            ready = work.as_mut().and_then(|task| {
+                bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(task))
+            });
+        }
+        let busy = chain.as_ref().is_some_and(|work| work.is_some());
+        if ready.is_none()
+            && (busy
+                || images.get(*id).is_some()
+                    && !streaming_moved
+                    && applied == Some(total)
+                    && !moved_on)
         {
             continue;
         }
-        let Some(mut image) = images.get(&request.source).cloned() else {
-            continue;
+        let (mut image, chained) = match ready {
+            Some(image) => (image, true),
+            None => {
+                // The chain it has will do for another sampler.
+                let own = chain.is_some().then(|| images.get(*id)).flatten();
+                let Some(image) = own
+                    .filter(|_| !moved_on)
+                    .or_else(|| images.get(&request.source))
+                    .cloned()
+                else {
+                    continue;
+                };
+                (image, false)
+            }
         };
         let mode = match request.sampler {
             TextureSampler::Repeat => ImageAddressMode::Repeat,
@@ -250,8 +296,51 @@ fn sync_texture_variants(
         } else {
             image.texture_descriptor.format.remove_srgb_suffix()
         };
+        if let Some(work) = chain.as_deref_mut() {
+            *work = None;
+            if !chained && image.texture_descriptor.mip_level_count == 1 {
+                let pool = bevy::tasks::AsyncComputeTaskPool::get();
+                *work = Some(pool.spawn(async move {
+                    crate::plugin_arrays::mips::generate(&mut image);
+                    image
+                }));
+                continue;
+            }
+            // The renderer writes a picture over one of its size, but only
+            // its largest copy. One it can't write over is made anew.
+            use bevy::render::render_resource::TextureUsages;
+            image
+                .texture_descriptor
+                .usage
+                .remove(TextureUsages::COPY_DST);
+            if images.contains(*id) {
+                replaced.insert(*id);
+            }
+        }
         let _ = images.insert(*id, image);
         applied_total.insert(*id, total);
+    }
+    // A material holds on to the texture it was given.
+    if let Some(mut materials) = materials.filter(|_| !replaced.is_empty()) {
+        let worn: Vec<_> = materials
+            .iter()
+            .filter(|(_, material)| {
+                let maps = &material.extension;
+                [&maps.albedo, &maps.normal, &maps.roughness]
+                    .into_iter()
+                    .chain([&maps.macro_map, &maps.detail_map])
+                    .flatten()
+                    .chain(texture_handles(&material.base).iter().flatten())
+                    .any(|map| replaced.contains(&map.id()))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for id in worn {
+            if let Some(mut material) = materials.get_mut(id) {
+                // To be written to is what has it prepared again.
+                let _ = &mut *material;
+            }
+        }
     }
 }
 
@@ -475,6 +564,25 @@ pub fn update_surface_globals(
     }
 }
 
+/// What `box_pbr.wesl` does with a material's maps, one bit each.
+fn map_flags(material: &SurfaceMaterial, normal: bool, roughness: bool) -> f32 {
+    use blockloom_core::material::NormalGreen;
+    let maps = &material.maps;
+    let bits = [
+        normal,
+        roughness && maps.roughness,
+        roughness && maps.metallic,
+        roughness && maps.occlusion,
+        // Everything below is how an older material was never drawn.
+        !maps.is_plain(),
+        maps.normal == NormalGreen::DirectX,
+        maps.upright,
+        maps.object_space,
+    ];
+    let set = bits.iter().enumerate().filter(|(_, on)| **on);
+    set.map(|(n, _)| (1u32 << n) as f32).sum()
+}
+
 pub fn box_material(
     commands: &mut Commands,
     material: &SurfaceMaterial,
@@ -492,11 +600,15 @@ pub fn box_material(
     } else {
         None
     };
-    let normal = if material.box_projection {
+    // A material that says what its maps hold has all of them read by the box
+    // shader, whose relief needs no tangents.
+    let maps = &material.maps;
+    let normal = if material.box_projection || !maps.is_plain() {
         base.normal_map_texture.take()
     } else {
         None
     };
+    base.occlusion_texture = None;
     #[cfg(not(target_arch = "wasm32"))]
     let roughness = base.metallic_roughness_texture.take();
     // Reuse the standard slots to fit WebGPU's 16 fragment texture limit.
@@ -525,7 +637,7 @@ pub fn box_material(
                     0.0
                 },
                 f32::from(albedo.is_some()),
-                f32::from(normal.is_some()) + 2.0 * f32::from(roughness.is_some()),
+                map_flags(material, normal.is_some(), roughness.is_some()),
             ),
             albedo,
             normal,
@@ -849,6 +961,8 @@ pub fn surface_standard(
         base_color: tint,
         base_color_texture: albedo,
         normal_map_texture: normal,
+        flip_normal_map_y: material.maps.normal == blockloom_core::material::NormalGreen::DirectX,
+        occlusion_texture: roughness.clone().filter(|_| material.maps.occlusion),
         metallic_roughness_texture: roughness,
         uv_transform: uv_transform(material),
         metallic: material.metallic.clamp(0.0, 1.0),
@@ -907,12 +1021,14 @@ pub fn load_surface_image(
     }
     let path = crate::world::asset_path(dir, name.trim());
     let source = assets.load::<Image>(path.clone());
+    let mipmaps = material.maps.mipmaps;
     let mut low = std::collections::hash_map::DefaultHasher::new();
     (
         path.as_os_str(),
         material.sampler,
         material.anisotropy,
         srgb,
+        mipmaps,
     )
         .hash(&mut low);
     let mut high = std::collections::hash_map::DefaultHasher::new();
@@ -922,6 +1038,7 @@ pub fn load_surface_image(
         material.sampler,
         material.anisotropy,
         srgb,
+        mipmaps,
     )
         .hash(&mut high);
     let handle = Handle::<Image>::from(bevy::asset::uuid::Uuid::from_u64_pair(
@@ -933,7 +1050,7 @@ pub fn load_surface_image(
     let anisotropy = material.anisotropy;
     commands.queue(move |world: &mut World| {
         world.init_resource::<TextureVariants>();
-        world.resource_mut::<TextureVariants>().variants.insert(
+        world.resource_mut::<TextureVariants>().keep(
             id,
             TextureVariant {
                 source,
@@ -942,6 +1059,7 @@ pub fn load_surface_image(
                 srgb,
                 distance_m: 0.0,
             },
+            mipmaps,
         );
     });
     Some(handle)
@@ -1154,10 +1272,14 @@ pub(crate) mod tests {
     pub(crate) const PBR_STUB: &str = "struct View { world_position: vec3<f32> }\n\
 @group(0) @binding(0) var<uniform> view: View;\n\
 struct VertexOutput { @builtin(position) position: vec4<f32>, @location(0) world_position: vec4<f32>, \
-@location(1) world_normal: vec3<f32>, @location(2) uv: vec2<f32> }\n\
+@location(1) world_normal: vec3<f32>, @location(2) uv: vec2<f32>, \
+@location(6) @interpolate(flat) instance_index: u32 }\n\
 struct FragmentOutput { @location(0) color: vec4<f32> }\n\
-struct StandardMaterial { base_color: vec4<f32>, perceptual_roughness: f32 }\n\
-struct PbrInput { material: StandardMaterial, world_normal: vec3<f32>, N: vec3<f32> }\n\
+struct StandardMaterial { base_color: vec4<f32>, perceptual_roughness: f32, metallic: f32 }\n\
+struct PbrInput { material: StandardMaterial, world_normal: vec3<f32>, N: vec3<f32>, \
+V: vec3<f32>, diffuse_occlusion: vec3<f32>, specular_occlusion: f32 }\n\
+fn get_world_from_local(i: u32) -> mat4x4<f32> { return mat4x4<f32>(); }\n\
+fn perceptualRoughnessToRoughness(r: f32) -> f32 { return r * r; }\n\
 fn pbr_input_from_standard_material(in: VertexOutput, is_front: bool) -> PbrInput { var p: PbrInput; p.world_normal = in.world_normal; return p; }\n\
 fn apply_decals(p: ptr<function, PbrInput>) {}\n\
 fn apply_pbr_lighting(p: PbrInput) -> vec4<f32> { return p.material.base_color; }\n\
@@ -1324,6 +1446,70 @@ fn position_world_to_clip(p: vec3<f32>) -> vec4<f32> { return vec4<f32>(p, 1.0);
         let descriptor = images.get(id).map(sampler_of).unwrap();
         assert_eq!(descriptor.lod_min_clamp, 2.0);
         assert_eq!(descriptor.anisotropy_clamp, 2);
+    }
+
+    /// A scene is often built twice in a row, as when an import also saves.
+    #[test]
+    fn a_picture_that_changed_gets_there_though_the_scene_is_built_again() {
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+        let gray = |value: u8| {
+            let size = Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            };
+            let format = TextureFormat::Rgba8Unorm;
+            let usages = bevy::asset::RenderAssetUsages::default();
+            Image::new_fill(size, TextureDimension::D2, &[value; 4], format, usages)
+        };
+        let mut app = App::new();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_resource::<TextureVariants>()
+            .init_resource::<TextureDistances>()
+            .add_systems(Update, sync_texture_variants);
+        let source = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(gray(10));
+        let id = Handle::<Image>::from(bevy::asset::uuid::Uuid::from_u64_pair(9, 9)).id();
+        let build = |app: &mut App| {
+            let variant = TextureVariant {
+                source: source.clone(),
+                sampler: TextureSampler::Repeat,
+                anisotropy: 8,
+                srgb: false,
+                distance_m: 0.0,
+            };
+            app.world_mut()
+                .resource_mut::<TextureVariants>()
+                .keep(id, variant, true);
+        };
+        let shows = |app: &mut App, value: u8| {
+            (0..500).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                app.update();
+                let images = app.world().resource::<Assets<Image>>();
+                images.get(id).is_some_and(|image| {
+                    assert_eq!(image.texture_descriptor.mip_level_count, 3);
+                    image.data.as_ref().unwrap()[0] == value
+                })
+            })
+        };
+        build(&mut app);
+        assert!(shows(&mut app, 10));
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        images.insert(source.id(), gray(200)).unwrap();
+        for _ in 0..50 {
+            app.update();
+            let chains = &app.world().resource::<TextureVariants>().chains;
+            if chains[&id].is_some() {
+                break;
+            }
+        }
+        build(&mut app);
+        assert!(shows(&mut app, 200), "the old picture stayed");
     }
 
     #[test]

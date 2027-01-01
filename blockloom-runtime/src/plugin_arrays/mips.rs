@@ -5,7 +5,7 @@ use bevy::render::render_resource::{TextureDataOrder, TextureUsages};
 pub(super) const BYTE_LIMIT: usize = 256 * 1024 * 1024;
 
 /// Keep authored mip chains and formats that cannot be averaged as RGBA.
-pub(super) fn generate(image: &mut Image) {
+pub(crate) fn generate(image: &mut Image) {
     let desc = &mut image.texture_descriptor;
     // A mutable GPU image refreshes only level zero. Recreate the full chain
     // on reload instead. wgpu adds COPY_DST for the initial upload.

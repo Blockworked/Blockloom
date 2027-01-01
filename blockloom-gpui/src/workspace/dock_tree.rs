@@ -35,11 +35,12 @@ pub(crate) enum PanelId {
     Living,
     Machines,
     Captures,
+    Textures,
     Plugin { key: PanelKey },
 }
 
 impl PanelId {
-    pub(crate) const BUILTINS: [Self; 11] = [
+    pub(crate) const BUILTINS: [Self; 12] = [
         Self::Actors,
         Self::Inspector,
         Self::Assets,
@@ -51,6 +52,7 @@ impl PanelId {
         Self::Living,
         Self::Machines,
         Self::Captures,
+        Self::Textures,
     ];
 
     pub(crate) fn plugin(key: PanelKey) -> Self {
@@ -89,6 +91,7 @@ impl PanelId {
             Self::Living => "sprout",
             Self::Machines => "cog",
             Self::Captures => "camera",
+            Self::Textures => "image",
             Self::Plugin { .. } => "puzzle",
         }
     }
@@ -106,6 +109,7 @@ impl PanelId {
             Self::Living => "Living world",
             Self::Machines => "Machines",
             Self::Captures => "Captures",
+            Self::Textures => "Texture sets",
             Self::Plugin { .. } => return None,
         })
     }
@@ -119,7 +123,7 @@ impl PanelId {
         match self {
             Self::Actors => (300., 240.),
             Self::Inspector => (300., 240.),
-            Self::Captures => (980., 560.),
+            Self::Captures | Self::Textures => (980., 560.),
             Self::Assets | Self::Git | Self::Cutscenes | Self::Living | Self::Machines => {
                 (760., 420.)
             }

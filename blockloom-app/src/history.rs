@@ -9,6 +9,7 @@
 use blockloom_collab::Step;
 use blockloom_collab::lan::CoEdit;
 use blockloom_core::change::{self, Change};
+use blockloom_core::file_step::FileStep;
 use blockloom_core::project::Project;
 use blockstitch_core::editor::EditSession;
 use std::collections::BTreeSet;
@@ -28,6 +29,8 @@ pub(crate) struct History {
 struct Entry {
     change: Change,
     layout: Option<Box<crate::commands::layout::Inverse>>,
+    /// Files outside the document that changed with it.
+    files: Option<Box<FileStep>>,
 }
 
 impl From<Change> for Entry {
@@ -35,6 +38,7 @@ impl From<Change> for Entry {
         Self {
             change,
             layout: None,
+            files: None,
         }
     }
 }
@@ -64,6 +68,22 @@ impl History {
         if let Some(entry) = self.undo.last_mut() {
             entry.layout = Some(Box::new(inverse));
         }
+    }
+
+    /// Files that changed with the last edit go back and forth with it.
+    /// `recorded` says that edit was one of the document's too.
+    pub(crate) fn link_files(&mut self, step: FileStep, recorded: bool) {
+        if !recorded || self.undo.is_empty() {
+            self.record(Change::default(), None);
+        }
+        if let Some(entry) = self.undo.last_mut() {
+            entry.files = Some(Box::new(step));
+        }
+    }
+
+    pub(crate) fn files_step(&self, back: bool) -> Option<&FileStep> {
+        let entry = if back { &self.undo } else { &self.redo }.last()?;
+        entry.files.as_deref()
     }
 
     pub(crate) fn layout_step(

@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|material-inspection",
                 required: false,
             },
             ArgSpec {
@@ -2281,6 +2281,143 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &["unlink_material"],
         summary: "Keep an actor's material as it is but stop it following its file.",
         args: &[A],
+    },
+    CommandSpec {
+        name: "find-texture-sets",
+        cmd: "find_texture_sets",
+        aliases: &["find_texture_sets"],
+        summary: "The PBR texture sets a folder or a few map files hold: what each map seems to be, how sure that is, and what has to be settled before a material is made. Changes nothing.",
+        args: &[ArgSpec {
+            name: "paths",
+            ty: "[source paths]",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "check-texture-set",
+        cmd: "check_texture_set",
+        aliases: &["check_texture_set"],
+        summary: "What stands in the way of a texture set, what it asks (answer by adding the id to set.confirmed), and which of its maps are drawn. Changes nothing.",
+        args: &[ArgSpec {
+            name: "set",
+            ty: "texture set object (find-texture-sets)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "view-texture-set",
+        cmd: "view_texture_set",
+        aliases: &["view_texture_set"],
+        summary: "A quick PNG of a texture set on a ball or a flat piece, or of one of its files with look {source, channel}. The Scene view shows what the player really draws.",
+        args: &[
+            ArgSpec {
+                name: "set",
+                ty: "texture set object (find-texture-sets)",
+                required: true,
+            },
+            ArgSpec {
+                name: "look",
+                ty: "{shape: sphere or flat, size, yaw, pitch, sun: [around, above], mute: [roles], tint} or {source, channel, side}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "preview-texture-set",
+        cmd: "preview_texture_set",
+        aliases: &["preview_texture_set"],
+        summary: "Show a texture set on an actor in the Scene view without changing the project. stop-texture-preview puts it back.",
+        args: &[
+            ArgSpec {
+                name: "set",
+                ty: "texture set object (find-texture-sets)",
+                required: true,
+            },
+            A,
+            ArgSpec {
+                name: "white",
+                ty: "boolean: make the actor's own color white, so it doesn't tint the picture (default false)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "stop-texture-preview",
+        cmd: "stop_texture_preview",
+        aliases: &["stop_texture_preview"],
+        summary: "Put the actor a texture set was previewed on back to how it is.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "create-texture-set",
+        cmd: "create_texture_set",
+        aliases: &["create_texture_set"],
+        summary: "Make a .blockmaterial from a texture set, and put it on an actor if one is named. Copies the originals under references/textures/, which no game carries. One undo step.",
+        args: &[
+            ArgSpec {
+                name: "set",
+                ty: "texture set object (find-texture-sets)",
+                required: true,
+            },
+            ArgSpec {
+                name: "actorId",
+                ty: "id",
+                required: false,
+            },
+            ArgSpec {
+                name: "white",
+                ty: "boolean: make the actor's own color white, so it doesn't tint the picture (default false)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "read-texture-set",
+        cmd: "read_texture_set",
+        aliases: &["read_texture_set"],
+        summary: "What a material was made from: its maps, its coverage in metres, which files changed since, and what of it is drawn.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "reimport-texture-set",
+        cmd: "reimport_texture_set",
+        aliases: &["reimport_texture_set"],
+        summary: "Make a material's textures again, as it was decided or from a changed set. The material keeps its identity and what was changed on it by hand. One undo step.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "set",
+                ty: "texture set object (find-texture-sets)",
+                required: false,
+            },
+            ArgSpec {
+                name: "edited",
+                ty: "keep|replace",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "cancel-texture-set",
+        cmd: "cancel_texture_set",
+        aliases: &["cancel_texture_set"],
+        summary: "Call off the texture set that is being read or made. Nothing is written.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "texture-set-progress",
+        cmd: "texture_set_progress",
+        aliases: &["texture_set_progress"],
+        summary: "How far along the texture set at hand is.",
+        args: &[],
     },
     CommandSpec {
         name: "list-captures",

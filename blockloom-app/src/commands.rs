@@ -68,6 +68,7 @@ pub(crate) mod problems;
 pub(crate) mod registry;
 pub(crate) mod screens;
 pub(crate) mod sfx;
+pub(crate) mod texture_sets;
 pub(crate) mod version_control;
 pub(crate) mod worldgen;
 
@@ -92,15 +93,16 @@ fn push_undo_for(s: &mut AppState, session: Option<EditSession>) {
 
 /// Files whatever changed since the last commit: undo, unsaved files and
 /// what the frontend is owed. Saves and snapshots call it, so a command
-/// never has to.
-fn commit(s: &mut AppState) {
+/// never has to. Answers whether the document changed.
+fn commit(s: &mut AppState) -> bool {
     prefabs::mark_overrides(s);
     materials::mark_overrides(s);
     environments::mark_overrides(s);
     corridors::settle(s, blockloom_core::corridor::Look::Source);
-    if let Some(open) = &mut s.open {
-        open.tracker.commit(&open.project);
-    }
+    let Some(open) = &mut s.open else {
+        return false;
+    };
+    open.tracker.commit(&open.project).is_some()
 }
 
 /// Writes what changed since the last save to the project's folder, tracking
@@ -603,6 +605,11 @@ pub(crate) fn open_project(
     if let Some(dir) = s.project_dir().map(Path::to_path_buf) {
         sync_ide(&dir);
         if owns_lock && !attached {
+            let back = blockloom_core::file_step::recover(&dir);
+            if !back.is_empty() {
+                let text = format!("Put back after a crash: {}", back.join(", "));
+                s.push_log(LogLine::with_kind("warn".into(), "Files".into(), text));
+            }
             reindex(&dir);
             // A prefab edited outside the editor reaches its instances.
             let changed = s
@@ -5481,6 +5488,7 @@ pub(crate) fn rename_asset(
     let dir = project_dir(&s)?;
     let moved = assets::rename(&dir, &path, &name)?;
     index_moved(&dir, &path, &moved);
+    repoint_materials(&dir, &path, &moved);
     pipeline::note_moved(&dir, &path, &moved);
     if touches_scripts(&path) || touches_scripts(&moved) {
         sync_ide(&dir);
@@ -5560,6 +5568,12 @@ pub(crate) fn rename_asset(
     Ok(moved)
 }
 
+/// Every material that names a file or folder that just moved follows it.
+fn repoint_materials(dir: &Path, from: &str, to: &str) {
+    let all: Vec<String> = ResourceIndex::load(dir).resources.into_keys().collect();
+    blockloom_core::material_asset::repoint(dir, &all, from, to);
+}
+
 pub(crate) fn move_asset(
     state: &SharedState,
     app: &AppHandle,
@@ -5589,6 +5603,7 @@ pub(crate) fn move_asset(
     let dir = project_dir(&s)?;
     let moved = assets::move_to(&dir, &path, &parent)?;
     index_moved(&dir, &path, &moved);
+    repoint_materials(&dir, &path, &moved);
     pipeline::note_moved(&dir, &path, &moved);
     if touches_scripts(&path) || touches_scripts(&moved) {
         sync_ide(&dir);
@@ -7908,6 +7923,17 @@ fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), 
     let Some(open) = s.open.as_mut() else {
         return Ok(());
     };
+    // Edits nobody filed yet would be the step that goes back.
+    let files = (open.tracker.commit(&open.project).is_none() && open.tracker.coedit.is_none())
+        .then(|| open.tracker.history.files_step(back).cloned())
+        .flatten();
+    if files.is_some() && playing {
+        return Err("Stop the game before undoing a texture set".into());
+    }
+    let left = match &files {
+        Some(files) => files.swap(&open.dir, back)?,
+        None => Vec::new(),
+    };
     if open.tracker.step(&mut open.project, back) {
         if let Some(revision) = revision {
             open.revision.store(revision, Ordering::SeqCst);
@@ -7915,10 +7941,19 @@ fn step_history(state: &SharedState, app: &AppHandle, back: bool) -> Result<(), 
         }
         blockloom_core::cloud_layers::restore_painted(&open.dir, &open.project.world.cloud_layers);
         s.invalid_field_buffers.clear();
+        if let (Some(files), Some(dir)) = (&files, s.project_dir().map(Path::to_path_buf)) {
+            texture_sets::told_disk(&dir, files);
+            runtime_stale(&mut s);
+        }
         auto_save(&mut s);
         sync_runtime(&mut s);
     }
     emit(app, &mut s);
+    if !left.is_empty() {
+        // The step was taken. Whoever asked should know what it went round.
+        let text = format!("Changed since, so left as it is: {}", left.join(", "));
+        s.push_log(LogLine::with_kind("warn".into(), "Files".into(), text));
+    }
     Ok(())
 }
 
