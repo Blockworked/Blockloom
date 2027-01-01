@@ -1,14 +1,16 @@
 //! Components attached and detached mid-run, actors made and unmade, parenting.
 
 use super::*;
+use blockloom_core::components::CameraAttach;
 
 /// The effects that are about an actor's components rather than about the
 /// world: writing a custom component's field, switching the camera's view,
 /// and attaching or detaching a whole component mid-run.
 ///
 /// Camera tweaks apply while paused too, so a settings menu can preview
-/// them. Everything structural waits for the thaw, like the rest of the
-/// simulation.
+/// them, and so does handing the camera to another actor: a still world can
+/// be looked at from somewhere else. Everything structural waits for the
+/// thaw, like the rest of the simulation.
 ///
 /// The dimension-specific halves of attach/detach - the ones that need a
 /// sprite, a mesh or a physics body - are in `dim2`/`dim3`; this owns the
@@ -36,6 +38,11 @@ pub fn apply_component_effects(
                 Effect::SetCameraView { .. }
                     | Effect::SetCameraPitch { .. }
                     | Effect::SetCameraFov { .. }
+            )
+            && !matches!(
+                effect,
+                Effect::AttachComponent { component, .. }
+                    | Effect::DetachComponent { component, .. } if component == "Camera"
             )
         {
             continue;
@@ -78,55 +85,55 @@ pub fn apply_component_effects(
                 }
             }
             Effect::SetCameraView { actor, view } => {
-                // A settings menu drives the camera from an actor that does
-                // not hold it, so fall back to whoever does.
-                if let Some(entity) = engine.entities.get(actor).copied()
-                    && let Ok(mut rig) = rigs.get_mut(entity)
-                {
-                    rig.0.view = *view;
-                    continue;
-                }
-                if let Some(mut rig) = rigs.iter_mut().next() {
-                    rig.0.view = *view;
-                }
+                let view = *view;
+                let change = move |rig: &mut CameraAttach| rig.view = view;
+                tweak_camera(&mut commands, &engine, &mut rigs, actor, change);
             }
             Effect::SetCameraPitch { actor, degrees } => {
-                if let Some(entity) = engine.entities.get(actor).copied()
-                    && let Ok(mut rig) = rigs.get_mut(entity)
-                {
-                    // Just short of vertical either way: at the pole the view
-                    // flips over instead of stopping.
-                    rig.0.pitch = degrees.clamp(-89.0, 89.0);
-                    continue;
-                }
-                // The live rig, not the authored one, so a pitch a view
-                // change just reset can be set again straight after.
-                if let Some(mut rig) = rigs.iter_mut().next() {
-                    rig.0.pitch = degrees.clamp(-89.0, 89.0);
-                }
+                // Just short of vertical either way: at the pole the view
+                // flips over instead of stopping.
+                let pitch = degrees.clamp(-89.0, 89.0);
+                let change = move |rig: &mut CameraAttach| rig.pitch = pitch;
+                tweak_camera(&mut commands, &engine, &mut rigs, actor, change);
             }
             Effect::SetCameraFov { actor, fov } => {
-                if let Some(entity) = engine.entities.get(actor).copied()
-                    && let Ok(mut rig) = rigs.get_mut(entity)
-                {
-                    rig.0.fov = fov.clamp(30.0, 110.0);
-                    continue;
-                }
-                if let Some(mut rig) = rigs.iter_mut().next() {
-                    rig.0.fov = fov.clamp(30.0, 110.0);
-                }
+                let fov = fov.clamp(30.0, 110.0);
+                let change = move |rig: &mut CameraAttach| rig.fov = fov;
+                tweak_camera(&mut commands, &engine, &mut rigs, actor, change);
             }
             _ => {}
         }
     }
 }
 
+/// Changes the camera `actor` holds, or whoever does: a settings menu drives
+/// it from an actor without one. The live rig, not the authored one, so a
+/// pitch a view change just reset can be set again straight after.
+fn tweak_camera(
+    commands: &mut Commands,
+    engine: &Engine,
+    rigs: &mut Query<&mut CameraRig>,
+    actor: &str,
+    change: impl FnOnce(&mut CameraAttach) + Send + 'static,
+) {
+    let entity = engine.entities.get(actor).copied();
+    if let Some(mut rig) = entity.and_then(|entity| rigs.get_mut(entity).ok()) {
+        change(&mut rig.0);
+    } else if let Some(entity) = entity.filter(|_| engine.has_component(actor, "Camera")) {
+        // Handed over this very step: its rig is still on the way.
+        commands.queue(move |world: &mut World| {
+            if let Some(mut rig) = world.get_mut::<CameraRig>(entity) {
+                change(&mut rig.0);
+            }
+        });
+    } else if let Some(mut rig) = rigs.iter_mut().next() {
+        change(&mut rig.0);
+    }
+}
+
 /// The camera settings an actor is running with: whatever the project gave
 /// it, or the defaults if a script attached the camera mid-run.
-pub(crate) fn camera_of(
-    engine: &Engine,
-    actor: &str,
-) -> Option<blockloom_core::components::CameraAttach> {
+pub(crate) fn camera_of(engine: &Engine, actor: &str) -> Option<CameraAttach> {
     if !engine.has_component(actor, "Camera") {
         return None;
     }

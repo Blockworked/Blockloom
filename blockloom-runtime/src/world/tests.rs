@@ -475,6 +475,59 @@ fn a_settings_slider_retunes_the_camera_while_paused() {
     );
 }
 
+/// A still world is looked at from somewhere else, and the lens set right
+/// after the handover is the new holder's from its first frame.
+#[test]
+fn the_camera_changes_hands_while_paused_with_its_lens() {
+    use blockloom_core::components::{CameraAttach, CameraView};
+    let (_sender, incoming) = std::sync::mpsc::channel();
+    let mut engine = Engine::new(incoming, Mode::ThreeD);
+    engine.running = true;
+    engine.paused = true;
+    let mut app = App::new();
+    let to = |component: &str| Effect::AttachComponent {
+        actor: "tower".to_string(),
+        component: component.to_string(),
+    };
+    app.insert_resource(PendingEffects(vec![
+        to("Camera"),
+        to("Parent"),
+        Effect::SetCameraView {
+            actor: "tower".to_string(),
+            view: CameraView::FirstPerson,
+        },
+        Effect::SetCameraFov {
+            actor: "tower".to_string(),
+            fov: 40.0,
+        },
+    ]));
+    app.insert_engine(engine);
+    let was = CameraAttach {
+        fov: 80.0,
+        ..CameraAttach::default()
+    };
+    let player = app
+        .world_mut()
+        .spawn((ActorId("player".to_string()), CameraRig(was)))
+        .id();
+    let tower = app.world_mut().spawn(ActorId("tower".to_string())).id();
+    {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        engine.entities.insert("player".to_string(), player);
+        engine.entities.insert("tower".to_string(), tower);
+        engine.attached.attach("player", "Camera");
+    }
+    app.add_systems(Update, apply_component_effects);
+    app.update();
+    let world = app.world();
+    assert!(world.get::<CameraRig>(player).is_none());
+    let rig = world.get::<CameraRig>(tower).unwrap().0;
+    assert_eq!((rig.view, rig.fov), (CameraView::FirstPerson, 40.0));
+    // The rest of the world still waits for the thaw.
+    let engine = world.non_send::<Engine>();
+    assert!(!engine.has_component("tower", "Parent"));
+}
+
 #[test]
 fn a_camera_tweak_from_an_actor_without_one_drives_the_holder() {
     let (_sender, incoming) = std::sync::mpsc::channel();
