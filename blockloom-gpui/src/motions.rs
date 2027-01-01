@@ -2,8 +2,11 @@
 //! bring it there as the game itself plays them, and putting one in or
 //! turning it down. What was seen is drawn apart from what is made of it,
 //! and what the trials leave open is said before anything is put in.
+mod clip;
 mod graph;
 mod pages;
+mod side;
+mod table;
 
 use crate::{
     Editor, frame,
@@ -12,6 +15,7 @@ use crate::{
 use blockstitch_gpui::controls::{ControlEvent, Kit, StitchControl};
 use blockstitch_gpui::list_scroll::ListScroll;
 use blockstitch_view::controls::{Combo, Control, Field as TextField};
+use clip::Footage;
 use gpui::{prelude::*, *};
 use graph::Graph;
 use serde_json::{Value, json};
@@ -48,6 +52,10 @@ enum Wait {
     Change,
     /// A trial that came in, to be shown.
     Trial,
+    /// A clip that came in, to be shown.
+    Clip,
+    /// What came of following one.
+    Follow,
     Match(String),
     Progress,
     Try(String),
@@ -95,6 +103,9 @@ pub(super) struct MotionsPanel {
     project: String,
     /// How often any example changed, as last seen.
     moved: u64,
+    /// The project's own revision when the example was last read, as an edit
+    /// or an undo elsewhere changes what the prop is set to.
+    saved: u64,
     all: Vec<Value>,
     open: Option<String>,
     /// The open example as last read, and its revision.
@@ -104,6 +115,8 @@ pub(super) struct MotionsPanel {
     queue: VecDeque<Value>,
     /// The trial that is shown. Empty is the whole example.
     trial: String,
+    /// The clip that is shown, in place of a trial.
+    clip: String,
     /// The candidate that is shown.
     pick: String,
     /// Values somebody is trying, by setting, and how they did.
@@ -119,8 +132,11 @@ pub(super) struct MotionsPanel {
     /// How long the next recording is, and what it is for.
     seconds: String,
     sure: bool,
+    /// Whether it says what the numbers of a match mean.
+    meaning: bool,
     picking: bool,
     graph: Graph,
+    footage: Footage,
     inputs: HashMap<String, Input>,
     waits: HashMap<u64, Wait>,
     next: u64,
@@ -193,12 +209,14 @@ impl MotionsPanel {
             page: Page::Example,
             project: String::new(),
             moved: 0,
+            saved: 0,
             all: vec![],
             open: None,
             read: Value::Null,
             revision: 0,
             queue: VecDeque::new(),
             trial: String::new(),
+            clip: String::new(),
             pick: String::new(),
             hand: HashMap::new(),
             tried: Value::Null,
@@ -210,8 +228,10 @@ impl MotionsPanel {
             running: false,
             seconds: "4".into(),
             sure: false,
+            meaning: false,
             picking: false,
             graph: Graph::default(),
+            footage: Footage::default(),
             inputs: HashMap::new(),
             waits: HashMap::new(),
             next: 1,
@@ -253,6 +273,12 @@ impl MotionsPanel {
             self.moved = moved;
             self.refresh(cx);
         }
+        let saved = state["sync"]["revision"].as_u64().unwrap_or_default();
+        if self.saved != saved && self.shown && !self.waiting(|w| matches!(w, Wait::Read(_))) {
+            self.saved = saved;
+            self.plan = Value::Null;
+            self.read_again(cx);
+        }
     }
 
     /// Reads everything anew.
@@ -284,6 +310,7 @@ impl MotionsPanel {
         self.inputs.clear();
         self.hand.clear();
         (self.trial, self.pick) = (String::new(), String::new());
+        self.clip.clear();
         self.graph = Graph::default();
         (self.refused, self.told) = (None, None);
         self.read_again(cx);
@@ -343,6 +370,14 @@ impl MotionsPanel {
         self.waiting(|w| matches!(w, Wait::Match(_)))
     }
 
+    fn following(&self) -> bool {
+        self.waiting(|w| *w == Wait::Follow)
+    }
+
+    fn busy(&self) -> bool {
+        self.matching() || self.following()
+    }
+
     /// The last match, unless what it came from changed.
     fn found(&self) -> &Value {
         &self.read["match"]
@@ -359,7 +394,7 @@ impl MotionsPanel {
     }
 
     fn start_match(&mut self, always: bool, cx: &mut Context<Self>) {
-        let Some(open) = self.open.clone().filter(|_| !self.matching()) else {
+        let Some(open) = self.open.clone().filter(|_| !self.busy()) else {
             return;
         };
         self.finish_fields(cx);
@@ -368,16 +403,21 @@ impl MotionsPanel {
         let args = json!({"how": {"always": always}});
         self.ask_open("match_motion", args, Some(Wait::Match(open)), cx);
         self.page = Page::Match;
+        self.tick(cx);
+    }
+
+    /// Asks how far it is for as long as something runs.
+    fn tick(&mut self, cx: &mut Context<Self>) {
         self.ticking = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
                 let more = this.update(cx, |this, cx| {
-                    if this.matching() && !this.waiting(|w| *w == Wait::Progress) {
+                    if this.busy() && !this.waiting(|w| *w == Wait::Progress) {
                         this.ask("motion_progress", json!({}), Some(Wait::Progress), cx);
                     }
-                    this.matching()
+                    this.busy()
                 });
                 if !more.unwrap_or(false) {
                     break;
@@ -472,6 +512,9 @@ impl MotionsPanel {
             }
             Wait::Read(of) if own(&of) => {
                 self.read = answer;
+                if self.read["applied"]["stands"] == 0 {
+                    self.told = None;
+                }
                 if !self.waiting(|w| *w == Wait::Edit) {
                     self.revision = self.read["revision"].as_u64().unwrap_or_default();
                 }
@@ -489,6 +532,18 @@ impl MotionsPanel {
                     self.told = Some(
                         "It was still moving when time was up. What came after isn't known.".into(),
                     );
+                }
+                self.read_again(cx);
+            }
+            Wait::Clip => {
+                self.take_clip(text(&answer["clip"]), cx);
+                self.read_again(cx);
+            }
+            Wait::Follow => {
+                self.progress = Value::Null;
+                // Why there is no trial of it stands with what was seen.
+                if answer["trouble"].is_null() {
+                    self.told = Some("It is a trial of this example now.".into());
                 }
                 self.read_again(cx);
             }
@@ -528,6 +583,10 @@ impl MotionsPanel {
         let there = trials.iter().any(|t| t["id"] == self.trial.as_str());
         if !there && (self.page == Page::Match || !self.trial.is_empty()) {
             self.trial = trials.first().map(|t| text(&t["id"])).unwrap_or_default();
+        }
+        let clip = self.clip.clone();
+        if !clip.is_empty() && self.clips().iter().all(|c| c["id"] != *clip) {
+            self.clip.clear();
         }
         if self.pick != "tried" && self.candidate(&self.pick).is_none() {
             self.pick = text(&self.found()["pick"]);
@@ -621,7 +680,10 @@ impl MotionsPanel {
     }
 
     fn owner(&self) -> String {
-        format!("{:?} {:?} {:?}", self.open, self.page, self.trial)
+        format!(
+            "{:?} {:?} {:?} {:?}",
+            self.open, self.page, self.trial, self.clip
+        )
     }
 
     fn put(&mut self, path: &str, raw: &str, cx: &mut Context<Self>) -> Result<(), String> {
@@ -633,6 +695,7 @@ impl MotionsPanel {
             }
             "name" => self.change(json!({"name": raw}), cx),
             "note" => self.change(json!({"leave": {"note": raw}}), cx),
+            "clip" => return self.put_clip(rest, raw, cx),
             "near" if raw.is_empty() => self.change(json!({"near": null}), cx),
             "near" => {
                 let near = number(raw)?;

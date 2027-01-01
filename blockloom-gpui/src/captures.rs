@@ -16,6 +16,7 @@ use blockstitch_view::controls::{Combo, Control, Field as TextField};
 use form::{Field, Kind, Pick, Row, text};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
+pub(crate) use stage::picture_of;
 use stage::{Stage, Tool};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;

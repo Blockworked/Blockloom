@@ -15,29 +15,31 @@ pub(super) struct Graph {
     pub drawing: bool,
     /// It runs since then, or stands at this second.
     since: Option<Instant>,
-    at: f64,
+    pub at: f64,
 }
 
 /// One way the prop went, ready to draw.
-struct Way {
-    name: String,
-    tone: &'static str,
-    wide: f32,
-    points: Vec<[f64; 2]>,
-    landings: Vec<f64>,
+pub(super) struct Way {
+    pub name: String,
+    pub tone: &'static str,
+    pub wide: f32,
+    pub points: Vec<[f64; 2]>,
+    pub landings: Vec<f64>,
 }
 
 /// Everything of a trial that is drawn.
-struct Shown {
-    seen: Vec<[f64; 2]>,
+pub(super) struct Shown {
+    pub seen: Vec<[f64; 2]>,
     landed: Vec<f64>,
     missed: Vec<[f64; 2]>,
     near: f64,
-    ways: Vec<Way>,
-    seconds: f64,
+    pub ways: Vec<Way>,
+    pub seconds: f64,
     lo: f64,
     hi: f64,
     turns: bool,
+    /// How much room there is beside it for the prop itself.
+    side: f32,
 }
 
 fn pairs(value: &Value) -> Vec<[f64; 2]> {
@@ -53,7 +55,7 @@ fn numbers(value: &Value) -> Vec<f64> {
 
 impl Shown {
     fn x(&self, rect: Bounds<Pixels>, t: f64) -> Pixels {
-        let wide = f32::from(rect.size.width) - LEFT - SIDE;
+        let wide = f32::from(rect.size.width) - LEFT - self.side;
         rect.origin.x + px(LEFT + (t / self.seconds) as f32 * wide)
     }
 
@@ -64,7 +66,7 @@ impl Shown {
 
     /// What is at a spot of the graph.
     fn under(&self, rect: Bounds<Pixels>, at: Point<Pixels>) -> Option<[f64; 2]> {
-        let wide = f32::from(rect.size.width) - LEFT - SIDE;
+        let wide = f32::from(rect.size.width) - LEFT - self.side;
         let high = f32::from(rect.size.height) - BELOW - 8.;
         let x = (f32::from(at.x - rect.origin.x) - LEFT) / wide;
         let y = (f32::from(at.y - rect.origin.y) - 8.) / high;
@@ -77,8 +79,16 @@ impl Shown {
     }
 }
 
+/// How far apart its instants usually are. Where something was let go between
+/// two pictures, the first of them is closer.
+pub(super) fn beat(points: &[[f64; 2]]) -> f64 {
+    let mut all: Vec<f64> = points.windows(2).map(|w| w[1][0] - w[0][0]).collect();
+    all.sort_by(f64::total_cmp);
+    all.get(all.len() / 2).copied().unwrap_or(f64::MAX)
+}
+
 /// Where a way is at a time, between two of its points.
-fn at(points: &[[f64; 2]], t: f64) -> Option<f64> {
+pub(super) fn at(points: &[[f64; 2]], t: f64) -> Option<f64> {
     let n = points.partition_point(|p| p[0] <= t);
     let before = points.get(n.checked_sub(1)?)?;
     let Some(after) = points.get(n) else {
@@ -97,7 +107,12 @@ impl Graph {
     }
 }
 
-fn line(points: impl Iterator<Item = Point<Pixels>>, wide: f32, tone: Hsla, window: &mut Window) {
+pub(super) fn line(
+    points: impl Iterator<Item = Point<Pixels>>,
+    wide: f32,
+    tone: Hsla,
+    window: &mut Window,
+) {
     let mut path = PathBuilder::stroke(px(wide));
     let mut some = 0;
     for p in points {
@@ -115,7 +130,7 @@ fn line(points: impl Iterator<Item = Point<Pixels>>, wide: f32, tone: Hsla, wind
     }
 }
 
-fn dot(at: Point<Pixels>, half: f32, fill: Hsla, edge: Hsla, window: &mut Window) {
+pub(super) fn dot(at: Point<Pixels>, half: f32, fill: Hsla, edge: Hsla, window: &mut Window) {
     window.paint_quad(quad(
         Bounds::new(
             at - point(px(half), px(half)),
@@ -142,7 +157,7 @@ fn landing(x: Pixels, y: Pixels, up: bool, tone: Hsla, window: &mut Window) {
     }
 }
 
-fn word(what: String, at: Point<Pixels>, tone: Hsla, window: &mut Window, cx: &mut App) {
+pub(super) fn word(what: String, at: Point<Pixels>, tone: Hsla, window: &mut Window, cx: &mut App) {
     let run = TextRun {
         len: what.len(),
         font: window.text_style().font(),
@@ -219,9 +234,13 @@ impl MotionsPanel {
             }
         }
         let turns = self.read["document"]["follows"] == "Turn";
+        let out = ["Slide", "Spring"]
+            .iter()
+            .any(|f| self.read["document"]["follows"] == *f);
         let usual = match (turns, self.read["unit"] == "px") {
             (true, _) => [-45., 45.],
             (_, true) => [0., 300.],
+            _ if out => [-0.5, 1.5],
             _ => [0., 3.],
         };
         let all = || {
@@ -256,10 +275,21 @@ impl MotionsPanel {
             lo: lo - pad,
             hi: hi + pad,
             turns,
+            // On this page both are drawn large above the graph.
+            side: if self.look() && (self.page == Page::Match || !self.graph.drawing) {
+                16.
+            } else {
+                SIDE
+            },
         }
     }
 
-    fn drawn_trial(&self) -> bool {
+    /// Whether the prop can be drawn as the scene has it.
+    fn look(&self) -> bool {
+        !self.read["look"].is_null() && !self.read["look"]["prop"].is_null()
+    }
+
+    pub(super) fn drawn_trial(&self) -> bool {
         self.read["trials"][&self.trial]["track"]["made"]["how"] == "Drawn"
     }
 
@@ -417,9 +447,19 @@ impl MotionsPanel {
         };
         tools = tools.child(self.line(hint, "textDim"));
         let key = self.key(&shown);
+        let aside = (self.page == Page::Example && shown.side < SIDE && moves)
+            .then(|| self.aside(&shown))
+            .flatten();
+        let beside = (self.page == Page::Match)
+            .then(|| self.beside(&shown, cx))
+            .flatten();
         let label = format!(
             "{} as a graph over {:.1} seconds",
-            if shown.turns { "Turn" } else { "Height" },
+            match self.read["document"]["follows"].as_str() {
+                Some("Turn") => "Turn",
+                Some("Height") => "Height",
+                _ => "Way",
+            },
             shown.seconds
         );
         let (bounds, kit, now) = (self.graph.bounds.clone(), self.kit.clone(), self.graph.at);
@@ -442,23 +482,31 @@ impl MotionsPanel {
             .min_w_0()
             .min_h(px(190.))
             .child(tools)
+            .children(beside)
             .child(
                 div()
-                    .id("motions-stage")
-                    .role(Role::Image)
-                    .aria_label(label)
-                    .relative()
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_hidden()
-                    .bg(self.kit.c("window"))
-                    .cursor(if drawing {
-                        CursorStyle::Crosshair
-                    } else {
-                        CursorStyle::PointingHand
-                    })
-                    .child(draw)
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press)),
+                    .child(
+                        div()
+                            .id("motions-stage")
+                            .role(Role::Image)
+                            .aria_label(label)
+                            .relative()
+                            .flex_1()
+                            .h_full()
+                            .overflow_hidden()
+                            .bg(self.kit.c("window"))
+                            .cursor(if drawing {
+                                CursorStyle::Crosshair
+                            } else {
+                                CursorStyle::PointingHand
+                            })
+                            .child(draw)
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::press)),
+                    )
+                    .children(aside),
             )
             .child(key)
     }
@@ -524,11 +572,7 @@ fn paint(
     // What was seen, with how far off still passes as a band around it.
     // Only joined where nothing between was left unseen.
     let seen = kit.c("warning");
-    let gap = shown
-        .seen
-        .windows(2)
-        .map(|w| w[1][0] - w[0][0])
-        .fold(f64::MAX, f64::min);
+    let gap = beat(&shown.seen);
     let mut from = 0;
     for n in 1..=shown.seen.len() {
         let whole = n < shown.seen.len()
@@ -578,6 +622,9 @@ fn paint(
         window,
     );
 
+    if shown.side < SIDE {
+        return;
+    }
     // The prop itself at that moment, seen from the side.
     let side = Bounds {
         origin: point(right + px(24.), rect.origin.y),
@@ -647,7 +694,7 @@ fn paint(
 
 #[cfg(test)]
 mod tests {
-    use super::{at, steps};
+    use super::{at, beat, steps};
 
     #[test]
     fn scales_have_round_steps() {
@@ -655,5 +702,6 @@ mod tests {
         assert_eq!(steps(-45., 45., 5.), [-40., -20., 0., 20., 40.]);
         assert_eq!(at(&[[0., 1.], [1., 3.]], 0.5), Some(2.));
         assert_eq!(at(&[[0.5, 1.]], 0.), None);
+        assert_eq!(beat(&[[0., 1.], [0.1, 1.], [1.1, 1.], [2.1, 1.]]), 1.);
     }
 }

@@ -5,6 +5,8 @@ pub(super) fn kinds() -> Options {
     [
         ("Height", "How high it is"),
         ("Turn", "How far it turns on its hinge"),
+        ("Slide", "How far it slides"),
+        ("Spring", "How far out it is on its spring"),
     ]
     .map(|(v, l)| (v.into(), l.into()))
     .into()
@@ -42,6 +44,7 @@ fn source(track: &Value) -> String {
             text(&made["file"]),
             track["samples"]
         ),
+        Some("Filmed") => format!("Followed in a clip, {} instants", track["samples"]),
         _ => format!("Drawn by hand, {} points", track["samples"]),
     }
 }
@@ -109,6 +112,7 @@ impl MotionsPanel {
         self.ask("create_motion", args, Some(Wait::Made), cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn item(
         &self,
         id: impl Into<ElementId>,
@@ -154,13 +158,14 @@ impl MotionsPanel {
             let whole = self.item(
                 "motions-whole",
                 "The whole example".into(),
-                self.trial.is_empty(),
+                self.trial.is_empty() && self.clip.is_empty(),
                 bad.then_some("warning"),
                 false,
                 cx,
                 |this, cx| {
                     this.finish_fields(cx);
                     this.trial.clear();
+                    this.clip.clear();
                     this.inputs.clear();
                     cx.notify();
                 },
@@ -189,9 +194,40 @@ impl MotionsPanel {
                     cx,
                     move |this, cx| {
                         this.finish_fields(cx);
+                        this.clip.clear();
                         this.trial.clone_from(&own);
                         this.inputs.clear();
                         this.graph.begin(cx);
+                    },
+                );
+                out.push(item.into_any_element());
+            }
+            let clips = self.clips();
+            if !clips.is_empty() {
+                let head = self.head(format!("Clips {}", clips.len()));
+                out.push(head.px_2().into_any_element());
+            }
+            for (n, clip) in clips.iter().enumerate() {
+                let id = text(&clip["id"]);
+                let own = &self.read["clips"][&id];
+                let dot = if own["seen"].is_null() || own["stale"] == true {
+                    Some("warning")
+                } else {
+                    clip["trial"]
+                        .as_str()
+                        .is_none_or(str::is_empty)
+                        .then_some("danger")
+                };
+                let (on, name) = (self.clip == id, text(&clip["film"]["name"]));
+                let item = self.item(
+                    ("motions-clip", n),
+                    name,
+                    on,
+                    dot,
+                    false,
+                    cx,
+                    move |this, cx| {
+                        this.take_clip(id.clone(), cx);
                     },
                 );
                 out.push(item.into_any_element());
@@ -248,7 +284,7 @@ impl MotionsPanel {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn row(
+    pub(super) fn row(
         &mut self,
         path: &str,
         label: &str,
@@ -292,7 +328,7 @@ impl MotionsPanel {
         out.push(self.head("Show it how to move").into_any_element());
         let seconds = self.seconds.clone();
         out.push(self.row("seconds", "Seconds", &seconds, "4", window, cx));
-        if self.waiting(|w| *w == Wait::Trial) || self.picking {
+        if self.waiting(|w| matches!(w, Wait::Trial | Wait::Clip)) || self.picking {
             out.push(self.line("Taking it in", "textDim").into_any_element());
         } else {
             let record = self.button(
@@ -303,6 +339,7 @@ impl MotionsPanel {
                 |this, cx| this.record(json!({}), cx),
             );
             let bring = self.button("motions-files", "Add files", "folder-open", cx, Self::bring);
+            let film = self.button("motions-film", "Add a clip", "video", cx, Self::bring_clip);
             out.push(
                 div()
                     .flex()
@@ -311,12 +348,13 @@ impl MotionsPanel {
                     .gap_1()
                     .child(record)
                     .child(bring)
+                    .child(film)
                     .into_any_element(),
             );
         }
         out.push(
             self.line(
-                "Record plays the scene from its start and keeps how the prop moved, whatever moved it: blocks, a cutscene or physics. Or draw it on the graph, or add a CSV with time, height or turn, and landed.",
+                "Record plays the scene from its start and keeps how the prop moved, whatever moved it: blocks, a cutscene or physics. Or draw it on the graph, or add a CSV with time, one of height, turn or out, and landed. A clip has to be from a camera that stood still: a video, a GIF, or one of a row of pictures.",
                 "textDim",
             )
             .into_any_element(),
@@ -624,10 +662,11 @@ impl MotionsPanel {
             };
             match one["landings"]["is"].as_str() {
                 Some("Same") => {
-                    line += &format!(
-                        ", and lands {} times when it should",
-                        one["landings"]["landings"]
-                    );
+                    line += &match one["landings"]["landings"].as_u64() {
+                        Some(0) | None => ", and hits nothing, as it should".to_string(),
+                        Some(1) => ", and hits something once when it should".into(),
+                        Some(n) => format!(", and hits something {n} times when it should"),
+                    };
                 }
                 Some("Differs") => line += &format!(", and {}", text(&one["landings"]["why"])),
                 Some("Unknown") => {
@@ -637,6 +676,10 @@ impl MotionsPanel {
             }
             let tone = if passes(one) { "text" } else { "danger" };
             out.push(self.line(format!("{line}."), tone).into_any_element());
+            for more in table::beat(one, &unit) {
+                let line = self.line(format!("{more}."), "textDim").pl_2();
+                out.push(line.into_any_element());
+            }
         }
     }
 
@@ -726,10 +769,16 @@ impl MotionsPanel {
             .flat_map(|k| one[k].as_array().cloned().unwrap_or_default())
             .collect();
         self.against(&held, out);
+        self.compared(out, cx);
+        self.pushed(out);
         if let Some(what) = found["ask"]["what"].as_str() {
             out.push(
                 self.line(
-                    format!("This would tell them apart: {}.", lower(what)),
+                    format!(
+                        "The least to record that would tell them apart: {}. {} s of it will do.",
+                        lower(what),
+                        short(&found["ask"]["seconds"])
+                    ),
                     "text",
                 )
                 .into_any_element(),
@@ -900,6 +949,7 @@ impl MotionsPanel {
     fn details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut out = vec![];
         match self.page {
+            Page::Example if !self.clip.is_empty() => self.one_clip(&mut out, window, cx),
             Page::Example if self.trial.is_empty() => self.whole(&mut out, window, cx),
             Page::Example => self.one_trial(&mut out, window, cx),
             Page::Match => {
@@ -941,14 +991,14 @@ impl MotionsPanel {
     }
 }
 
-fn passes(one: &Value) -> bool {
+pub(super) fn passes(one: &Value) -> bool {
     one["trouble"].is_null()
         && one["worst"].as_f64() <= one["near"].as_f64()
         && one["landings"]["is"] != "Differs"
 }
 
 /// A number with no more digits than anybody looks at.
-fn short(value: &Value) -> String {
+pub(super) fn short(value: &Value) -> String {
     let Some(v) = value.as_f64() else {
         return String::new();
     };
@@ -977,7 +1027,12 @@ impl Render for MotionsPanel {
             let line = self.line("Reading it", "textDim");
             div().flex_1().p_3().child(line).into_any_element()
         } else {
-            let stage = self.stage(window, cx);
+            let filmed = self.page == Page::Example && !self.clip.is_empty();
+            let stage = if filmed {
+                self.footage(window, cx)
+            } else {
+                self.stage(window, cx)
+            };
             let (list, details) = (self.list(window, cx), self.details(window, cx));
             let list = div().flex_none().h_full().border_color(soft).child(list);
             let details = div().h_full().border_color(soft).child(details);

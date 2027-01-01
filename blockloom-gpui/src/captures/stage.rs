@@ -89,8 +89,12 @@ fn pair(value: &Value) -> [f64; 2] {
 }
 
 fn picture(png: &str) -> Option<Arc<RenderImage>> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(png).ok()?;
-    let mut rgba = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    picture_of(&base64::engine::general_purpose::STANDARD.decode(png).ok()?)
+}
+
+/// A picture file, ready to be drawn.
+pub(crate) fn picture_of(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
     // Drawn as blue, green, red.
     rgba.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(vec![Frame::new(rgba)])))
