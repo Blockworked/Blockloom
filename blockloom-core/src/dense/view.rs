@@ -41,6 +41,9 @@ pub struct Report {
     /// Bytes the graphics card has given to detail, and the most it ever had.
     pub held: u64,
     pub most_held: u64,
+    /// Packs held in memory as they are, where there are no files to read
+    /// pieces of: in a browser, and on Android.
+    pub whole: u64,
     /// Milliseconds spent choosing detail in the last frame, and at worst.
     pub choosing: f32,
     pub longest: f32,

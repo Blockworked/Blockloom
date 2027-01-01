@@ -159,6 +159,9 @@ openxr = { version = "0.22", optional = true }
 [features]
 # Enable the opt-in comparison shader for release measurements.
 finish-trial = []
+# Lets `--try-detail` draw with the engine's experimental meshlets, to measure
+# them on a card that can. Needs a C and C++ toolchain, and no game uses it.
+meshlet-trial = ["bevy/meshlet", "bevy/meshlet_processor"]
 default = ["ray_tracing", "compressed_textures", "plugins", "multiplayer", "components", "workbench", "dedicated", "xr"]
 # Plays 3D games on a VR headset (see `xr`): with `--xr` on Windows and Linux,
 # from the page's Play in VR on the web, and in an Android build for a headset.

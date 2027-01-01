@@ -66,6 +66,7 @@ fn tell(
         totals: keeper.totals(),
         held: detail.held,
         most_held: detail.most_held,
+        whole: detail.whole(),
         choosing: detail.took.as_secs_f32() * 1e3,
         longest: detail.longest.as_secs_f32() * 1e3,
         reading,

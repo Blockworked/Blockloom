@@ -40,9 +40,6 @@ struct Doing {
     all: usize,
 }
 
-/// Only the newest bake of anything may put its pack on the shelf.
-static SHELF: Mutex<()> = Mutex::new(());
-
 /// A few cores stay free for the editor and the game.
 fn pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
@@ -74,7 +71,22 @@ impl Jobs {
         }
         let jobs = self.clone();
         std::thread::spawn(move || {
-            let ended = bake(&key.0, &key.1, &progress);
+            // A job that never ends would be waited for, and never done again.
+            let work = std::panic::AssertUnwindSafe(|| {
+                let mut kept = bake(&key.0, &key.1, &progress)?;
+                // Saved over while it was being baked, a few times at most.
+                for _ in 0..3 {
+                    let found = dense::find(&key.0, &key.1, Look::Quick);
+                    if !matches!(found, Err(Not::SourceChanged { .. })) {
+                        break;
+                    }
+                    kept = bake(&key.0, &key.1, &progress)?;
+                }
+                Ok(kept)
+            });
+            let ended = std::panic::catch_unwind(work).unwrap_or_else(|_| {
+                Err("The bake stopped on a mistake of Blockloom's own: please report it".into())
+            });
             if let Err(error) = &ended
                 && !progress.stop.load(Ordering::Relaxed)
             {
@@ -137,9 +149,19 @@ pub(crate) fn bake(dir: &Path, source: &str, progress: &Progress) -> Result<Kept
         .filter(|spec| spec.on)
         .ok_or_else(|| Not::Off.to_string())?;
     spec.check()?;
+    // Dates first: a file saved over while it is baked then shows as newer.
+    let stamps = std::cell::RefCell::new(HashMap::from([(
+        source.to_string(),
+        dense::stamp(dir, source),
+    )]));
     let bytes = std::fs::read(dir.join(source)).map_err(|e| format!("{source}: {e}"))?;
     let beside = |name: &str| assets::normalize(&format!("{}/{name}", assets::parent_of(source)));
-    let resolve = |name: &str| std::fs::read(dir.join(beside(name)?)).ok();
+    let resolve = |name: &str| {
+        let path = beside(name)?;
+        let stamp = dense::stamp(dir, &path);
+        stamps.borrow_mut().entry(path.clone()).or_insert(stamp);
+        std::fs::read(dir.join(path)).ok()
+    };
     let made_from = |receipts: &[dense::Receipt]| {
         receipts
             .iter()
@@ -148,7 +170,8 @@ pub(crate) fn bake(dir: &Path, source: &str, progress: &Progress) -> Result<Kept
                     "" => source.to_string(),
                     name => beside(name)?,
                 };
-                Some(seen(dir, &path, receipt))
+                let stamp = stamps.borrow().get(&path).copied().unwrap_or(0);
+                Some(seen(&path, receipt, stamp))
             })
             .collect::<Vec<_>>()
     };
@@ -246,7 +269,7 @@ fn publish(
     files: &[(&String, &[u8])],
     change: impl FnOnce(&mut Shelf),
 ) -> Result<(), String> {
-    let _one = SHELF.lock().unwrap();
+    let _alone = dense::alone();
     if dense::spec_of(&ResourceIndex::load(dir), source).as_ref() != Some(spec) {
         return Err("It was changed while it was being baked: bake it again".into());
     }
@@ -258,8 +281,13 @@ fn publish(
             blockloom_core::files::write_atomic(&to, bytes)?;
         }
     }
+    let index = ResourceIndex::load(dir);
     let mut shelf = Shelf::load(dir);
     change(&mut shelf);
+    // A model that was deleted takes its pack with it.
+    let there = |path: &String| index.resources.contains_key(path);
+    shelf.packs.retain(|path, _| there(path));
+    shelf.refused.retain(|path, _| there(path));
     shelf.save(dir)?;
     shelf.sweep(dir);
     Ok(())
@@ -323,6 +351,7 @@ fn is_due(found: &Result<Kept, Not>) -> bool {
 /// Starts a bake of every streamed model whose file changed.
 pub(crate) fn refresh(jobs: &Jobs, dir: &Path) {
     for source in streamed(dir) {
+        // One that is running looks again when it is done.
         if jobs.doing(dir, &source).is_none() && is_due(&dense::find(dir, &source, Look::Quick)) {
             jobs.start(dir, &source);
         }
@@ -369,16 +398,16 @@ fn row(jobs: &Jobs, dir: &Path, shelf: &Shelf, index: &ResourceIndex, path: &str
 
 /// What the bake said about itself, from the head of the pack.
 fn report(dir: &Path, kept: &Kept) -> Option<Value> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(dir.join(dense::DIR).join(&kept.pack)).ok()?;
-    let mut bytes = vec![0; pack::START];
-    file.read_exact(&mut bytes).ok()?;
-    let end = pack::read_start(&bytes).ok()? as usize;
-    bytes.resize(end, 0);
-    file.read_exact(&mut bytes[pack::START..]).ok()?;
-    let head = pack::read_head(&bytes, kept.bytes).ok()?;
+    // Packs are never written to twice, so what one said it will say again.
+    static KNOWN: Mutex<Option<HashMap<PathBuf, Value>>> = Mutex::new(None);
+    let path = dir.join(dense::DIR).join(&kept.pack);
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(value) = known().get_or_insert_default().get(&path) {
+        return Some(value.clone());
+    }
+    let head = dense::head(dir, kept).ok()?;
     let triangles = head.triangles(0..head.graph.coarsest);
-    Some(json!({
+    let value = json!({
         "bake": head.about.notes.get("report"),
         "notes": head.about.notes.get("notes"),
         "pages": head.pages.len(),
@@ -388,7 +417,9 @@ fn report(dir: &Path, kept: &Kept) -> Option<Value> {
         "allBytes": (0..head.pages.len() as u32).map(|p| head.gpu_bytes(p)).sum::<u64>(),
         "tableBytes": head.memory(),
         "unit": head.about.lattice.size(),
-    }))
+    });
+    known().get_or_insert_default().insert(path, value.clone());
+    Some(value)
 }
 
 /// Every model that could stream, or the one at `path`.
@@ -455,16 +486,18 @@ fn ask(
         (project_dir(&s)?, s.dense.clone())
     };
     let path = model_path(&dir, path)?;
-    let mut spec = dense::spec_of(&ResourceIndex::load(&dir), &path).unwrap_or_default();
-    change(&mut spec)?;
-    spec.check()?;
-    let on = spec.on;
-    {
-        let _one = SHELF.lock().unwrap();
+    let on = {
+        // From reading it to writing it, or one of two edits would be lost.
+        let _alone = dense::alone();
+        let mut spec = dense::spec_of(&ResourceIndex::load(&dir), &path).unwrap_or_default();
+        change(&mut spec)?;
+        spec.check()?;
+        let on = spec.on;
         ResourceIndex::update(&dir, |index| {
             index.entry(&path).dense = (spec != DenseSpec::default()).then_some(spec);
         })?;
-    }
+        on
+    };
     if !on {
         jobs.stop(&dir, &path);
     } else if is_due(&dense::find(&dir, &path, Look::Quick)) {

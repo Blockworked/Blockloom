@@ -21,7 +21,7 @@ pub const START: usize = 8 + 4 + 8 + 8 + 32;
 /// A head this long isn't one of ours.
 const MOST_HEAD: u64 = 1 << 30;
 /// A page this long isn't either.
-const MOST_PAGE: u32 = 1 << 28;
+pub(crate) const MOST_PAGE: u32 = 1 << 28;
 
 /// The page with the coarsest clusters. Group `g`'s fine side is page `g + 1`.
 pub const COARSEST: u32 = 0;

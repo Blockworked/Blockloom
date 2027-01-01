@@ -48,8 +48,12 @@ struct Player {
     eyes: HashMap<ModelKey, DVec3>,
     /// Clusters each model draws, as the changes say.
     drawn: HashMap<ModelKey, (PackKey, HashSet<u32>)>,
-    /// What the graphics card holds, and when each page was let go.
+    /// What the graphics card holds.
     card: HashMap<PageKey, u64>,
+    /// Bytes of every page asked for, and of the ones let go from the card,
+    /// with the frame that may still draw them.
+    bytes: HashMap<PageKey, u64>,
+    leaving: Vec<(u64, u64)>,
     gone: HashSet<PageKey>,
     sending: Vec<(u64, PageKey)>,
     reading: Vec<(u64, Read)>,
@@ -72,6 +76,8 @@ impl Player {
             eyes: HashMap::new(),
             drawn: HashMap::new(),
             card: HashMap::new(),
+            bytes: HashMap::new(),
+            leaving: Vec::new(),
             gone: HashSet::new(),
             sending: Vec::new(),
             reading: Vec::new(),
@@ -96,12 +102,16 @@ impl Player {
         self.keeper
             .plan(&|model, head, group| want(head, group, eyes[&model]));
         for read in self.keeper.take_reads() {
+            let size = (self.keeper.head(read.pack)).map_or(0, |head| head.gpu_bytes(read.page));
+            self.bytes.insert(read.key, size);
             let wait = self.dice.below(self.slow + 1) as u64;
             self.reading.push((self.frame + wait, read));
         }
         self.show();
         for key in self.keeper.take_frees() {
-            self.card.remove(&key);
+            if self.card.remove(&key).is_some() {
+                self.leaving.push((self.keeper.frame(), self.bytes[&key]));
+            }
             self.sending.retain(|(_, k)| *k != key);
             assert!(self.gone.insert(key), "a page was let go twice");
         }
@@ -130,8 +140,14 @@ impl Player {
             self.card.insert(key, now);
             self.keeper.uploaded(key);
         }
-        self.keeper
-            .finished(self.keeper.frame().saturating_sub(self.lag));
+        let done = self.keeper.frame().saturating_sub(self.lag);
+        self.keeper.finished(done);
+        self.leaving.retain(|(frame, _)| *frame > done);
+        let drawn: u64 = self.leaving.iter().map(|(_, bytes)| bytes).sum();
+        assert!(
+            self.keeper.ledger().leaving >= drawn,
+            "room was given away that the card still uses"
+        );
         self.check();
     }
 
@@ -202,6 +218,16 @@ impl Player {
                 break;
             }
         }
+    }
+
+    fn until(&mut self, model: ModelKey, pack: PackKey) {
+        for _ in 0..3000 {
+            if self.keeper.shown(model).is_some_and(|(p, _)| p == pack) {
+                return;
+            }
+            self.step();
+        }
+        panic!("it never got its new pack");
     }
 
     fn behind(&self) -> u32 {
@@ -446,13 +472,13 @@ fn too_little_memory_is_refused_with_what_would_do() {
         ..limits(&PACKS[0], 1.0)
     });
     let error = keeper.add_pack(PACKS[0].clone()).unwrap_err();
-    assert!(error.contains("raise the detail memory"), "{error}");
+    assert!(error.contains("raise Graphics memory"), "{error}");
     let mut keeper = Keeper::new(Limits {
         cpu: 20 << 10,
         ..limits(&PACKS[0], 1.0)
     });
     let error = keeper.add_pack(PACKS[0].clone()).unwrap_err();
-    assert!(error.contains("raise the loading memory"), "{error}");
+    assert!(error.contains("raise Loading memory"), "{error}");
     assert_eq!(keeper.ledger(), Default::default());
 }
 
@@ -513,4 +539,201 @@ fn a_card_that_is_full_sooner_than_it_says_comes_to_rest() {
     assert_eq!(player.behind(), 0);
     assert!(player.keeper.ledger().ready > limits.gpu / 2);
     assert!(player.keeper.standing(model).open > 0);
+}
+
+static SMALLER: LazyLock<Arc<Head>> =
+    LazyLock::new(|| Arc::new(open(&fresh(&boulder(40), &small())).head));
+
+/// A reimport while the old bake is still being read: what was asked for and
+/// not yet begun must not stay on the books.
+#[test]
+fn replacing_a_model_halfway_leaves_nothing_behind() {
+    for seed in 0..40 {
+        let head = &PACKS[0];
+        let mut player = Player::new(
+            Limits {
+                reads: 1 + seed as usize % 8,
+                ..limits(head, 2.0)
+            },
+            seed,
+        );
+        player.slow = seed as usize % 7;
+        let first = player.keeper.add_pack(head.clone()).unwrap();
+        let model = player.stand(first, DVec3::X * 1.1);
+        for _ in 0..1 + seed * 2 {
+            player.step();
+        }
+        let second = player.keeper.add_pack(SMALLER.clone()).unwrap();
+        player.keeper.change_pack(model, second);
+        player.until(model, second);
+        player.settle();
+        let ledger = player.keeper.ledger();
+        assert_eq!((ledger.reading, ledger.arriving), (0, 0), "seed {seed}");
+        // And the old one can come back.
+        let again = player.keeper.add_pack(head.clone()).unwrap();
+        player.keeper.change_pack(model, again);
+        player.until(model, again);
+        player.settle();
+        assert_eq!(player.behind(), 0, "seed {seed}");
+        assert_eq!(player.keeper.shown(model).unwrap().0, again);
+    }
+}
+
+#[test]
+fn a_lowered_limit_is_kept_to_without_anything_moving() {
+    let head = &PACKS[0];
+    let mut player = Player::new(limits(head, 1.5), 3);
+    let pack = player.keeper.add_pack(head.clone()).unwrap();
+    let model = player.stand(pack, DVec3::X * 1.1);
+    player.settle();
+    let full = player.keeper.ledger().gpu();
+    // `check` holds every frame to its limits, so it has a while to get there.
+    let less = Limits {
+        gpu: full / 3,
+        ..*player.keeper.limits()
+    };
+    player.keeper.set_limits(less);
+    for _ in 0..6 {
+        player
+            .keeper
+            .plan(&|_, head, g| want(head, g, DVec3::X * 1.1));
+        player.show();
+        for key in player.keeper.take_frees() {
+            player.card.remove(&key);
+        }
+        player.keeper.finished(player.keeper.frame());
+    }
+    assert!(player.keeper.ledger().gpu() <= less.gpu);
+    assert!(player.keeper.enough().is_ok());
+    player.settle();
+    assert!(player.keeper.standing(model).open > 0);
+    player.keeper.set_limits(Limits { gpu: 1, ..less });
+    assert!(player.keeper.enough().is_err());
+    player.keeper.remove_model(model);
+    player.keeper.plan(&|_, _, _| Want::default());
+    player.keeper.finished(player.keeper.frame());
+    assert_eq!(player.keeper.ledger(), Default::default());
+}
+
+#[test]
+fn a_page_that_reads_again_is_forgiven() {
+    let head = &PACKS[0];
+    let mut player = Player::new(limits(head, 2.0), 3);
+    let pack = player.keeper.add_pack(head.clone()).unwrap();
+    for round in 0..8 {
+        let model = player.stand(pack, DVec3::X * 1.1);
+        player.breaks = 0.2;
+        for _ in 0..30 {
+            player.step();
+        }
+        player.breaks = 0.0;
+        player.settle();
+        assert_eq!(player.behind(), 0, "round {round}");
+        // Everything out again, with the pack kept open by another model.
+        let other = player.stand(pack, DVec3::X * 1e6);
+        player.keeper.remove_model(model);
+        player.eyes.remove(&model);
+        player.drawn.remove(&model);
+        let all = *player.keeper.limits();
+        player.keeper.set_limits(limits(head, 0.3));
+        for _ in 0..6 {
+            player.keeper.plan(&|_, _, _| Want::default());
+            player.show();
+            for key in player.keeper.take_frees() {
+                player.card.remove(&key);
+            }
+            player.keeper.finished(player.keeper.frame());
+        }
+        player.keeper.set_limits(all);
+        player.settle();
+        player.eyes.insert(other, DVec3::X * 1e6);
+    }
+}
+
+#[test]
+fn a_model_whose_coarsest_page_is_gone_is_given_up_on() {
+    let head = &PACKS[0];
+    let mut player = Player::new(limits(head, 2.0), 3);
+    player.breaks = 1.0;
+    let pack = player.keeper.add_pack(head.clone()).unwrap();
+    let model = player.stand(pack, DVec3::X * 1.1);
+    player.step();
+    assert!(!player.keeper.hopeless(model));
+    for _ in 0..2000 {
+        player.step();
+    }
+    assert!(player.keeper.hopeless(model));
+}
+
+#[test]
+fn a_second_pack_cannot_take_what_the_first_one_reads_with() {
+    let (big, tiny) = (PACKS[0].clone(), SMALLER.clone());
+    let enough = |heads: &[&Head]| blockloom_geometry::budget::Need::of(heads.iter().copied()).cpu;
+    let both = enough(&[&big, &tiny]);
+    assert!(both > enough(&[&big]));
+    for (cpu, fits) in [(both - 1, false), (both, true)] {
+        let mut keeper = Keeper::new(Limits {
+            cpu,
+            ..limits(&big, 2.0)
+        });
+        keeper.add_pack(big.clone()).unwrap();
+        assert_eq!(keeper.add_pack(tiny.clone()).is_ok(), fits);
+    }
+}
+
+/// With no room for two whole versions the new one gets half of it, and not
+/// what is left over.
+#[test]
+fn a_new_bake_in_full_memory_takes_over_with_half_the_detail_at_least() {
+    let moved = {
+        let mut source = boulder(200);
+        for p in &mut source.parts[0].positions {
+            *p *= 1.01;
+        }
+        Arc::new(open(&fresh(&source, &small())).head)
+    };
+    for share in [0.6, 1.2] {
+        let mut player = Player::new(limits(&PACKS[0], share), 5);
+        let old = player.keeper.add_pack(PACKS[0].clone()).unwrap();
+        let model = player.stand(old, DVec3::X * 1.1);
+        player.settle();
+        for _ in 0..200 {
+            player.step();
+        }
+        let before = player.keeper.standing(model).open;
+        let new = player.keeper.add_pack(moved.clone()).unwrap();
+        player.keeper.change_pack(model, new);
+        while player.keeper.shown(model).unwrap().0 != new {
+            player.step();
+        }
+        let after = player.keeper.standing(model).open;
+        println!("{share}: {before} then {after}");
+        assert!(after * 5 >= before * 2, "{share}: {before} then {after}");
+    }
+}
+
+/// With as little of the computer's memory as will do, and a card that takes
+/// pages slowly, so that many copies are on their way at once.
+#[test]
+fn loading_stays_within_its_memory_to_the_last_byte() {
+    for (seed, room) in [(1, 1.0), (2, 1.3), (3, 2.0), (4, 3.0)] {
+        let head = &PACKS[0];
+        let need = blockloom_geometry::budget::Need::of([&**head].into_iter()).cpu;
+        let mut player = Player::new(
+            Limits {
+                cpu: (need as f64 * room) as u64,
+                ..limits(head, 2.0)
+            },
+            seed,
+        );
+        player.lag = 6;
+        let pack = player.keeper.add_pack(head.clone()).unwrap();
+        player.stand(pack, DVec3::X * 1.1);
+        // Every step checks the limits.
+        player.settle();
+        for _ in 0..200 {
+            player.step();
+        }
+        assert_eq!(player.behind(), 0, "{room}");
+    }
 }

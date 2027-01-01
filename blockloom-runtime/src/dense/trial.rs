@@ -3,7 +3,8 @@
 //! took. Time goes by frames, so every way sees the same pictures.
 //!
 //! `blockloom-runtime --try-detail <project or game folder> <track file>
-//! <out folder> [streamed|stock|lods]`, and `--try-detail compare <folder>
+//! <out folder> [streamed|stock|lods|meshlets]`, `--try-detail card` for what
+//! the graphics card can do, and `--try-detail compare <folder>
 //! <folder> <out folder>` for how far two sets of pictures are apart.
 
 use super::load::Faults;
@@ -16,6 +17,7 @@ use bevy::diagnostic::DiagnosticsStore;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo};
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::time::TimeUpdateStrategy;
 use blockloom_geometry::budget::{Ledger, Limits, Standing, Totals};
@@ -44,6 +46,10 @@ pub struct Track {
     pub cover: bool,
     /// Models alone with nothing moving, so that every way sees the same.
     pub still: bool,
+    /// Every picture waits for this many frames and not for detail to settle,
+    /// and the game's clock starts with the track: what moves is then in the
+    /// same place whichever way it is drawn.
+    pub wait: Option<u32>,
     pub steps: Vec<Step>,
 }
 
@@ -61,6 +67,7 @@ impl Default for Track {
             broken_pages: 0,
             cover: false,
             still: false,
+            wait: None,
             steps: Vec::new(),
         }
     }
@@ -100,6 +107,9 @@ struct Frame<'a> {
     pool_bytes: u64,
     process_bytes: u64,
     settled: bool,
+    /// Where every actor is, as one number. However the models are drawn, a
+    /// track with `wait` has the same one at the same frame.
+    places: String,
     ledger: Ledger,
     standing: Vec<Standing>,
 }
@@ -171,12 +181,19 @@ pub fn main(args: &[String]) -> i32 {
         (Some("compare"), Some(a), Some(b), Some(out)) => {
             super::compare::folders(Path::new(a), Path::new(b), Path::new(out))
         }
+        (Some("card"), ..) => card(),
         (Some(game), Some(track), Some(out), way) => match way.unwrap_or("streamed") {
             "streamed" => play(game, track, out, Force::Streamed),
             "stock" => play(game, track, out, Force::Stock),
             "lods" => play(game, track, out, Force::Lods),
+            #[cfg(feature = "meshlet-trial")]
+            "meshlets" => play(game, track, out, Force::Meshlets),
+            #[cfg(not(feature = "meshlet-trial"))]
+            "meshlets" => {
+                Err("This player was built without meshlets: add --features meshlet-trial".into())
+            }
             other => Err(format!(
-                "There is no way called {other}: use streamed, stock or lods"
+                "There is no way called {other}: use streamed, stock, lods or meshlets"
             )),
         },
         _ => {
@@ -190,6 +207,70 @@ pub fn main(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The card a game would get, asked by an engine that plays nothing.
+fn adapter() -> Result<(RenderAdapterInfo, RenderAdapter), String> {
+    let mut app = App::new();
+    app.add_plugins(headless());
+    while app.plugins_state() == bevy::app::PluginsState::Adding {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+    let world = app.world();
+    let (Some(info), Some(adapter)) = (
+        world.get_resource::<RenderAdapterInfo>(),
+        world.get_resource::<RenderAdapter>(),
+    ) else {
+        return Err("There is no graphics card to ask: check its driver".into());
+    };
+    Ok((info.clone(), adapter.clone()))
+}
+
+/// Says what the graphics card is and whether it could run each way.
+fn card() -> Result<(), String> {
+    use bevy::render::settings::WgpuFeatures as Has;
+    let (info, adapter) = adapter()?;
+    let features = adapter.features();
+    let needs = Has::TEXTURE_INT64_ATOMIC
+        | Has::TEXTURE_ATOMIC
+        | Has::SHADER_INT64
+        | Has::SUBGROUP
+        | Has::DEPTH_CLIP_CONTROL
+        | Has::IMMEDIATES;
+    let told = serde_json::json!({
+        "card": info.name,
+        "driver": format!("{} {}", info.driver, info.driver_info),
+        "backend": format!("{:?}", info.backend),
+        "kind": format!("{:?}", info.device_type),
+        "frameTimes": features.contains(Has::TIMESTAMP_QUERY),
+        "manyDrawsAtOnce": features.contains(Has::MULTI_DRAW_INDIRECT_COUNT),
+        "meshletsLack": format!("{:?}", needs.difference(features)),
+        "meshlets": features.contains(needs),
+        "meshletsBuiltIn": cfg!(feature = "meshlet-trial"),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&told).unwrap_or_default()
+    );
+    Ok(())
+}
+
+/// The engine's plugins with no window.
+fn headless() -> bevy::app::PluginGroupBuilder {
+    DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: bevy::window::ExitCondition::DontExit,
+            ..default()
+        })
+        .set(crate::asset_plugin())
+        .set(bevy::render::RenderPlugin {
+            synchronous_pipeline_compilation: true,
+            ..default()
+        })
+        .disable::<bevy::winit::WinitPlugin>()
 }
 
 fn launch(game: &Path) -> Result<(crate::player::Launch, PathBuf), String> {
@@ -220,7 +301,7 @@ fn play(game: &str, track: &str, out: &str, way: Force) -> Result<(), String> {
             let _ = std::fs::remove_file(old.path());
         }
     }
-    let (launch, dir) = launch(Path::new(game))?;
+    let (mut launch, dir) = launch(Path::new(game))?;
     force(way);
     // One world, so a frame of the film is a frame of the game.
     // SAFETY: nothing else runs yet.
@@ -228,37 +309,37 @@ fn play(game: &str, track: &str, out: &str, way: Force) -> Result<(), String> {
     let mode = launch.mode();
     let mut app = App::new();
     crate::worldgen::add_source(&mut app);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: bevy::window::ExitCondition::DontExit,
-                ..default()
-            })
-            .set(crate::asset_plugin())
-            .set(bevy::render::RenderPlugin {
-                synchronous_pipeline_compilation: true,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>(),
-    )
-    .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        1.0 / track.fps,
-    )));
-    let mut engine = launch.into_engine();
-    engine.cooks = !blockloom_core::pack::pack_path(&dir).is_file();
-    if track.cover || track.still {
-        let scene = engine.project.active_scene_mut();
-        scene.actors.retain(is_model);
-        for actor in &mut scene.actors {
-            actor.graph = Default::default();
-        }
-        if track.cover {
-            scene.world.sky.kind = blockloom_core::sky::SkyKind::Flat;
-            scene.world.background = "#000000".into();
+    app.add_plugins(headless())
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / track.fps,
+        )));
+    if let crate::player::Launch::Player { pack, .. } = &mut launch
+        && (track.cover || track.still)
+    {
+        // Before it is sent off, since the engine plays what it is sent.
+        for scene in &mut pack.project.scenes {
+            scene.actors.retain(is_model);
+            for actor in &mut scene.actors {
+                actor.graph = Default::default();
+            }
+            if track.cover {
+                scene.world.sky.kind = blockloom_core::sky::SkyKind::Flat;
+                scene.world.background = "#000000".into();
+            }
         }
     }
+    #[cfg(feature = "meshlet-trial")]
+    if way == Force::Meshlets {
+        if let Some(lacks) = super::meshlets::missing(&adapter()?.1) {
+            return Err(format!(
+                "This graphics card can't draw meshlets, it lacks {lacks}: use another way"
+            ));
+        }
+        super::meshlets::register(&mut app);
+    }
+    let mut engine = launch.into_engine();
+    engine.cooks = !blockloom_core::pack::pack_path(&dir).is_file();
     crate::add_world(&mut app, mode, engine);
     let [width, height] = track.size;
     let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
@@ -408,7 +489,7 @@ fn settled(
                 })
         }
         Force::Lods => lods.ready,
-        Force::Stock => true,
+        Force::Stock | Force::Meshlets => true,
     }
 }
 
@@ -422,9 +503,13 @@ fn step(
     models: Query<&DenseModel>,
     scenes: Query<(&crate::model::ModelScene, Has<crate::model::RestPose>)>,
     materials: Res<Assets<StandardMaterial>>,
+    mut clock: ResMut<TimeUpdateStrategy>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
+    let going = run.track.wait.is_none() || run.began || run.at > 0;
+    let step = if going { 1.0 / run.track.fps } else { 0.0 };
+    *clock = TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(step));
     let standing = (engine.project.active_scene().actors.iter())
         .filter(|actor| is_model(actor))
         .count();
@@ -510,6 +595,9 @@ fn step(
         return;
     }
     run.waited += 1;
+    if let Some(frames) = run.track.wait {
+        quiet = run.waited > frames;
+    }
     if step.picture && !quiet && run.waited < 900 {
         return;
     }
@@ -534,6 +622,7 @@ fn note(
     meshes: Query<(&Mesh3d, &ViewVisibility, Option<&DensePiece>)>,
     lods: Res<super::lods::Whole>,
     assets: Res<Assets<Mesh>>,
+    actors: Actors,
 ) {
     let run = &mut *run;
     let took = run.last.elapsed().as_secs_f64() * 1e3;
@@ -589,6 +678,7 @@ fn note(
         pool_bytes: detail.held,
         process_bytes: process,
         settled: run.calm > 0,
+        places: places(&actors),
         ledger,
         standing: (models.iter())
             .filter_map(|model| Some(detail.keeper.standing(model.key?)))
@@ -619,6 +709,29 @@ fn note(
         }
     }
     run.frame += 1;
+}
+
+type Actors<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static crate::engine::ActorId,
+        &'static crate::engine::PhysicsPose,
+    ),
+>;
+
+fn places(actors: &Actors) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut all: Vec<_> = actors.iter().collect();
+    all.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+    let mut hash = DefaultHasher::new();
+    for (id, pose) in all {
+        id.0.hash(&mut hash);
+        for v in (pose.0.translation.to_array().into_iter()).chain(pose.0.rotation.to_array()) {
+            v.to_bits().hash(&mut hash);
+        }
+    }
+    format!("{:016x}", hash.finish())
 }
 
 fn finish(run: &mut Run, detail: &Detail) {

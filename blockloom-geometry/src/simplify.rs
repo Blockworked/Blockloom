@@ -2,8 +2,8 @@
 //!
 //! A corner is only ever moved onto a neighbour, so every corner left is one
 //! the source had, with its own normal, tangent and texture coordinates.
-//! Places on a seam (two corners at one spot) only move along the seam, and
-//! held places never move. The cost counts how far the surface, its shading
+//! Places on a seam (two corners at one spot) only move along the seam, unless
+//! nothing else is left to do, and held places never move. The cost counts how far the surface, its shading
 //! and its textures shift. It only ranks the edges: [`crate::measure`] says
 //! how good the result is.
 
@@ -187,6 +187,11 @@ pub struct Ask {
     pub textures: f64,
     /// Loose pieces may go when nothing else can.
     pub loose: bool,
+    /// Corners may leave their seam for the nearest one across it, and places
+    /// where more than two faces meet may move. For what won't get simpler
+    /// any other way: models with a normal per face, and sheets with two
+    /// sides in one place.
+    pub cross: bool,
 }
 
 struct Step {
@@ -227,6 +232,11 @@ struct Work<'a> {
     around: Vec<Vec<u32>>,
     /// Places that can't move.
     held: Vec<bool>,
+    cross: bool,
+    /// Which way each triangle faced at the start.
+    first: Vec<DVec3>,
+    /// Which way each corner's shading faces, which is still the source's.
+    shade: Vec<DVec3>,
     points: Vec<DVec3>,
     shape: Vec<Quadric>,
     looks: Vec<Looks>,
@@ -250,7 +260,17 @@ pub fn simplify(soup: &Soup, held: &[bool], ask: Ask) -> Vec<(u16, [u32; 3])> {
         if turn[step.from as usize] != step.turn {
             continue;
         }
-        left -= work.apply(step.from, step.onto);
+        // What is around the place it goes to may have changed since, which
+        // only its own neighbours were told.
+        let ring = work.ring(step.from);
+        let pairs = (work.pairs(step.from, step.onto))
+            .filter(|_| !ring.is_empty() && work.fits(step.from, step.onto, &ring));
+        let Some(pairs) = pairs else {
+            turn[step.from as usize] += 1;
+            heap.extend(work.best(step.from, turn[step.from as usize]));
+            continue;
+        };
+        left -= work.apply(step.from, step.onto, pairs);
         turn[step.from as usize] = u32::MAX;
         for near in work.ring(step.onto).into_iter().chain([step.onto]) {
             turn[near as usize] += 1;
@@ -286,6 +306,9 @@ impl<'a> Work<'a> {
             alive: vec![true; soup.triangles.len()],
             around: vec![Vec::new(); places],
             held: held.to_vec(),
+            cross: ask.cross,
+            first: vec![DVec3::ZERO; soup.triangles.len()],
+            shade: soup.corners.iter().map(|c| c.way().as_dvec3()).collect(),
             shape: vec![Quadric::default(); places],
             looks: vec![Looks::default(); soup.corners.len()],
             carried: carried(soup, &points, ask),
@@ -302,6 +325,7 @@ impl<'a> Work<'a> {
                 continue;
             }
             let way = cross / size;
+            work.first[t] = way;
             let plane = Quadric::plane(way, -way.dot(p[0]), size * 0.5);
             let looks = Looks::face(p, triangle.map(|c| work.carried[c as usize]), cross);
             for k in 0..3 {
@@ -316,7 +340,9 @@ impl<'a> Work<'a> {
                     forward: 0,
                     back: 0,
                     seam: false,
+                    back_to_back: false,
                 });
+                edge.back_to_back |= edge.way.dot(way) < -0.9;
                 edge.seam |= edge.corners != [triangle[b], triangle[a]]
                     && edge.corners != [triangle[a], triangle[b]];
                 if at[a] < at[b] {
@@ -330,12 +356,12 @@ impl<'a> Work<'a> {
         let mut edges: Vec<((u32, u32), Edge)> = edges.into_iter().collect();
         edges.sort_unstable_by_key(|(key, _)| *key);
         for ((a, b), edge) in edges {
-            if edge.forward > 1 || edge.back > 1 {
+            if !ask.cross && (edge.forward > 1 || edge.back > 1) {
                 // More than two faces meet here, or two face opposite ways.
                 work.held[a as usize] = true;
                 work.held[b as usize] = true;
             }
-            let rim = edge.forward + edge.back == 1;
+            let rim = edge.forward + edge.back == 1 || edge.back_to_back;
             if rim || edge.seam {
                 // Keeps the line itself in place, not only the faces by it.
                 let (p, q) = (work.points[a as usize], work.points[b as usize]);
@@ -379,7 +405,8 @@ impl<'a> Work<'a> {
                 .count()
         };
         let rim: Vec<u32> = ring.iter().copied().filter(|&p| faces(p) == 1).collect();
-        if !rim.is_empty() && rim.len() != 2 {
+        // Where several rims meet, as where one face ends along another's side.
+        if !rim.is_empty() && rim.len() != 2 && !(self.cross && rim.len() > 2) {
             return None;
         }
         let mut best: Option<Step> = None;
@@ -409,7 +436,7 @@ impl<'a> Work<'a> {
 
     /// Which corner of `onto` each corner of `place` becomes: the one it
     /// already shares a face with. None when a corner would have to cross a
-    /// seam.
+    /// seam and may not, or there is nothing of its material across it.
     fn pairs(&self, place: u32, onto: u32) -> Option<Vec<(u32, u32)>> {
         let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(2);
         let here = |t: u32, at: u32| {
@@ -420,27 +447,59 @@ impl<'a> Work<'a> {
         for &t in &self.around[place as usize] {
             if let (Some(from), Some(to)) = (here(t, place), here(t, onto)) {
                 match pairs.iter().find(|(f, _)| *f == from) {
-                    Some((_, known)) if *known != to => return None,
+                    Some((_, known)) if *known != to && !self.cross => return None,
                     Some(_) => {}
                     None => pairs.push((from, to)),
                 }
             }
         }
-        self.around[place as usize]
+        for &t in &self.around[place as usize] {
+            let from = here(t, place)?;
+            if pairs.iter().any(|(f, _)| *f == from) {
+                continue;
+            }
+            if !self.cross {
+                return None;
+            }
+            let kind = self.soup.materials[t as usize];
+            let gap = |to: u32| -> f64 {
+                let (a, b) = (&self.carried[from as usize], &self.carried[to as usize]);
+                a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
+            };
+            let to = self.around[onto as usize]
+                .iter()
+                .filter(|&&t| self.soup.materials[t as usize] == kind)
+                .filter_map(|&t| here(t, onto))
+                .min_by(|&a, &b| gap(a).total_cmp(&gap(b)).then(a.cmp(&b)))?;
+            pairs.push((from, to));
+        }
+        Some(pairs)
+    }
+
+    /// Whether `way` is no way for triangle `t` to face: too far from where it
+    /// faced at the start, or from its shading, which came with the source
+    /// and so says the same at every level.
+    fn turned_over(&self, t: u32, now: DVec3, way: DVec3) -> bool {
+        const FAR: f64 = 0.5;
+        let way = way.normalize_or_zero();
+        if way.dot(self.first[t as usize]) <= 0.25 {
+            return true;
+        }
+        let shade: DVec3 = self.triangles[t as usize]
             .iter()
-            .all(|&t| here(t, place).is_some_and(|c| pairs.iter().any(|(f, _)| *f == c)))
-            .then_some(pairs)
+            .map(|&c| self.shade[c as usize])
+            .sum::<DVec3>()
+            .normalize_or_zero();
+        let (before, after) = (now.normalize_or_zero().dot(shade), way.dot(shade));
+        // Shading that never agreed with the surface has nothing to say.
+        before > 0.0 && after < FAR && after < before
     }
 
     /// Whether the surface stays a surface when `place` moves onto `onto`:
     /// nothing folds over, no face lands on another, no rim loses its face.
     fn fits(&self, place: u32, onto: u32, ring: &[u32]) -> bool {
         let others = self.ring(onto);
-        let shared = ring
-            .iter()
-            .filter(|p| others.binary_search(p).is_ok())
-            .count();
-        let mut across = 0;
+        let mut across: Vec<u32> = Vec::with_capacity(2);
         for &t in &self.around[place as usize] {
             let at = self.at(t);
             let now = cross(
@@ -449,7 +508,6 @@ impl<'a> Work<'a> {
                 self.soup.places[at[2] as usize],
             );
             if at.contains(&onto) {
-                across += 1;
                 let Some(&far) = at.iter().find(|&&p| p != place && p != onto) else {
                     return false;
                 };
@@ -462,20 +520,52 @@ impl<'a> Work<'a> {
                 if faces(place) == 1 && faces(onto) == 1 {
                     return false;
                 }
+                if !across.contains(&far) {
+                    across.push(far);
+                }
                 continue;
             }
             let moved = at.map(|p| self.soup.places[if p == place { onto } else { p } as usize]);
             let then = cross(moved[0], moved[1], moved[2]);
-            if then.dot(now) <= 0.25 * (then.length_squared() * now.length_squared()).sqrt() {
+            if then.dot(now) <= 0.25 * (then.length_squared() * now.length_squared()).sqrt()
+                || self.turned_over(t, now, then)
+            {
                 return false;
             }
         }
-        shared == across
+        ring.iter()
+            .filter(|p| others.binary_search(p).is_ok() && !across.contains(p))
+            .all(|&p| self.closes(place, onto, p))
+    }
+
+    /// Whether the rims from `place` and from `onto` to `far` are two sides of
+    /// one gap, which closes when they meet. Where one face ends along
+    /// another's side there is such a gap with nothing in it.
+    fn closes(&self, place: u32, onto: u32, far: u32) -> bool {
+        // Somebody else may have a face on a held edge.
+        if self.held[onto as usize] && self.held[far as usize] {
+            return false;
+        }
+        // Which way the only face on an edge goes along it, and its third place.
+        let rim = |from: u32| {
+            let mut on = (self.around[from as usize].iter())
+                .map(|&t| self.at(t))
+                .filter(|at| at.contains(&far));
+            let (at, more) = (on.next()?, on.next());
+            let k = at.iter().position(|&p| p == from)?;
+            let third = at.iter().find(|&&p| p != from && p != far)?;
+            more.is_none().then_some((at[(k + 1) % 3] == far, *third))
+        };
+        match (rim(place), rim(onto)) {
+            (Some((ahead, a)), Some((back, b))) => {
+                ahead != back && a != b && a != onto && b != place
+            }
+            _ => false,
+        }
     }
 
     /// Moves `place` onto `onto` and answers how many faces went.
-    fn apply(&mut self, place: u32, onto: u32) -> usize {
-        let pairs = self.pairs(place, onto).unwrap_or_default();
+    fn apply(&mut self, place: u32, onto: u32, pairs: Vec<(u32, u32)>) -> usize {
         let shape = self.shape[place as usize];
         self.shape[onto as usize].add(&shape);
         for &(from, to) in &pairs {
@@ -548,6 +638,8 @@ struct Edge {
     forward: u32,
     back: u32,
     seam: bool,
+    /// Two faces here look opposite ways: the edge of a sheet.
+    back_to_back: bool,
 }
 
 /// What each corner carries, in the units of the grid: a texture slid by some

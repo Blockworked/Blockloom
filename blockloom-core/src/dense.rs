@@ -10,14 +10,16 @@ pub mod view;
 
 use crate::resources::ResourceIndex;
 use crate::{files, vfs};
-use blockloom_geometry::budget::Limits;
+use blockloom_geometry::budget::{Limits, Need};
 use blockloom_geometry::edit::Stroke;
+use blockloom_geometry::pack;
 pub use blockloom_geometry::spec::{Receipt, Refusal, Settings};
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// Where packs are kept in a project, and in a game made from it.
 pub const DIR: &str = ".blockloom/geometry";
@@ -274,14 +276,48 @@ fn modified(meta: &std::fs::Metadata) -> u64 {
         .map_or(0, |since| since.as_nanos() as u64)
 }
 
-/// Notes a file as it was read: `bytes` is what the bake used.
-pub fn seen(dir: &Path, path: &str, receipt: &Receipt) -> Seen {
+/// When a file was last written. Ask before reading it: if somebody saves over
+/// it meanwhile, the date says so afterwards.
+pub fn stamp(dir: &Path, path: &str) -> u64 {
+    std::fs::metadata(dir.join(path)).map_or(0, |m| modified(&m))
+}
+
+/// Notes a file as it was read: what `receipt` says the bake used, and its
+/// [`stamp`] from before.
+pub fn seen(path: &str, receipt: &Receipt, modified: u64) -> Seen {
     Seen {
         path: path.to_string(),
         bytes: receipt.bytes,
         sha256: receipt.sha256.clone(),
-        modified: std::fs::metadata(dir.join(path)).map_or(0, |m| modified(&m)),
+        modified,
     }
+}
+
+/// Held by whoever reads what is asked of a model or what is on the shelf to
+/// write it back. Two at once would lose what one of them wrote.
+pub fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a file held when it was this long and written at this time, so that
+/// one whose date moved is read once and not at every look.
+fn hashed(path: &Path, meta: &std::fs::Metadata) -> Option<String> {
+    type Known = HashMap<PathBuf, (u64, u64, String)>;
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let now = (meta.len(), modified(meta));
+    let held = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((len, at, hash)) = held().get_or_insert_default().get(path)
+        && (*len, *at) == now
+    {
+        return Some(hash.clone());
+    }
+    let hash = hex(&std::fs::read(path).ok()?);
+    let known = (now.0, now.1, hash.clone());
+    held()
+        .get_or_insert_default()
+        .insert(path.to_path_buf(), known);
+    Some(hash)
 }
 
 /// The first of `made_from` that isn't the same any more.
@@ -294,8 +330,9 @@ fn changed<'a>(dir: &Path, made_from: &'a [Seen], look: Look) -> Option<&'a Seen
         if meta.len() != seen.bytes {
             return true;
         }
-        if look == Look::Quick && modified(&meta) == seen.modified {
-            return false;
+        if look == Look::Quick {
+            return modified(&meta) != seen.modified
+                && hashed(&path, &meta).is_none_or(|hash| hash != seen.sha256);
         }
         std::fs::read(&path).map_or(true, |bytes| hex(&bytes) != seen.sha256)
     })
@@ -378,6 +415,7 @@ pub fn moved(dir: &Path, from: &str, to: &str) -> Result<(), String> {
     if !dir.join(DIR).join(SHELF).is_file() {
         return Ok(());
     }
+    let _alone = alone();
     let index = ResourceIndex::load(dir);
     let names = |spec: &DenseSpec| spec.companions.iter().any(|path| follow(path).is_some());
     if (index.resources.values()).any(|entry| entry.dense.as_ref().is_some_and(names)) {
@@ -413,23 +451,32 @@ pub fn moved(dir: &Path, from: &str, to: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The strokes what collides with `mesh` has to follow: the ones on show on
-/// it, or on the model it is a companion of.
+/// The strokes what collides with `mesh` has to follow: the ones baked into
+/// the pack on show for it, or for the model it is a companion of. A model
+/// that isn't baked yet draws without its strokes, and collides without them.
 pub fn strokes(dir: &Path, mesh: &str) -> Vec<Stroke> {
-    if !has_index(dir) {
+    if !has_index(dir) || !dir.join(DIR).join(SHELF).is_file() {
+        return Vec::new();
+    }
+    let shelf = Shelf::load(dir);
+    if shelf.packs.values().all(|kept| kept.strokes.is_empty()) {
         return Vec::new();
     }
     let index = ResourceIndex::load(dir);
-    let own = spec_of(&index, mesh).filter(|spec| spec.on);
-    let other = || {
-        let all = index.resources.values().filter_map(|e| e.dense.as_ref());
-        all.filter(|spec| spec.on && spec.companions.iter().any(|c| c == mesh))
-            .find(|spec| !spec.strokes.is_empty())
-            .cloned()
+    let shown = |source: &str, spec: &DenseSpec| {
+        let kept = shelf.packs.get(source).filter(|_| spec.on);
+        kept.map(|kept| kept.strokes.clone())
+            .filter(|strokes| !strokes.is_empty())
     };
-    own.filter(|spec| !spec.strokes.is_empty())
-        .or_else(other)
-        .map_or_else(Vec::new, |spec| spec.strokes)
+    let specs = || {
+        let all = index.resources.iter();
+        all.filter_map(|(path, entry)| Some((path, entry.dense.as_ref()?)))
+    };
+    specs()
+        .filter(|(path, _)| *path == mesh)
+        .chain(specs().filter(|(_, spec)| spec.companions.iter().any(|c| c == mesh)))
+        .find_map(|(path, spec)| shown(path, spec))
+        .unwrap_or_default()
 }
 
 /// Kinds of file that can't name another one a game reads.
@@ -441,17 +488,41 @@ pub fn is_media(extension: &str) -> bool {
     KINDS.contains(&extension)
 }
 
-/// Puts every pack a game needs in it, and takes out the model files nothing
-/// but their pack reads. `used` says whether a file is named anywhere else.
+/// The start of a pack, without its pages.
+pub fn head(dir: &Path, kept: &Kept) -> Result<pack::Head, String> {
+    use std::io::Read;
+    let path = dir.join(DIR).join(&kept.pack);
+    let told = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut file = std::fs::File::open(&path).map_err(told)?;
+    let all = file.metadata().map_err(told)?.len();
+    let mut bytes = vec![0; pack::START];
+    file.read_exact(&mut bytes).map_err(told)?;
+    let end = pack::read_start(&bytes)?;
+    if end > all {
+        return Err(format!("{} is cut short", path.display()));
+    }
+    bytes.resize(end as usize, 0);
+    file.read_exact(&mut bytes[pack::START..]).map_err(told)?;
+    pack::read_head(&bytes, all)
+}
+
+/// Puts every pack a game needs in it, and takes out the files nothing but
+/// their pack reads. `scenes` has the models each scene shows together: where
+/// their coarsest levels don't fit `limits` they draw whole, in Studio as in
+/// the game, so their files go along. `used` says whether a file is named
+/// anywhere but in the ones it is given, which are going.
 pub fn ship(
     project_dir: &Path,
     game: &Path,
     wanted: &[String],
-    used: &dyn Fn(&str) -> bool,
+    scenes: &[BTreeSet<String>],
+    limits: &Limits,
+    used: &dyn Fn(&str, &BTreeSet<String>) -> bool,
 ) -> Result<usize, String> {
     let index = ResourceIndex::load(project_dir);
     let shelf = Shelf::load(project_dir);
     let mut out = Shelf::default();
+    let (mut heads, mut made_from) = (BTreeMap::new(), BTreeMap::new());
     for source in wanted {
         let kept = match check(
             project_dir,
@@ -480,12 +551,29 @@ pub fn ship(
                 ..kept.clone()
             },
         );
-        for seen in &kept.made_from {
-            if !used(&seen.path)
-                && let Some(copied) = crate::assets::resolve(game, &seen.path)
-            {
-                let _ = std::fs::remove_file(copied);
-            }
+        heads.insert(source.clone(), head(project_dir, &kept)?);
+        made_from.insert(source.clone(), kept.made_from);
+    }
+    let mut whole: BTreeSet<&String> = BTreeSet::new();
+    for scene in scenes {
+        let here = || scene.iter().filter_map(|source| heads.get(source));
+        if let Err(why) = Need::of(here()).fit(limits) {
+            tracing::warn!("Some streamed models ship whole as well. {why}");
+            whole.extend(scene);
+        }
+    }
+    let nothing = BTreeSet::new();
+    let going: BTreeSet<String> = (made_from.keys())
+        .filter(|source| !whole.contains(source) && !used(source, &nothing))
+        .cloned()
+        .collect();
+    let beside = (going.iter())
+        .flat_map(|source| &made_from[source])
+        .map(|seen| &seen.path)
+        .filter(|path| !made_from.contains_key(*path) && !used(path, &going));
+    for path in going.iter().chain(beside) {
+        if let Some(copied) = crate::assets::resolve(game, path) {
+            let _ = std::fs::remove_file(copied);
         }
     }
     let count = out.packs.len();
@@ -496,7 +584,7 @@ pub fn ship(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Folder(std::path::PathBuf);
@@ -525,7 +613,7 @@ mod tests {
     }
 
     /// A project whose cliff is baked from what is there now.
-    fn baked(dir: &Path) {
+    pub(crate) fn baked(dir: &Path) {
         let spec = DenseSpec {
             on: true,
             ..DenseSpec::default()
@@ -545,7 +633,11 @@ mod tests {
                 bytes: 4,
                 digest: "a".into(),
                 baker: blockloom_geometry::BAKER_VERSION,
-                made_from: vec![seen(dir, "assets/cliff.glb", &receipt(&bytes))],
+                made_from: vec![seen(
+                    "assets/cliff.glb",
+                    &receipt(&bytes),
+                    stamp(dir, "assets/cliff.glb"),
+                )],
                 settings: Settings::default(),
                 strokes: Vec::new(),
                 low: [0.0; 3],
@@ -594,7 +686,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(find(Look::Quick), Err(Not::StrokesChanged));
-        assert_eq!(strokes(dir, "assets/cliff.glb").len(), 1);
+        assert!(strokes(dir, "assets/cliff.glb").is_empty(), "not baked");
         std::fs::remove_file(dir.join(DIR).join("a.look.glb")).unwrap();
         ResourceIndex::update(dir, |index| {
             index
@@ -642,7 +734,41 @@ mod tests {
             spec.strokes.push(stroke);
         })
         .unwrap();
-        assert_eq!(strokes(dir, "assets/plain.glb"), [stroke]);
+        assert!(strokes(dir, "assets/plain.glb").is_empty(), "not baked");
+        let mut shelf = Shelf::load(dir);
+        shelf.packs.get_mut("assets/coast.glb").unwrap().strokes = vec![stroke];
+        shelf.save(dir).unwrap();
+        for path in ["assets/coast.glb", "assets/plain.glb"] {
+            assert_eq!(strokes(dir, path), [stroke]);
+        }
+    }
+
+    /// The smallest pack there is, in place of the made up one.
+    pub(crate) fn real_pack(dir: &Path) -> pack::Head {
+        use blockloom_geometry::bake::{Fresh, Progress, bake, pack as lay};
+        use blockloom_geometry::gltf::{Material, Part, Source};
+        let corner = |x: f64, z: f64| blockloom_geometry::glam::DVec3::new(x, 0.0, z);
+        let source = Source {
+            parts: vec![Part {
+                positions: vec![corner(0.0, 0.0), corner(0.0, 1.0), corner(1.0, 0.0)],
+                normals: vec![blockloom_geometry::glam::DVec3::Y; 3],
+                triangles: vec![[0, 1, 2]],
+                ..Part::default()
+            }],
+            materials: vec![Material {
+                name: "stone".into(),
+                has: Default::default(),
+                double_sided: false,
+                index: 0,
+            }],
+            ..Source::default()
+        };
+        let settings = Settings::default();
+        let baked = bake(&source, &[], &settings, &Fresh, &Progress::default()).unwrap();
+        let file = lay(&source, &[], &settings, &baked).bytes();
+        let kept = &Shelf::load(dir).packs["assets/cliff.glb"];
+        std::fs::write(dir.join(DIR).join(&kept.pack), &file).unwrap();
+        super::head(dir, kept).unwrap()
     }
 
     #[test]
@@ -650,20 +776,33 @@ mod tests {
         let (held, game) = (folder("ship"), folder("game"));
         let dir = &held.0;
         baked(dir);
+        let need = Need::of([&real_pack(dir)].into_iter());
         let wanted = ["assets/cliff.glb".to_string()];
-        assert_eq!(ship(dir, &game.0, &wanted, &|_| false), Ok(1));
+        let scenes = [BTreeSet::from(wanted.clone())];
+        let enough = DetailSettings::default().limits();
+        let ship = |limits: &Limits, used: &dyn Fn(&str, &BTreeSet<String>) -> bool| {
+            super::ship(dir, &game.0, &wanted, &scenes, limits, used)
+        };
+        assert_eq!(ship(&enough, &|_, _| false), Ok(1));
         assert!(!game.0.join("assets/cliff.glb").exists());
         let kept = find(&game.0, "assets/cliff.glb", Look::Quick).unwrap();
         assert!(kept.made_from.is_empty() && game.0.join(DIR).join(&kept.pack).is_file());
 
         // Something else in the game still reads it.
         std::fs::write(game.0.join("assets/cliff.glb"), b"first").unwrap();
-        ship(dir, &game.0, &wanted, &|_| true).unwrap();
+        ship(&enough, &|_, _| true).unwrap();
+        assert!(game.0.join("assets/cliff.glb").exists());
+        // The game will have to draw it whole, as Studio does.
+        let less = Limits {
+            gpu: need.gpu - 1,
+            ..enough
+        };
+        assert_eq!(ship(&less, &|_, _| false), Ok(1));
         assert!(game.0.join("assets/cliff.glb").exists());
 
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(dir.join("assets/cliff.glb"), b"other").unwrap();
-        let error = ship(dir, &game.0, &wanted, &|_| false).unwrap_err();
+        let error = ship(&enough, &|_, _| false).unwrap_err();
         assert!(error.contains("bake its detail again"), "{error}");
     }
 }

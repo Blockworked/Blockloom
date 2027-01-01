@@ -52,6 +52,15 @@ impl Pack {
         })
     }
 
+    /// Bytes of the file that are in memory for as long as it is open.
+    pub fn whole(&self) -> u64 {
+        match &self.bytes {
+            Bytes::Held(bytes) => bytes.len() as u64,
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Bytes::File(_) => 0,
+        }
+    }
+
     /// Nought for the finest.
     pub fn level(&self, cluster: u32) -> u32 {
         let maker = self.head.graph.clusters[cluster as usize].maker;

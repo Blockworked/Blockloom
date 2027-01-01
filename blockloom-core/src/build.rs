@@ -26,6 +26,7 @@ use crate::project::{self, Project};
 use crate::script;
 use blockloom_schema_derive::Schema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -2214,7 +2215,12 @@ fn ship_dense(project: &Project, project_dir: &Path, game: &Path) -> Result<usiz
         return Ok(0);
     }
     crate::build_control::step("Packing streamed models")?;
-    let document = serde_json::to_string(project).map_err(|e| e.to_string())?;
+    let mut document = serde_json::to_value(project).map_err(|e| e.to_string())?;
+    if let Some(document) = document.as_object_mut() {
+        // The active scene's, which are among the scenes too.
+        document.remove("actors");
+    }
+    let document = document.to_string();
     let mut drawn: Vec<&str> = Vec::new();
     for actor in project.scenes.iter().flat_map(|scene| &scene.actors) {
         if let Some(crate::scene::Visual::Model { path, .. }) = actor.visual() {
@@ -2232,23 +2238,56 @@ fn ship_dense(project: &Project, project_dir: &Path, game: &Path) -> Result<usiz
     }
     let mut files = Vec::new();
     distribution::collect_files(game, &mut files)?;
-    // Scripts, prefabs and the like, which may name a file to read it.
-    let naming: Vec<String> = files
+    // Scripts, prefabs, other models and the like, which may name a file to
+    // read it. What is cooked from a model only says what it was.
+    let cooked = game.join(crate::physics::cook::lookup::COOKED_DIR);
+    let naming: Vec<(String, String)> = files
         .iter()
         .filter(|path| {
             let kind = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             !path.ends_with(pack::pack_path(Path::new("")))
+                && !path.starts_with(&cooked)
                 && !crate::dense::is_media(&kind.to_lowercase())
         })
-        .filter_map(|path| std::fs::read(path).ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .filter_map(|path| {
+            let bytes = std::fs::read(path).ok()?;
+            let name = path.strip_prefix(game).ok()?.to_string_lossy();
+            Some((
+                name.replace('\\', "/"),
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ))
+        })
         .collect();
-    let used = |path: &str| {
+    let used = |path: &str, going: &BTreeSet<String>| {
         let quoted = serde_json::to_string(path).unwrap_or_default();
         document.matches(&quoted).count() > drawn.iter().filter(|p| **p == path).count()
-            || naming.iter().any(|text| text.contains(path))
+            || names_it(&naming, path, going)
     };
-    crate::dense::ship(project_dir, game, &wanted, &used)
+    let scenes: Vec<BTreeSet<String>> = (project.scenes.iter())
+        .map(|scene| {
+            let shown = scene
+                .actors
+                .iter()
+                .filter_map(|actor| match actor.visual() {
+                    Some(crate::scene::Visual::Model { path, .. }) => Some(path.clone()),
+                    _ => None,
+                });
+            shown.filter(|path| wanted.contains(path)).collect()
+        })
+        .collect();
+    let limits = project.settings.detail.limits();
+    crate::dense::ship(project_dir, game, &wanted, &scenes, &limits, &used)
+}
+
+/// Whether a file in `naming`, but for itself and the ones in `going`, has the
+/// name of `path` in it. A model names its files from where it is, and may
+/// escape them, so the last part of the path has to do.
+fn names_it(naming: &[(String, String)], path: &str, going: &BTreeSet<String>) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let names = [name.to_string(), name.replace(' ', "%20")];
+    (naming.iter())
+        .filter(|(file, _)| file != path && !going.contains(file))
+        .any(|(_, text)| names.iter().any(|name| text.contains(name)))
 }
 
 /// Copies the light probes' bakes, so a built game lights the way the
@@ -2713,6 +2752,54 @@ fn make_executable(_path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::scene::Mode;
+
+    #[test]
+    fn a_picture_two_models_share_stays_with_the_one_that_ships() {
+        let model = |images: &str| format!(r#"{{"images": [{{"uri": "{images}"}}]}}"#);
+        let naming = [
+            ("assets/t/cliff.gltf".to_string(), model("wet%20rock.png")),
+            ("assets/t/hut.gltf".to_string(), model("wet%20rock.png")),
+            ("assets/t/boat.gltf".to_string(), model("hull.png")),
+        ];
+        let going = BTreeSet::from(["assets/t/cliff.gltf".to_string(), naming[2].0.clone()]);
+        assert!(names_it(&naming, "assets/t/wet rock.png", &going));
+        assert!(!names_it(&naming, "assets/t/hull.png", &going));
+        assert!(!names_it(&naming, "assets/t/cliff.gltf", &BTreeSet::new()));
+    }
+
+    #[test]
+    fn a_model_that_only_its_actor_names_stays_home() {
+        use crate::project::Actor;
+        let (dir, game) = (temp("dense-project"), temp("dense-game"));
+        for at in [&dir, &game] {
+            std::fs::create_dir_all(at.join("assets")).unwrap();
+            std::fs::create_dir_all(at.join(crate::dense::DIR)).unwrap();
+            std::fs::write(at.join("assets/cliff.glb"), b"first").unwrap();
+        }
+        crate::dense::tests::baked(&dir);
+        crate::dense::tests::real_pack(&dir);
+        let mut project = Project::starter("Coast", Mode::ThreeD);
+        let look = crate::scene::Visual::Model {
+            path: "assets/cliff.glb".into(),
+            tint: "#FFFFFF".into(),
+            scale: [1.0; 3],
+            animation: String::new(),
+        };
+        project
+            .active_scene_mut()
+            .add_actor(Actor::new("Cliff", look));
+        assert_eq!(ship_dense(&project, &dir, &game), Ok(1));
+        assert!(!game.join("assets/cliff.glb").exists());
+
+        // A script that reads it needs it.
+        std::fs::write(game.join("assets/cliff.glb"), b"first").unwrap();
+        std::fs::write(game.join("assets/load.txt"), b"assets/cliff.glb").unwrap();
+        assert_eq!(ship_dense(&project, &dir, &game), Ok(1));
+        assert!(game.join("assets/cliff.glb").exists());
+        for at in [dir, game] {
+            std::fs::remove_dir_all(at).unwrap();
+        }
+    }
 
     #[test]
     fn android_play_replaces_only_an_existing_export_and_rolls_back_on_error() {

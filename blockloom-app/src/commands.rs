@@ -5526,18 +5526,21 @@ pub(crate) fn resource_index(state: &SharedState) -> Result<ResourceIndex, Strin
 /// Brings `assets.index` in line with the folder. Best-effort: a project
 /// on a read-only disk still opens.
 pub(crate) fn reindex(dir: &Path) {
+    let _alone = blockloom_core::dense::alone();
     if let Err(e) = ResourceIndex::update(dir, |index| index.reconcile(dir)) {
         tracing::warn!("Couldn't update {}: {e}", resources::INDEX_FILE);
     }
 }
 
 fn index_moved(dir: &Path, from: &str, to: &str) {
+    let alone = blockloom_core::dense::alone();
     if let Err(e) = ResourceIndex::update(dir, |index| {
         index.moved(from, to);
         index.reconcile(dir);
     }) {
         tracing::warn!("Couldn't update {}: {e}", resources::INDEX_FILE);
     }
+    drop(alone);
     if let Err(e) = blockloom_core::dense::moved(dir, from, to) {
         tracing::warn!("Couldn't follow {from} to {to}: {e}");
     }

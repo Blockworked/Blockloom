@@ -151,6 +151,14 @@ struct Size {
     read: u64,
 }
 
+impl Size {
+    /// The most of the computer's memory it takes on its way: as stored with
+    /// room to unpack it, or unpacked with a copy to send.
+    fn path(&self) -> u64 {
+        (self.read + self.gpu).max(2 * self.gpu)
+    }
+}
+
 struct Page {
     /// What is in it: pages with the same contents are one page.
     name: [u8; 32],
@@ -158,6 +166,10 @@ struct Page {
     size: Size,
     /// Open groups and packs that need it.
     leases: u32,
+    /// Where it is read from.
+    from: (PackKey, u32),
+    /// The reader has been told, and will answer.
+    asked: bool,
     /// Its copy on the way to the GPU is let go after this frame is done.
     copy: Option<u64>,
     /// The last frame some plan had a use for it.
@@ -379,44 +391,9 @@ impl Keeper {
     /// Takes in a pack, or says why there is no room for even its coarsest
     /// level. A pack that isn't taken in is drawn the ordinary way.
     pub fn add_pack(&mut self, head: Arc<Head>) -> Result<PackKey, String> {
-        let sizes: Vec<Size> = (0..head.pages.len() as u32)
-            .map(|page| {
-                let row = &head.pages[page as usize];
-                Size {
-                    gpu: head.gpu_bytes(page),
-                    read: row.stored as u64 + row.raw as u64,
-                }
-            })
-            .collect();
-        // The tables here are a few words a page on top of the head's.
-        let memory = head.memory() + head.pages.len() as u64 * 96;
-        // The coarsest levels of everything, and one page on its way.
-        let floor: u64 = self
-            .packs
-            .values()
-            .map(|pack| pack.sizes[0].gpu)
-            .chain([sizes[0].gpu])
-            .sum();
-        let most = |of: fn(&Size) -> u64| sizes.iter().map(of).max().unwrap_or(0);
-        let step = most(|s| s.gpu);
-        let text = |bytes: u64| format!("{:.1} MiB", bytes as f64 / (1 << 20) as f64);
-        if floor + step > (self.limits.gpu as f64 * PLAN) as u64 {
-            return Err(format!(
-                "Detail streaming needs {} on the graphics card to start and {} is set aside: \
-                 raise Graphics memory in the Detail panel",
-                text(((floor + step) as f64 / PLAN).ceil() as u64),
-                text(self.limits.gpu)
-            ));
-        }
-        let path = most(|s| s.read + 2 * s.gpu);
-        if self.ledger.heads + memory + path > self.limits.cpu {
-            return Err(format!(
-                "Detail streaming needs {} of memory to start and {} is set aside: \
-                 raise Loading memory in the Detail panel",
-                text(self.ledger.heads + memory + path),
-                text(self.limits.cpu)
-            ));
-        }
+        let sizes = sizes_of(&head);
+        let memory = tables(&head);
+        self.room_for(Some((&sizes, memory)))?;
         let names = (0..head.pages.len() as u32)
             .map(|page| name_of(&head, page))
             .collect();
@@ -442,6 +419,19 @@ impl Keeper {
         );
         self.peak();
         Ok(key)
+    }
+
+    /// Whether the limits still hold what every pack here can't do without.
+    /// They may have been lowered since.
+    pub fn enough(&self) -> Result<(), String> {
+        self.room_for(None)
+    }
+
+    /// The coarsest level of everything, and the biggest page on its way.
+    fn room_for(&self, new: Option<(&[Size], u64)>) -> Result<(), String> {
+        let tables = self.ledger.heads + new.map_or(0, |(_, memory)| memory);
+        let all = || (self.packs.values().map(|p| &p.sizes[..])).chain(new.map(|(s, _)| s));
+        need(all, tables).fit(&self.limits)
     }
 
     /// Stands a model of `pack`.
@@ -508,6 +498,25 @@ impl Keeper {
         }
     }
 
+    /// Takes away every model that shows a pack or waits for it, and with the
+    /// last of them the pack.
+    pub fn close_pack(&mut self, pack: PackKey) {
+        let models: Vec<ModelKey> = (self.models.iter())
+            .filter(|(_, e)| e.wanted == pack || e.shown.as_ref().is_some_and(|s| s.pack == pack))
+            .map(|(&key, _)| key)
+            .collect();
+        for key in models {
+            self.remove_model(key);
+        }
+        if self.packs.get(&pack).is_some_and(|p| p.models == 0) {
+            self.leave_pack(pack);
+        }
+    }
+
+    pub fn knows(&self, model: ModelKey) -> bool {
+        self.models.contains_key(&model)
+    }
+
     fn leave_pack(&mut self, key: PackKey) {
         let Some(pack) = self.packs.get_mut(&key) else {
             return;
@@ -516,8 +525,34 @@ impl Keeper {
         if pack.models == 0 {
             let pack = self.packs.remove(&key).expect("it was there");
             self.ledger.heads -= pack.memory;
-            self.reads.retain(|read| read.pack != key);
+            self.move_reads(key);
         }
+    }
+
+    /// Reads from a pack that went, which nobody has been asked for yet: the
+    /// same page in another pack will do, and the rest come off the books.
+    fn move_reads(&mut self, gone: PackKey) {
+        let mut kept = Vec::with_capacity(self.reads.len());
+        for mut read in std::mem::take(&mut self.reads) {
+            if read.pack == gone {
+                let name = self.pages.get(&read.key).map(|page| page.name);
+                let other = (self.packs.iter())
+                    .filter_map(|(&key, pack)| {
+                        let page = pack.names.iter().position(|n| Some(*n) == name)?;
+                        Some((key, page as u32))
+                    })
+                    .min();
+                let Some(from) = other else {
+                    self.totals.cancelled += 1;
+                    self.forget(read.key);
+                    continue;
+                };
+                (read.pack, read.page) = from;
+                self.pages.get_mut(&read.key).expect("just seen").from = from;
+            }
+            kept.push(read);
+        }
+        self.reads = kept;
     }
 
     /// Gives back every page a cut was using.
@@ -555,6 +590,7 @@ impl Keeper {
         self.mark_wanted();
         self.cancel();
         self.close();
+        self.shed();
         self.request();
         self.open();
         self.swap();
@@ -577,6 +613,12 @@ impl Keeper {
         let mut picks: HashMap<(ModelKey, bool), Vec<Pick>> = HashMap::new();
         let mut keys: Vec<ModelKey> = self.models.keys().copied().collect();
         keys.sort_unstable();
+        // A model about to change packs, where the new one gets half the room:
+        // what it has when it takes over is all there is to see.
+        let changing: HashSet<ModelKey> = (self.models.iter())
+            .filter(|(_, e)| e.shown.as_ref().is_some_and(|s| s.pack != e.wanted))
+            .map(|(&key, _)| key)
+            .collect();
         let weigh =
             |this: &Self, shown: Option<&Shown>, pack: &Pack, model, next: bool, group: u32| {
                 let want = want(model, &pack.head, group);
@@ -587,8 +629,8 @@ impl Keeper {
                         .by_name
                         .get(&pack.names[group as usize + 1])
                         .is_some_and(|key| !matches!(this.pages[key].state, State::Leaving { .. }));
-                    // What is on show comes before what is getting ready behind it.
-                    want.rank * if here { HELD } else { 1.0 } * if next { 0.5 } else { 1.0 }
+                    let held = here && (next || !changing.contains(&model));
+                    want.rank * if held { HELD } else { 1.0 }
                 })
             };
         // A model showing one pack while another gets ready plans for both.
@@ -865,6 +907,8 @@ impl Keeper {
                     state: State::Reading { dropped: false },
                     size,
                     leases: 0,
+                    from: (key, page),
+                    asked: false,
                     copy: None,
                     wanted: self.frame,
                 },
@@ -879,17 +923,47 @@ impl Keeper {
         }
     }
 
+    /// Lets spare pages go for as long as more is held than may be, as after
+    /// the limit was lowered. All of them go when no model is left.
+    fn shed(&mut self) {
+        if self.models.is_empty() {
+            return self.evict_some(u64::MAX);
+        }
+        let over = (self.ledger.gpu() - self.ledger.leaving).saturating_sub(self.limits.gpu);
+        self.evict_some(over);
+    }
+
     /// Whether `size` fits now. When it doesn't, starts what will make it fit.
     fn make_room(&mut self, size: Size) -> bool {
-        // On its way it is held as stored, unpacked, and as a copy to send.
-        let path = size.read + 2 * size.gpu;
-        if self.ledger.cpu() + path > self.limits.cpu {
+        if self.to_come() + size.path() > self.limits.cpu {
             return false;
         }
         if self.ledger.gpu() + size.gpu <= self.limits.gpu {
             return true;
         }
-        // Spare pages go, the longest unwanted first.
+        // What is leaving already will make room without any help.
+        let need = (self.ledger.gpu() + size.gpu).saturating_sub(self.limits.gpu);
+        self.evict_some(need.saturating_sub(self.ledger.leaving));
+        self.ledger.gpu() + size.gpu <= self.limits.gpu
+    }
+
+    /// The most the computer's memory can come to without asking for anything
+    /// else. A page on its way grows: a copy of it is made to send.
+    fn to_come(&self) -> u64 {
+        let pages = self.pages.values().map(|page| match page.state {
+            State::Reading { .. } => page.size.path(),
+            State::Unpacked | State::Sent => 2 * page.size.gpu,
+            _ if page.copy.is_some() => page.size.gpu,
+            _ => 0,
+        });
+        self.ledger.heads + pages.sum::<u64>()
+    }
+
+    /// Spare pages worth `need` bytes go, the longest unwanted first.
+    fn evict_some(&mut self, mut need: u64) {
+        if need == 0 {
+            return;
+        }
         let mut spare: Vec<(u64, PageKey, u64)> = self
             .pages
             .iter()
@@ -899,9 +973,6 @@ impl Keeper {
             .map(|(&key, p)| (p.wanted, key, p.size.gpu))
             .collect();
         spare.sort_unstable();
-        let mut need = (self.ledger.gpu() + size.gpu).saturating_sub(self.limits.gpu);
-        // What is leaving already will make room without any help.
-        need = need.saturating_sub(self.ledger.leaving);
         for (_, key, bytes) in spare {
             if need == 0 {
                 break;
@@ -909,7 +980,6 @@ impl Keeper {
             self.evict(key);
             need = need.saturating_sub(bytes);
         }
-        self.ledger.gpu() + size.gpu <= self.limits.gpu
     }
 
     fn evict(&mut self, key: PageKey) {
@@ -1053,7 +1123,13 @@ impl Keeper {
     /// Pages to read, the most wanted first. Each must be answered with
     /// [`Self::unpacked`] or [`Self::failed`], wanted or not.
     pub fn take_reads(&mut self) -> Vec<Read> {
-        std::mem::take(&mut self.reads)
+        let reads = std::mem::take(&mut self.reads);
+        for read in &reads {
+            if let Some(page) = self.pages.get_mut(&read.key) {
+                page.asked = true;
+            }
+        }
+        reads
     }
 
     /// Changes to what is drawn, to be made in order before the next picture.
@@ -1078,6 +1154,11 @@ impl Keeper {
             return false;
         };
         self.totals.read += page.size.read;
+        // It can be read after all, so what went wrong before doesn't count.
+        let (pack, at) = page.from;
+        if let Some(pack) = self.packs.get_mut(&pack) {
+            pack.failed.remove(&at);
+        }
         if dropped {
             self.totals.stale += 1;
             self.forget(key);
@@ -1287,6 +1368,17 @@ impl Keeper {
         })
     }
 
+    /// Whether the pack a model waits for can't show even its coarsest level,
+    /// and nothing older is on show.
+    pub fn hopeless(&self, model: ModelKey) -> bool {
+        self.models.get(&model).is_some_and(|entry| {
+            entry.shown.is_none()
+                && (self.packs.get(&entry.wanted))
+                    .and_then(|pack| pack.failed.get(&COARSEST))
+                    .is_some_and(|failure| failure.tries >= TRIES)
+        })
+    }
+
     /// Pages being read, and chosen ones that aren't asked for yet.
     pub fn waiting(&self) -> (u32, u32) {
         let reading = (self.pages.values())
@@ -1355,6 +1447,12 @@ impl Keeper {
                 }
             }
         }
+        let queued: HashSet<PageKey> = self.reads.iter().map(|read| read.key).collect();
+        for (key, page) in &self.pages {
+            if matches!(page.state, State::Reading { .. }) && !page.asked && !queued.contains(key) {
+                return Err("a page waits to be read and nobody was asked".into());
+            }
+        }
         for page in self.pages.values() {
             let has = match page.state {
                 State::Leaving { .. } => 0,
@@ -1365,6 +1463,70 @@ impl Keeper {
             }
         }
         Ok(())
+    }
+}
+
+fn sizes_of(head: &Head) -> Vec<Size> {
+    (0..head.pages.len() as u32)
+        .map(|page| {
+            let row = &head.pages[page as usize];
+            Size {
+                gpu: head.gpu_bytes(page),
+                read: row.stored as u64 + row.raw as u64,
+            }
+        })
+        .collect()
+}
+
+/// A pack's tables: a few words a page on top of the head's.
+fn tables(head: &Head) -> u64 {
+    head.memory() + head.pages.len() as u64 * 96
+}
+
+/// What packs can't do without, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Need {
+    pub gpu: u64,
+    pub cpu: u64,
+}
+
+impl Need {
+    /// What these packs take together, before any of them is opened by a
+    /// [`Keeper`]. An export asks this.
+    pub fn of<'a>(heads: impl Iterator<Item = &'a Head> + Clone) -> Self {
+        let sizes: Vec<Vec<Size>> = heads.clone().map(sizes_of).collect();
+        need(|| sizes.iter().map(|s| &s[..]), heads.map(tables).sum())
+    }
+
+    /// Nothing when it fits, and otherwise what to raise.
+    pub fn fit(&self, limits: &Limits) -> Result<(), String> {
+        let text = |bytes: u64| format!("{:.1} MiB", bytes as f64 / (1 << 20) as f64);
+        if self.gpu > limits.gpu {
+            return Err(format!(
+                "Detail streaming needs {} on the graphics card to start and {} is set aside: \
+                 raise Graphics memory in the Detail panel",
+                text(self.gpu),
+                text(limits.gpu)
+            ));
+        }
+        if self.cpu > limits.cpu {
+            return Err(format!(
+                "Detail streaming needs {} of memory to start and {} is set aside: \
+                 raise Loading memory in the Detail panel",
+                text(self.cpu),
+                text(limits.cpu)
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn need<'a, I: Iterator<Item = &'a [Size]>>(packs: impl Fn() -> I, tables: u64) -> Need {
+    let most = |of: fn(&Size) -> u64| packs().flatten().map(of).max().unwrap_or(0);
+    let floor: u64 = packs().map(|sizes| sizes[0].gpu).sum();
+    Need {
+        gpu: ((floor + most(|s| s.gpu)) as f64 / PLAN).ceil() as u64,
+        cpu: tables + most(Size::path),
     }
 }
 

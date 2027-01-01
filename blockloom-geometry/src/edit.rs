@@ -31,11 +31,6 @@ impl Stroke {
         Ok(())
     }
 
-    /// The furthest coordinate it can reach.
-    pub fn reach(&self) -> f64 {
-        DVec3::from(self.at).abs().max_element() + self.radius + DVec3::from(self.push).length()
-    }
-
     pub fn touches(&self, low: DVec3, high: DVec3) -> bool {
         let at = DVec3::from(self.at);
         (at - at.clamp(low, high)).length() < self.radius

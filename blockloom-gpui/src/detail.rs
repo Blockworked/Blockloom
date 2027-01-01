@@ -924,7 +924,17 @@ impl DetailPanel {
                     mib(run.held),
                     mib(run.most_held)
                 ),
-            ))
+            ));
+        if run.whole > 0 {
+            out = out.child(self.row(
+                "Packs",
+                format!(
+                    "{} held whole, since there are no files here",
+                    mib(run.whole)
+                ),
+            ));
+        }
+        out = out
             .child(self.head("Loading"))
             .child(self.row(
                 "Pages",

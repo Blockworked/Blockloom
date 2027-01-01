@@ -43,4 +43,4 @@ pub mod measure;
 pub mod simplify;
 
 /// Bump when a bake of the same source would come out different.
-pub const BAKER_VERSION: u32 = 1;
+pub const BAKER_VERSION: u32 = 2;

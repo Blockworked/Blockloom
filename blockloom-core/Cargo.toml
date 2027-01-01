@@ -68,6 +68,7 @@ security-framework = "3.7"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 
 [dev-dependencies]
+blockloom-geometry = { path = "../blockloom-geometry", features = ["bake"] }
 wat = { workspace = true }
 wit-parser = { version = "0.250", default-features = false }
 

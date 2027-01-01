@@ -225,6 +225,9 @@ impl<'a> Reader<'a> {
             .get(at)
             .and_then(|view| uint(view, "byteStride"))
             .unwrap_or(width * has);
+        if stride < width * has {
+            return Err(bad("has rows that overlap"));
+        }
         let offset = uint(a, "byteOffset").unwrap_or(0);
         let bytes = self
             .bytes(at)
@@ -860,6 +863,10 @@ fn look(
         out.insert("images".into(), Value::Array(images));
     }
     if !source.kept.is_empty() {
+        // The nodes may name lights in it.
+        if let Some(value) = json.get("extensions") {
+            out.insert("extensions".into(), value.clone());
+        }
         keep_ordinary(reader, &mut out, &mut store)?;
     }
     if !store.views.is_empty() {
@@ -921,18 +928,28 @@ fn keep_ordinary(
             .get(accessor as usize)
             .ok_or_else(missing)?
             .clone();
-        let view = uint(&row, "bufferView").ok_or_else(missing)?;
-        let at = match views.get(&view) {
-            Some(&at) => at,
-            None => {
-                let bytes = reader.bytes(view).ok_or_else(missing)?;
-                let stride = uint(&array(json, "bufferViews")[view], "byteStride");
-                let at = store.add(bytes, stride);
-                views.insert(view, at);
-                at
-            }
-        };
-        row["bufferView"] = json!(at);
+        // One kept as differences has up to three views.
+        for path in [
+            "/bufferView",
+            "/sparse/indices/bufferView",
+            "/sparse/values/bufferView",
+        ] {
+            let Some(slot) = row.pointer_mut(path) else {
+                continue;
+            };
+            let view = slot.as_u64().ok_or_else(missing)? as usize;
+            let at = match views.get(&view) {
+                Some(&at) => at,
+                None => {
+                    let bytes = reader.bytes(view).ok_or_else(missing)?;
+                    let stride = uint(&array(json, "bufferViews")[view], "byteStride");
+                    let at = store.add(bytes, stride);
+                    views.insert(view, at);
+                    at
+                }
+            };
+            *slot = json!(at);
+        }
         accessors.push(row);
         copied.insert(accessor, accessors.len() - 1);
         Ok(accessors.len() - 1)

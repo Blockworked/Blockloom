@@ -556,8 +556,10 @@ pub fn settle_loads(
     server: Res<AssetServer>,
     mut loads: ResMut<Loads>,
     mut waiting_looks: Query<(Entity, &Loading, Option<&mut Sprite>)>,
+    streamed: Query<&crate::dense::DenseModel>,
 ) {
-    let mut pending = 0;
+    // One that streams is there once its coarsest level is.
+    let mut pending = streamed.iter().filter(|model| model.starting()).count();
     let mut placeholders = 0;
     for (entity, loading, sprite) in &mut waiting_looks {
         let left = loading

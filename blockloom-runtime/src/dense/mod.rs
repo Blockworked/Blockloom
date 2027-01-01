@@ -11,6 +11,11 @@ mod compare;
 mod gpu;
 mod load;
 mod lods;
+#[cfg(all(
+    feature = "meshlet-trial",
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+mod meshlets;
 mod show;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod trial;
@@ -94,6 +99,8 @@ pub enum Force {
     Stock,
     /// Whole versions, one of them shown.
     Lods,
+    /// The engine's experimental meshlets, where they are built in.
+    Meshlets,
 }
 
 impl Force {
@@ -102,6 +109,7 @@ impl Force {
             Self::Streamed => "streamed",
             Self::Stock => "stock",
             Self::Lods => "lods",
+            Self::Meshlets => "meshlets",
         }
     }
 }
@@ -117,6 +125,7 @@ fn forced() -> Force {
     match FORCE.load(Ordering::Relaxed) {
         1 => Force::Stock,
         2 => Force::Lods,
+        3 => Force::Meshlets,
         _ => Force::Streamed,
     }
 }
@@ -136,6 +145,13 @@ pub struct DenseModel {
     pub behind: Option<Not>,
     key: Option<ModelKey>,
     drawn: Option<Drawn>,
+}
+
+impl DenseModel {
+    /// Whether nothing of it shows yet.
+    pub fn starting(&self) -> bool {
+        self.drawn.is_none()
+    }
 }
 
 /// What a model has in the world.
@@ -178,6 +194,12 @@ struct Open {
     failed: Option<String>,
 }
 
+struct Refused {
+    limits: Limits,
+    written: SystemTime,
+    why: String,
+}
+
 #[derive(Resource)]
 pub struct Detail {
     pub keeper: Keeper,
@@ -194,6 +216,9 @@ pub struct Detail {
     coming: HashMap<AssetId<Mesh>, PageKey>,
     left: HashMap<PageKey, usize>,
     models: HashMap<ModelKey, Entity>,
+    /// Packs that were opened and can't stream, and why. Nothing is tried
+    /// again until the file or the limits are others.
+    refused: HashMap<PathBuf, Refused>,
     life: u64,
     /// Limits for a trial, in place of the project's.
     pub trial: Option<Limits>,
@@ -221,6 +246,7 @@ impl FromWorld for Detail {
             coming: HashMap::new(),
             left: HashMap::new(),
             models: HashMap::new(),
+            refused: HashMap::new(),
             life: 0,
             trial: None,
             held: 0,
@@ -238,6 +264,35 @@ impl Detail {
         *self.loader.faults.lock().unwrap() = faults;
     }
 
+    fn limits(&self, engine: &Engine) -> Limits {
+        (self.trial).unwrap_or_else(|| engine.project.settings.detail.limits())
+    }
+
+    /// Why this pack couldn't be used a moment ago, while that still holds.
+    fn refusal(&self, path: &Path, limits: &Limits) -> Option<&str> {
+        let refused = self.refused.get(path)?;
+        (refused.limits == *limits && refused.written == written(path))
+            .then_some(refused.why.as_str())
+    }
+
+    fn refuse(&mut self, path: &Path, limits: Limits, why: String) {
+        let written = written(path);
+        self.refused.insert(
+            path.to_path_buf(),
+            Refused {
+                limits,
+                written,
+                why,
+            },
+        );
+    }
+
+    /// Bytes of packs held whole where there are no files to read pieces of.
+    pub fn whole(&self) -> u64 {
+        let packs = self.packs.values().filter_map(|open| open.pack.as_ref());
+        packs.map(|pack| pack.whole()).sum()
+    }
+
     /// Triangles in a piece.
     pub fn triangles(&self, model: &DenseModel, piece: &DensePiece) -> Option<u64> {
         let pack = self.open(model.drawn.as_ref()?.pack)?.pack.as_ref()?;
@@ -249,18 +304,23 @@ impl Detail {
 
 // --- Which pack ------------------------------------------------------------------
 
+fn written(path: &Path) -> SystemTime {
+    (std::fs::metadata(path).and_then(|m| m.modified())).unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn pack_of(dir: &Path, kept: &Kept) -> PathBuf {
+    dir.join(dense::DIR).join(&kept.pack)
+}
+
 type Shelved = (SystemTime, SystemTime, Arc<(Shelf, Option<ResourceIndex>)>);
 
 /// The shelf and the index of a project, read again only when they change.
 fn shelved(dir: &Path) -> Arc<(Shelf, Option<ResourceIndex>)> {
     static SEEN: Mutex<Option<HashMap<PathBuf, Shelved>>> = Mutex::new(None);
-    let time = |path: PathBuf| {
-        (std::fs::metadata(path).and_then(|m| m.modified())).unwrap_or(SystemTime::UNIX_EPOCH)
-    };
     let index = dir.join(blockloom_core::resources::INDEX_FILE);
     let times = (
-        time(dir.join(dense::DIR).join(dense::SHELF)),
-        time(index.clone()),
+        written(&dir.join(dense::DIR).join(dense::SHELF)),
+        written(&index),
     );
     let mut seen = SEEN.lock().unwrap();
     let seen = seen.get_or_insert_default();
@@ -310,7 +370,7 @@ pub fn attach(
     scale: [f32; 3],
     dir: Option<&Path>,
 ) -> bool {
-    let Some(dir) = dir.filter(|_| forced() != Force::Stock) else {
+    let Some(dir) = dir.filter(|_| !matches!(forced(), Force::Stock | Force::Meshlets)) else {
         return false;
     };
     let (kept, behind) = match pick(dir, source) {
@@ -361,6 +421,7 @@ fn watch(
     mut next: Local<Duration>,
     server: Res<AssetServer>,
     engine: NonSend<Engine>,
+    detail: Res<Detail>,
     mut streamed: Query<&mut DenseModel>,
     ordinary: Query<(
         Entity,
@@ -397,7 +458,15 @@ fn watch(
             continue;
         };
         let source = scene.source().to_string();
-        match pick(dir, &source) {
+        let found = pick(dir, &source);
+        let limits = detail.limits(&engine);
+        if let Ok((kept, _)) = &found
+            && detail.refusal(&pack_of(dir, kept), &limits).is_some()
+        {
+            // It says why already, and would only be turned away again.
+            continue;
+        }
+        match found {
             Ok(_) => {
                 let Some(blockloom_core::scene::Visual::Model { scale, .. }) =
                     engine.actor(&id.0).and_then(|actor| actor.visual())
@@ -660,16 +729,16 @@ fn stream(
     paints: Query<Paint, With<Swatch>>,
     mut lods: Query<&mut crate::culling::LodGroup>,
 ) {
-    if models.is_empty() && detail.packs.is_empty() {
+    // Once the last one is gone there may still be pages on the card to let go.
+    if models.is_empty() && detail.packs.is_empty() && detail.keeper.ledger() == default() {
         return;
     }
     let start = bevy::platform::time::Instant::now();
     let detail = &mut *detail;
-    let limits = detail
-        .trial
-        .unwrap_or_else(|| engine.project.settings.detail.limits());
+    let limits = detail.limits(&engine);
     if *detail.keeper.limits() != limits {
         detail.keeper.set_limits(limits);
+        detail.shrink();
     }
     let said = told.said.clone();
     detail.hear(&said, &mut commands, &mut models);
@@ -781,6 +850,21 @@ impl Detail {
         self.left.clear();
     }
 
+    /// After the limits were lowered: when the coarsest levels alone don't fit
+    /// any more, the last pack opened stops streaming, and so on.
+    fn shrink(&mut self) {
+        while let Err(why) = self.keeper.enough() {
+            let Some((&key, path)) = self.by_key.iter().max_by_key(|(key, _)| **key) else {
+                return;
+            };
+            let (path, limits) = (path.clone(), *self.keeper.limits());
+            self.refuse(&path, limits, why);
+            self.by_key.remove(&key);
+            self.packs.remove(&path);
+            self.keeper.close_pack(key);
+        }
+    }
+
     /// Opens packs for models that are new or have a new bake, and lets go of
     /// the ones nobody draws.
     fn stand(
@@ -791,16 +875,24 @@ impl Detail {
         models: &mut Query<(Entity, &mut DenseModel, &GlobalTransform)>,
         lods: &mut Query<&mut crate::culling::LodGroup>,
     ) {
-        let gone: Vec<ModelKey> = (self.models.iter())
-            .filter(|(_, entity)| !models.contains(**entity))
-            .map(|(&key, _)| key)
-            .collect();
-        for key in gone {
-            self.models.remove(&key);
-            self.keeper.remove_model(key);
-        }
+        let limits = *self.keeper.limits();
         for (entity, mut model, _) in models.iter_mut() {
-            let path = model.dir.join(dense::DIR).join(&model.kept.pack);
+            let path = pack_of(&model.dir, &model.kept);
+            if model.key.is_some_and(|key| !self.keeper.knows(key)) {
+                model.key = None;
+                if let Some(drawn) = model.drawn.take() {
+                    clear(commands, drawn);
+                }
+            }
+            if model.key.is_some_and(|key| self.keeper.hopeless(key)) {
+                let why = "Its detail pack is damaged where it starts: bake its detail again";
+                self.refuse(&path, limits, why.into());
+            }
+            if let Some(why) = self.refusal(&path, &limits) {
+                let why = why.to_string();
+                go_ordinary(commands, server, &model, Some(why));
+                continue;
+            }
             if let Some(open) = self.packs.get(&path)
                 && open.key.is_some()
                 && model.key.is_some()
@@ -855,6 +947,7 @@ impl Detail {
                 }
             }
             if let Some(why) = open.failed.clone() {
+                self.refuse(&path, limits, why.clone());
                 go_ordinary(commands, server, &model, Some(why));
                 continue;
             }
@@ -873,14 +966,23 @@ impl Detail {
                 lod.set_radius(reach.length());
             }
         }
+        // After the new ones, so that a world made again keeps what it had.
+        let gone: Vec<ModelKey> = (self.models.iter())
+            .filter(|(_, entity)| !models.contains(**entity))
+            .map(|(&key, _)| key)
+            .collect();
+        for key in gone {
+            self.models.remove(&key);
+            self.keeper.remove_model(key);
+        }
         // A pack stays open while its keeper knows it or somebody waits for it.
         let wanted: Vec<PathBuf> = (models.iter())
-            .map(|(_, model, _)| model.dir.join(dense::DIR).join(&model.kept.pack))
+            .map(|(_, model, _)| pack_of(&model.dir, &model.kept))
             .collect();
         let keeper = &self.keeper;
         self.packs.retain(|path, open| match open.key {
             Some(key) => keeper.head(key).is_some(),
-            None => wanted.contains(path),
+            None => open.failed.is_none() && wanted.contains(path),
         });
         let packs = &self.packs;
         self.by_key.retain(|_, path| packs.contains_key(path));

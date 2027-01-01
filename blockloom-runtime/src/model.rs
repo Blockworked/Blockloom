@@ -882,7 +882,14 @@ pub fn size_models(
     mut commands: Commands,
     scenes: Query<(Entity, &ModelScene), (With<RestPose>, Without<Sized>)>,
     children: Query<&Children>,
-    parts: Query<(Option<&bevy::camera::primitives::Aabb>, &GlobalTransform), With<Mesh3d>>,
+    parts: Query<
+        (
+            Option<&bevy::camera::primitives::Aabb>,
+            &GlobalTransform,
+            Has<bevy::mesh::skinning::SkinnedMesh>,
+        ),
+        With<Mesh3d>,
+    >,
     mut actors: Query<(&GlobalTransform, &mut crate::culling::LodGroup)>,
 ) {
     for (entity, scene) in &scenes {
@@ -892,9 +899,14 @@ pub fn size_models(
         let mut reach = 0.0f32;
         let mut known = true;
         for part in children.iter_descendants(entity) {
-            let Ok((bounds, place)) = parts.get(part) else {
+            let Ok((bounds, place, skinned)) = parts.get(part) else {
                 continue;
             };
+            // Its bones place it, and not its node.
+            if skinned {
+                reach = 0.0;
+                break;
+            }
             let Some(bounds) = bounds else {
                 known = false;
                 break;

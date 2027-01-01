@@ -131,8 +131,12 @@ pub struct Baked {
 pub struct Report {
     /// Triangles brought in.
     pub triangles: usize,
-    /// Triangles with no area, left out.
+    /// Triangles with no area on the grid, left out.
     pub flat: usize,
+    /// Those of them that nothing left stands for, and how far from it they
+    /// were at most, in the model's units.
+    pub lost: usize,
+    pub lost_error: f64,
     /// Triangles at the finest and the coarsest.
     pub finest: usize,
     pub coarsest: usize,
@@ -207,15 +211,14 @@ pub fn bake(
     let mut reach = 0.0f64;
     let mut uv_reach = 0.0f64;
     for part in &source.parts {
-        for p in &part.positions {
-            reach = reach.max(p.abs().max_element());
-        }
+        let far = |p: &DVec3| {
+            let moved = crate::edit::apply(strokes, *p, DVec3::Y).0;
+            moved.abs().max_element()
+        };
+        reach = reach.max(part.positions.par_iter().map(far).reduce(|| 0.0, f64::max));
         for uv in part.uvs.iter().chain(&part.uvs1) {
             uv_reach = uv_reach.max(uv[0].abs().max(uv[1].abs()) as f64);
         }
-    }
-    for stroke in strokes {
-        reach = reach.max(stroke.reach());
     }
     if !(reach.is_finite() && reach < 1e15 && uv_reach < 1e9) {
         return Err(refuse(
@@ -224,13 +227,14 @@ pub fn bake(
         ));
     }
     let lattice = Lattice::fitting(reach.max(1e-9), uv_reach.max(1e-9));
-    let faces = faces(source, strokes, &lattice);
+    let (faces, flat): (Vec<Face>, Vec<Face>) =
+        (faces(source, strokes, &lattice).into_par_iter()).partition(Face::solid);
     let mut report = Report {
         triangles: source.parts.iter().map(|p| p.triangles.len()).sum(),
         finest: faces.len(),
         ..Report::default()
     };
-    report.flat = report.triangles - faces.len();
+    report.flat = flat.len();
     if faces.is_empty() {
         return Err(refuse(
             "Every triangle is too small to have an area",
@@ -238,11 +242,14 @@ pub fn bake(
         ));
     }
 
+    (report.lost, report.lost_error) = lost(&faces, &flat);
+    report.lost_error *= lattice.size();
+    drop(flat);
     let (mut low, mut high) = (DVec3::MAX, DVec3::MIN);
     for corner in faces.iter().flat_map(|face| &face.corners) {
         (low, high) = (low.min(corner.place()), high.max(corner.place()));
     }
-    let error = two_to(((high - low).length() * SIZE).max(1.0).log2().floor() as i32);
+    let error = power_under(((high - low).length() * SIZE).max(1.0));
     let split = sections(&faces);
     report.sections = split.len();
     progress.all.store(split.len() + 1, Ordering::Relaxed);
@@ -311,7 +318,18 @@ pub fn bake(
         .map(|&id| all.clusters[id as usize].triangle_count())
         .sum();
     report.coarsest_error = (lattice.rounding())
-        + all.groups.iter().map(|g| g.error).fold(0.0, f64::max) * lattice.size();
+        + (all.groups.iter().map(|g| g.error).fold(0.0, f64::max) * lattice.size())
+            .max(report.lost_error);
+    let page: usize = (all.left.iter())
+        .map(|&id| &all.clusters[id as usize])
+        .map(|c| c.corners.len() * 40 + c.indices.len() * 2)
+        .sum();
+    if page > pack::MOST_PAGE as usize {
+        return Err(refuse(
+            "It can't be made simple enough to start with",
+            "split it into several models, or join its loose triangles",
+        ));
+    }
     Ok(Baked {
         lattice,
         clusters: all.clusters,
@@ -321,13 +339,79 @@ pub fn bake(
     })
 }
 
+/// Flat faces whose long side no other face has, and how far off they were.
+fn lost(faces: &[Face], flat: &[Face]) -> (usize, f64) {
+    const POINTS: i32 = 16;
+    let mut sides: HashMap<([i32; 3], [i32; 3]), bool> = HashMap::new();
+    let long = |face: &Face| {
+        let at = face.corners.map(|c| c.at);
+        let size = |(a, b): ([i32; 3], [i32; 3])| -> i64 {
+            (0..3).map(|i| (a[i] as i64 - b[i] as i64).pow(2)).sum()
+        };
+        let sides = [(at[0], at[1]), (at[1], at[2]), (at[2], at[0])];
+        let (a, b) = sides.into_iter().max_by_key(|s| size(*s)).expect("three");
+        (a.min(b), a.max(b))
+    };
+    for face in flat {
+        sides.insert(long(face), false);
+    }
+    if sides.is_empty() {
+        return (0, 0.0);
+    }
+    for face in faces {
+        for k in 0..3 {
+            let (a, b) = (face.corners[k].at, face.corners[(k + 1) % 3].at);
+            if let Some(known) = sides.get_mut(&(a.min(b), a.max(b))) {
+                *known = true;
+            }
+        }
+    }
+    sides.retain(|_, known| !*known);
+    if sides.is_empty() || faces.is_empty() {
+        return (0, 0.0);
+    }
+    let soup = Soup::of(faces.iter().map(|f| (f.material, f.corners)));
+    let near = Near::new(&soup);
+    let worst = (sides.par_iter())
+        .map(|((a, b), _)| {
+            let (a, b) = (a.map(|v| v as f64).into(), b.map(|v| v as f64).into());
+            let gap = DVec3::distance(a, b) / POINTS as f64;
+            // Between two of these points it can't be further by more than
+            // half the gap.
+            (0..=POINTS)
+                .map(|i| {
+                    near.nearest(a.lerp(b, i as f64 / POINTS as f64), 0)
+                        .1
+                        .sqrt()
+                })
+                .fold(0.0, f64::max)
+                + gap * 0.5
+        })
+        .reduce(|| 0.0, f64::max);
+    (sides.len(), worst)
+}
+
+/// The power of two at or under `value`, read off its bits: a logarithm may
+/// round another way on another machine.
+fn power_under(value: f64) -> f64 {
+    two_to((value.to_bits() >> 52 & 0x7ff) as i32 - 1023)
+}
+
 struct Face {
     material: u16,
     part: u32,
     corners: [Corner; 3],
 }
 
-/// The model on the grid, without faces that have no area there.
+impl Face {
+    /// Whether it has an area on the grid.
+    fn solid(&self) -> bool {
+        let [a, b, c] = self.corners.map(|c| c.place());
+        (b - a).cross(c - a) != DVec3::ZERO
+    }
+}
+
+/// The model on the grid.
 fn faces(source: &Source, strokes: &[Stroke], lattice: &Lattice) -> Vec<Face> {
     source
         .parts
@@ -372,14 +456,10 @@ fn faces(source: &Source, strokes: &[Stroke], lattice: &Lattice) -> Vec<Face> {
                     }
                 })
                 .collect();
-            part.triangles.iter().filter_map(move |t| {
-                let corners = t.map(|i| corners[i as usize]);
-                let [a, b, c] = corners.map(|c| c.place());
-                ((b - a).cross(c - a) != DVec3::ZERO).then_some(Face {
-                    material: part.material,
-                    part: n as u32,
-                    corners,
-                })
+            part.triangles.iter().map(move |t| Face {
+                material: part.material,
+                part: n as u32,
+                corners: t.map(|i| corners[i as usize]),
             })
         })
         .collect()
@@ -390,7 +470,9 @@ fn faces(source: &Source, strokes: &[Stroke], lattice: &Lattice) -> Vec<Face> {
 fn sections(faces: &[Face]) -> Vec<Vec<u32>> {
     let middle = |f: u32, axis: usize| {
         let c = &faces[f as usize].corners;
-        ((c[0].at[axis] as i64 + c[1].at[axis] as i64 + c[2].at[axis] as i64).div_euclid(3)) as i32
+        let sum = c[0].at[axis] as i64 + c[1].at[axis] as i64 + c[2].at[axis] as i64;
+        // The last code there is has one bit more than the splits below read.
+        sum.div_euclid(3).min((1 << 22) - 1) as i32
     };
     let mut out = Vec::new();
     let mut stack = vec![((0..faces.len() as u32).collect::<Vec<u32>>(), 22u32)];
@@ -738,8 +820,14 @@ pub(crate) fn simpler_clusters(
     let passes = |soup: &Soup, enough: usize| Near::new(soup).crossings(enough);
     let mut allowed = None;
     let mut crossed = false;
-    // Half first, then less of a change if that makes faces cross.
-    for share in [0.5, 0.625, 0.75] {
+    // Half first, then less of a change if that makes faces cross. Seams are
+    // crossed only when the group won't get simpler along them.
+    let ways = [false, true].map(|cross| [0.5, 0.625, 0.75].map(|share| (cross, share)));
+    let mut stuck = false;
+    for (cross, share) in ways.into_iter().flatten() {
+        if cross != stuck {
+            continue;
+        }
         let left = simplify::simplify(
             &fine,
             &holds,
@@ -748,10 +836,15 @@ pub(crate) fn simpler_clusters(
                 normals: settings.normals as f64,
                 textures: settings.textures as f64,
                 loose,
+                cross,
             },
         );
         if left.len() as f64 > all as f64 * WORTH {
-            break;
+            if cross {
+                break;
+            }
+            stuck = true;
+            continue;
         }
         let coarse = Soup::of(
             left.into_iter()
@@ -765,8 +858,8 @@ pub(crate) fn simpler_clusters(
             }
         }
         if !holds_still(&rim(&fine, &holds), &rim_in(&coarse, &fine, &holds)) {
-            debug_assert!(false, "a held edge moved");
-            return None;
+            debug_assert!(cross, "a held edge moved");
+            continue;
         }
         return Some(Simpler {
             apart: apart(&fine, &coarse),
@@ -884,6 +977,33 @@ pub struct Notes {
     pub notes: Vec<String>,
 }
 
+/// What its author should know about a bake.
+fn said(report: &Report, lattice: &Lattice) -> Vec<String> {
+    let mut out = Vec::new();
+    if lattice.uv_step > -8 {
+        out.push(
+            "Some of its texture coordinates are so far from nought that textures sit roughly \
+             everywhere: bring every one near the texture"
+                .into(),
+        );
+    }
+    if report.lost > 0 {
+        out.push(format!(
+            "{} faces are thinner than the grid and were left out, up to {:.3} from the rest: \
+             stand the model nearer to its own origin",
+            report.lost, report.lost_error
+        ));
+    }
+    if report.coarsest > 20_000 && report.coarsest * 4 > report.finest {
+        out.push(format!(
+            "Its coarsest level still has {} of its {} triangles, which always stay loaded: \
+             join its loose triangles and export it with smooth normals",
+            report.coarsest, report.finest
+        ));
+    }
+    out
+}
+
 /// Lays a bake out as a pack.
 pub fn pack(
     source: &Source,
@@ -990,7 +1110,9 @@ pub fn pack(
                 ..baked.report.clone()
             },
             kept: source.kept.clone(),
-            notes: source.notes.clone(),
+            notes: (source.notes.iter().cloned())
+                .chain(said(&baked.report, &baked.lattice))
+                .collect(),
         })
         .expect("plain data"),
     };
