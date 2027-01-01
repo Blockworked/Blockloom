@@ -82,7 +82,9 @@ a loop is.
   hardware clips it right, and depth is one over the tangent, sine or hyperbolic
   tangent of the distance: it sorts exactly. Light falls off with how far a
   ball of that size spreads, and a shadow is a straight way cut by the solids'
-  own planes. On a sphere each thing has a second sight, from behind, in the
+  own planes. Depth goes first, so only what shows is lit, and `shade.rs`
+  works out ahead which solids can come between each lamp and each thing, a
+  bit for each, and keeps that while nothing moves. On a sphere each thing has a second sight, from behind, in the
   far half of the depth range. Both are one actor.
 - `studio.rs` is the editor's eye. Handles, outlines and the pointer's ray are
   worked out about it and written back as a Transform.
@@ -99,7 +101,7 @@ solids that are drawn.
 | A block, hyperbolic | the squares of `tanh(half / radius)` add up to less than 0.98, or it has no corners |
 | A block, spherical | no more than a quarter of the way round from its middle |
 | Speed | 2000 m/s; a step that can't be followed stops short and says so |
-| Lights | the 16 that reach the eye most, each stopped by its 96 nearest solids |
+| Lights | the 16 that reach the eye most, each stopped by its 128 nearest solids |
 
 Approximate, and where: a walker's capsule stays upright by turning about its
 foot; a tumbling prop is a rigid body with one number for its inertia and flat
