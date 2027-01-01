@@ -7,7 +7,7 @@ use blockloom_core::physics::ContactPhase;
 use blockloom_core::physics::watch::{Ask, Cast, Load, Seen, Start, Test};
 use blockloom_core::project::Project;
 use blockloom_motion::direct::Body;
-use blockloom_motion::example::{Follows, Prop};
+use blockloom_motion::example::{Follows, Motion, Prop};
 use blockloom_motion::hold::Case;
 use blockloom_motion::{Recipe, Run, Stage, landings};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -117,6 +117,11 @@ pub(super) fn test(case: &Case) -> Test {
             spin: speed,
             ..Start::default()
         },
+        Follows::Slide | Follows::Spring => Start {
+            out: at,
+            run: speed,
+            ..Start::default()
+        },
     };
     Test {
         start: Some(start),
@@ -142,14 +147,21 @@ pub(super) fn run(seen: &Seen, follows: Follows) -> Run {
         values: match follows {
             Follows::Height => seen.places.iter().map(|p| p[1]).collect(),
             Follows::Turn => seen.turns.clone(),
+            Follows::Slide | Follows::Spring => seen.outs.clone(),
         },
         landings: match follows {
-            Follows::Height => landings(&touches, rate),
-            Follows::Turn => vec![],
+            Follows::Slide => vec![],
+            _ => landings(&touches, rate),
         },
         lost: seen.lost > 0,
         trouble: seen.trouble.clone(),
     }
+}
+
+/// The line a prop of this kind is watched along.
+pub(super) fn along(motion: &Motion) -> Option<[f32; 3]> {
+    let way = motion.way.unwrap_or_default().map(|v| v as f32);
+    matches!(motion.follows, Follows::Slide | Follows::Spring).then_some(way)
 }
 
 pub(super) fn body(seen: &Seen) -> Body {
@@ -162,6 +174,8 @@ pub(super) fn body(seen: &Seen) -> Body {
         load_arm: f.load_arm.into(),
         load_lean: f.load_lean.into(),
         gravity: f.gravity.into(),
+        along: f.along.into(),
+        press: f.press.into(),
     }
 }
 
@@ -169,8 +183,7 @@ pub(super) fn body(seen: &Seen) -> Body {
 pub(super) struct Game<'a> {
     pub player: &'a mut Player,
     pub project: &'a Project,
-    pub prop: &'a Prop,
-    pub follows: Follows,
+    pub motion: &'a Motion,
     pub tests: Vec<Test>,
 }
 
@@ -180,8 +193,9 @@ impl Game<'_> {
             return Ok(Cast::default());
         }
         let mut project = self.project.clone();
-        let puts = fields::put(&mut project, self.prop, self.follows, recipe)?;
-        let own = fields::actor(&project, self.prop)?.clone();
+        let (prop, follows) = (&self.motion.prop, self.motion.follows);
+        let puts = fields::put(&mut project, prop, follows, recipe)?;
+        let own = fields::actor(&project, prop)?.clone();
         Ok(Cast {
             actors: vec![own],
             physics: puts
@@ -194,7 +208,8 @@ impl Game<'_> {
     pub fn seen(&mut self, recipes: &[Recipe]) -> Result<Vec<Vec<Seen>>, String> {
         let casts: Result<_, String> = recipes.iter().map(|r| self.cast(r)).collect();
         self.player.ask(&Ask {
-            actor: self.prop.actor.clone(),
+            actor: self.motion.prop.actor.clone(),
+            along: along(self.motion),
             casts: casts?,
             tests: self.tests.clone(),
         })
@@ -204,7 +219,7 @@ impl Game<'_> {
 impl Stage for Game<'_> {
     fn play(&mut self, recipes: &[Recipe]) -> Result<Vec<Vec<Run>>, String> {
         let seen = self.seen(recipes)?;
-        let follows = self.follows;
+        let follows = self.motion.follows;
         Ok(seen
             .iter()
             .map(|all| all.iter().map(|one| run(one, follows)).collect())

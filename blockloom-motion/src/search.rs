@@ -160,6 +160,10 @@ impl Tried {
     }
 }
 
+/// How much farther off, in times what still passes, a simpler answer may be
+/// and still be as good.
+const SIMPLER: f64 = 0.1;
+
 /// How far off a recipe is, number by number and trial by trial.
 type Off = (Vec<f64>, Vec<Against>);
 
@@ -394,6 +398,39 @@ impl Search<'_> {
         Ok(best)
     }
 
+    /// How something comes back from a hit jumps with how exactly it was met,
+    /// so next to one that passes there can be a much better one with no slope
+    /// that leads there. Goes through all bounces around it in small steps.
+    fn comb(&mut self, best: Tried) -> Result<Tried, String> {
+        let hits = |c: &Case| c.landed.as_ref().is_some_and(|l| !l.is_empty());
+        let n = self.sought.iter().position(|(q, _)| *q == Quantity::Bounce);
+        let Some(n) = n.filter(|_| best.worst() > ENOUGH) else {
+            return Ok(best);
+        };
+        if !self.job.follows.held() || !self.job.learn.iter().any(hits) {
+            return Ok(best);
+        }
+        let mut best = best;
+        for (wide, count) in [(0.15, 15), (0.02, 4)] {
+            let all = (-count..=count).filter(|k| *k != 0).map(|k| {
+                let mut at = best.at.clone();
+                at[n] = (at[n] + wide * f64::from(k) / f64::from(count)).clamp(0.0, 1.0);
+                at
+            });
+            let mut all = self.try_all(all.collect())?;
+            all.sort_by(|a, b| a.sum().total_cmp(&b.sum()));
+            all.truncate(3);
+            for one in all {
+                let one = self.down(one, Some(n), 2)?;
+                if one.beats(&best) {
+                    best = one;
+                }
+            }
+            best = self.down(best, None, 2)?;
+        }
+        Ok(best)
+    }
+
     /// Looks all over, and goes downhill from the best three that are apart.
     fn wide(&mut self, mut seeds: Vec<Tried>, others: &mut Vec<Tried>) -> Result<Tried, String> {
         let wide = self.sought.len();
@@ -620,27 +657,59 @@ pub fn find(
         .is_some_and(|r| r.bears() && r.worst() <= ENOUGH);
     let mut others: Vec<Tried> = vec![];
     // Most of the time a few steps downhill from there are all it takes.
-    let near = match read.clone().filter(|_| !enough) {
+    let mut near = match read.clone().filter(|_| !enough) {
         Some(read) if !job.always => Some(search.down(read, None, 5)?).filter(Tried::bears),
         _ => None,
     };
-    let best = if let (true, false, Some(read)) = (enough, job.always, read) {
+    // One that passes may still have a better one right beside it, and a trial
+    // it never saw asks more of it than these do.
+    if let Some(one) = near.take_if(|n| n.worst() > ENOUGH) {
+        near = Some(search.down(one, None, 10)?);
+    }
+    let searched = !enough || job.always;
+    let mut best = if let (false, Some(read)) = (searched, read) {
         read
     } else {
-        let best = match near {
+        match near {
             Some(near) => near,
-            None => search.wide(seeds, &mut others)?,
-        };
+            None => search.wide(seeds.clone(), &mut others)?,
+        }
+    };
+    if searched {
+        best = search.comb(best)?;
+    }
+    // Where a simpler answer does as well, that is the one: to leave it as it
+    // is, then what its author tried, then what was read off.
+    let well = best.worst() + SIMPLER;
+    let simple = |one: &Tried| best.bears() && one.bears() && one.worst() <= well;
+    let pick = seeds.iter().position(simple).filter(|_| !job.always);
+    if searched {
+        // And a setting that can stay as it is does.
+        for n in 0..search.sought.len() {
+            let Some(own) = job.now.get(&search.sought[n].0) else {
+                continue;
+            };
+            let mut at = best.at.clone();
+            at[n] = to(search.sought[n].1, *own);
+            if best.bears() && far(&at, &best.at) > 1e-9 {
+                let one = search.try_all(vec![at])?.swap_remove(0);
+                if one.bears() && one.worst() <= well {
+                    best = one;
+                }
+            }
+        }
         out.candidates.push(Candidate {
             id: "fitted".into(),
             from: Origin::Fitted,
             recipe: neat(search.recipe(&best.at)),
             ..Candidate::default()
         });
-        best
-    };
+    }
+    if let Some(n) = pick {
+        best = seeds[n].clone();
+    }
     out.looked = search.plays;
-    out.pick = out.candidates.len() - 1;
+    out.pick = pick.unwrap_or(out.candidates.len() - 1);
     for (n, (q, reach)) in search.sought.iter().enumerate() {
         let edge = best.at[n] < 0.005 || best.at[n] > 0.995;
         // Nothing at all is a value like any other for those that can be 0.

@@ -25,6 +25,16 @@ pub const SOLID: [&str; 14] = [
     "Room",
 ];
 
+/// How long a spring is where the two things it joins stand in their scene.
+pub fn stretch(actors: &[Actor], actor: &str, spec: &super::joints::ConstraintSpec) -> f32 {
+    let places = super::ownership::actor_worlds(actors);
+    let at = |id: &str, spot: [f32; 3]| {
+        let own = places.get(id);
+        own.map_or(glam::Vec3::from(spot), |w| w.transform_point3(spot.into()))
+    };
+    at(actor, spec.anchor).distance(at(&spec.target, spec.connected_anchor))
+}
+
 /// How a prop is let go, in place of how the scene has it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,6 +47,22 @@ pub struct Start {
     pub speed: [f32; 3],
     /// Degrees a second about its hinge.
     pub spin: f32,
+    /// How far out it is along the way it is watched, and how fast it goes
+    /// that way a second.
+    pub out: f32,
+    pub run: f32,
+    /// A push in the first step.
+    pub push: Option<Push>,
+}
+
+/// A push of a known strength, the way the prop would move: round its hinge,
+/// along the way it is watched, or up.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Push {
+    /// Newton seconds.
+    pub by: f32,
+    /// Where on the prop, in its own frame.
+    pub at: [f32; 3],
 }
 
 /// A known weight hung on a prop.
@@ -73,6 +99,9 @@ pub struct Cast {
 #[serde(default)]
 pub struct Ask {
     pub actor: String,
+    /// Watches how far it goes along a line, this way in the world. All zeros
+    /// is the way its slider or spring lets it go, or to the right.
+    pub along: Option<[f32; 3]>,
     pub casts: Vec<Cast>,
     pub tests: Vec<Test>,
 }
@@ -102,6 +131,10 @@ pub struct Facts {
     pub load_lean: f32,
     /// What pulls it down, without its own gravity scale.
     pub gravity: f32,
+    /// How much of that pulls it along the way it is watched, and how much
+    /// goes across it.
+    pub along: f32,
+    pub press: f32,
 }
 
 /// One go of it.
@@ -116,6 +149,10 @@ pub struct Seen {
     pub places: Vec<[f32; 3]>,
     /// How far it was turned about its hinge, degrees.
     pub turns: Vec<f32>,
+    /// The way it was watched along, and how far out that way it was from
+    /// where it stands in the scene.
+    pub way: [f32; 3],
+    pub outs: Vec<f32>,
     /// Its speed before the first step.
     pub speed: [f32; 3],
     pub spin: f32,

@@ -85,6 +85,8 @@ pub struct Match {
     pub notes: Vec<String>,
     /// A trial that would tell the candidates apart.
     pub ask: Option<crate::suggest::Ask>,
+    /// What those candidates do when something new happens to them.
+    pub probe: Option<crate::suggest::Probe>,
     /// Seconds it took.
     pub took: f64,
 }
@@ -185,11 +187,28 @@ fn notes(motion: &Motion, found: &Found, out: &mut Vec<String>) {
             range.hi
         ));
     }
+    if !found.picked().is_some_and(Candidate::bears) {
+        let all = motion.follows.quantities().iter().map(|(q, _)| *q);
+        let off: Vec<&str> = all
+            .filter(|q| !motion.range(*q).on)
+            .map(Quantity::name)
+            .collect();
+        if let Some((last, rest)) = off.split_last() {
+            let names = match rest.is_empty() {
+                true => (*last).to_string(),
+                false => format!("{} and {last}", rest.join(", ")),
+            };
+            out.push(format!(
+                "{names} stayed as they are, as nobody asked to look for them: switch on what may be different"
+            ));
+        }
+    }
     let heavy = motion.range(Quantity::Mass).on;
     let loaded = motion.trials.iter().any(|t| !t.off && t.load.is_some());
     if heavy && !loaded {
         out.push(
-            "How heavy it is can't be seen without a known weight hung on it in one trial".into(),
+            "How heavy it is can't be seen without something of known weight on it in one trial"
+                .into(),
         );
     }
 }

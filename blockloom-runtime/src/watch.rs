@@ -8,7 +8,9 @@
 use crate::engine::{Engine, PhysicsPose, PrevPose};
 use bevy::prelude::*;
 use blockloom_core::physics::joints::{ConstraintKind, ConstraintPlan, ConstraintSpec};
-use blockloom_core::physics::watch::{Ask, Cast, Facts, Load, SOLID, Seen, Start, Test, Touch};
+use blockloom_core::physics::watch::{
+    Ask, Cast, Facts, Load, Push, SOLID, Seen, Start, Test, Touch,
+};
 use blockloom_core::physics::{
     BodyType, ContactKind, ContactPhase, MassSource, PhysicsPlan, RigidbodySpec,
 };
@@ -84,7 +86,7 @@ pub fn watch(project: &Project, dir: Option<&Path>, ask: &Ask) -> Vec<Vec<Seen>>
                     // A running game keeps its bodies by thread, so each go
                     // has a thread that nothing ran on before.
                     let seen = std::thread::scope(|own| {
-                        let go = || one(project, dir, &ask.actor, cast, test);
+                        let go = || one(project, dir, ask, cast, test);
                         std::thread::Builder::new()
                             .stack_size(16 << 20)
                             .spawn_scoped(own, go)
@@ -153,11 +155,26 @@ fn look(engine: NonSend<Engine>, mut look: ResMut<Look>, places: Query<&PhysicsP
     }
 }
 
-/// The hinge a prop turns about, if it has one that is on.
-fn hinge(actor: &Actor) -> Option<(String, &ConstraintSpec)> {
+/// The joint a prop turns or slides by, if it has one that is on.
+fn joint<'a>(actor: &'a Actor, kinds: &[ConstraintKind]) -> Option<(String, &'a ConstraintSpec)> {
     let mut all = actor.components.constraints().enumerate();
-    all.find(|(_, c)| c.enabled && c.kind == ConstraintKind::Hinge)
+    all.find(|(_, c)| c.enabled && kinds.contains(&c.kind))
         .map(|(n, c)| (c.handle(n), c))
+}
+
+/// Which way a slider or a spring lets a prop go, in the world.
+fn outward(plan: &ConstraintPlan, at: &Transform, other: Option<Transform>, mode: Mode) -> Vec3 {
+    if plan.spec.kind == ConstraintKind::Spring {
+        let own = *at * Vec3::from(plan.frames.position_a);
+        let other = other.unwrap_or_default() * Vec3::from(plan.frames.position_b);
+        return (own - other).normalize_or(Vec3::Y);
+    }
+    let way = at.rotation * Quat::from_array(plan.frames.rotation_a) * Vec3::X;
+    match mode {
+        Mode::ThreeD => way,
+        Mode::TwoD => way.truncate().extend(0.0),
+    }
+    .normalize_or(Vec3::X)
 }
 
 /// Leaves only what physics acts on.
@@ -224,10 +241,11 @@ fn axis(plan: &ConstraintPlan, at: &Transform, mode: Mode) -> (Vec3, Vec3) {
 fn one(
     project: &Project,
     dir: Option<&Path>,
-    id: &str,
+    ask: &Ask,
     cast: &Cast,
     test: &Test,
 ) -> Result<Seen, String> {
+    let id = ask.actor.as_str();
     let mut project = project.clone();
     // It keeps its hands off the game's own saves.
     project.id = Project::starter("Watch", project.world.mode).id;
@@ -262,14 +280,17 @@ fn one(
         hang(&mut project, &prop, load)?;
     }
     crate::machines::trial::shapes(&project, dir)?;
-    let handle = hinge(&prop).map(|(handle, _)| handle);
+    let slides = [ConstraintKind::Slider, ConstraintKind::Spring];
+    let handle = joint(&prop, &[ConstraintKind::Hinge]).map(|(handle, _)| handle);
+    let sledge = joint(&prop, &slides).map(|(handle, _)| handle);
     let gravity = Vec3::from(project.world.gravity);
     let plan = PhysicsPlan::build(&project.actors, mode, &project.physics);
-    let joint = plan
-        .constraints
-        .iter()
-        .find(|c| c.actor == id && Some(&c.handle) == handle.as_ref())
-        .cloned();
+    let planned = |handle: &Option<String>| {
+        let mut all = plan.constraints.iter();
+        all.find(|c| c.actor == id && Some(&c.handle) == handle.as_ref())
+            .cloned()
+    };
+    let (joint, sledge) = (planned(&handle), planned(&sledge));
 
     blockloom_core::value::register_blockloom_operators();
     let (_tx, rx) = std::sync::mpsc::channel();
@@ -295,11 +316,23 @@ fn one(
     let rest = app.world().get::<Transform>(own).copied();
     let rest = rest.ok_or("The world came up without it")?;
     let line = joint.as_ref().map(|joint| axis(joint, &rest, mode));
+    let way = ask.along.map(|way| match sledge.as_ref() {
+        _ if Vec3::from(way).length() > 1e-6 => Vec3::from(way).normalize(),
+        Some(plan) => {
+            let other = plan.target.as_deref().and_then(|id| entity(&app, id));
+            let other = other.and_then(|e| app.world().get::<Transform>(e).copied());
+            outward(plan, &rest, other, mode)
+        }
+        None => Vec3::X,
+    });
     if let Some(start) = &test.start {
         let bodies = [Some(own), entity(&app, LOAD)];
         let lift = start.height.map_or(0.0, |h| h - rest.translation.y);
         for body in bodies.into_iter().flatten() {
-            let_go(&mut app, body, start, lift, line, mode);
+            let_go(&mut app, body, start, lift, (line, way), mode);
+        }
+        if let Some(push) = &start.push {
+            shove(&mut app, own, push, line, way);
         }
     }
     {
@@ -312,6 +345,9 @@ fn one(
             let turn = test.start.map_or(0.0, |s| s.turn);
             look.seen.turns.push(turn);
         }
+        if let Some(way) = way {
+            look.seen.way = way.to_array();
+        }
     }
     app.add_systems(FixedPostUpdate, look.after(crate::record::record));
     // A world that stands still must not keep anybody waiting.
@@ -321,8 +357,14 @@ fn one(
             break;
         }
     }
-    let facts = facts(&app, own, line, &rest, gravity, test.load.as_ref());
+    let mut facts = facts(&app, own, line, &rest, gravity, test.load.as_ref());
     let mut seen = std::mem::take(&mut app.world_mut().resource_mut::<Look>().seen);
+    if let Some(way) = way {
+        facts.along = gravity.dot(way);
+        facts.press = gravity.reject_from_normalized(way).length();
+        let out = |at: &[f32; 3]| (Vec3::from(*at) - rest.translation).dot(way);
+        seen.outs = seen.places.iter().map(out).collect();
+    }
     seen.facts = facts;
     if seen.ticks < test.ticks {
         return Err(format!(
@@ -338,7 +380,7 @@ fn let_go(
     body: Entity,
     start: &Start,
     lift: f32,
-    line: Option<(Vec3, Vec3)>,
+    (line, way): (Option<(Vec3, Vec3)>, Option<Vec3>),
     mode: Mode,
 ) {
     let Some(mut at) = app.world().get::<Transform>(body).copied() else {
@@ -351,6 +393,10 @@ fn let_go(
         at.rotation = (turn * at.rotation).normalize();
         spin = way * start.spin.to_radians();
         speed += spin.cross(at.translation - spot);
+    }
+    if let Some(way) = way {
+        at.translation += way * start.out;
+        speed += way * start.run;
     }
     at.translation.y += lift;
     let mut entity = app.world_mut().entity_mut(body);
@@ -388,6 +434,40 @@ fn speed(app: &App, body: Entity, line: Option<(Vec3, Vec3)>) -> ([f32; 3], f32)
     };
     let spin = line.map_or(0.0, |(_, way)| angular.dot(way).to_degrees());
     (linear.to_array(), spin)
+}
+
+/// Gives the prop a push that the next step takes in.
+fn shove(app: &mut App, body: Entity, push: &Push, line: Option<(Vec3, Vec3)>, way: Option<Vec3>) {
+    let Some(at) = app.world().get::<Transform>(body).copied() else {
+        return;
+    };
+    let middle = middle(app, body).unwrap_or_default();
+    let out = at.rotation * (Vec3::from(push.at) - middle);
+    let toward = match line {
+        Some((spot, axis)) => axis.cross(at * Vec3::from(push.at) - spot),
+        None => way.unwrap_or(Vec3::Y),
+    };
+    let by = toward.normalize_or_zero() * push.by;
+    let turn = out.cross(by);
+    let mut entity = app.world_mut().entity_mut(body);
+    if let Some(mut own) = entity.get_mut::<bevy_rapier3d::prelude::ExternalImpulse>() {
+        own.impulse += by;
+        own.torque_impulse += turn;
+    }
+    if let Some(mut own) = entity.get_mut::<bevy_rapier2d::prelude::ExternalImpulse>() {
+        own.impulse += by.truncate();
+        own.torque_impulse += turn.z;
+    }
+}
+
+/// Where a body balances, in its own frame.
+fn middle(app: &App, body: Entity) -> Option<Vec3> {
+    let world = app.world();
+    let three = world.get::<bevy_rapier3d::prelude::ReadMassProperties>(body);
+    let two = world.get::<bevy_rapier2d::prelude::ReadMassProperties>(body);
+    three
+        .map(|m| m.get().local_center_of_mass)
+        .or_else(|| two.map(|m| m.get().local_center_of_mass.extend(0.0)))
 }
 
 /// How far something hangs from a line, and how far off straight down.
@@ -541,6 +621,7 @@ mod tests {
     fn ask(actor: &str, tests: Vec<Test>) -> Ask {
         Ask {
             actor: actor.into(),
+            along: None,
             casts: vec![Cast::default()],
             tests,
         }
@@ -628,6 +709,102 @@ mod tests {
             "{:?}",
             loaded.facts
         );
+    }
+
+    #[test]
+    fn a_slide_is_seen_along_its_way_until_it_stops() {
+        let (mut project, _) = yard();
+        let crate_ = slab([0.4, 0.4, 0.4]);
+        let id = block(&mut project, "Crate", crate_, [-2.0, 0.2, 0.0]);
+        let library = project.physics.materials.clone();
+        let scene = project.active_scene_mut();
+        scene
+            .set_rigidbody(&id, RigidbodySpec::default(), &library)
+            .unwrap();
+        let test = Test {
+            start: Some(Start {
+                run: 3.0,
+                ..Start::default()
+            }),
+            ticks: 120,
+            ..Test::default()
+        };
+        let ask = Ask {
+            along: Some([1.0, 0.0, 0.0]),
+            ..ask(&id, vec![test])
+        };
+        let all = watch(&project, None, &ask);
+        let seen = &all[0][0];
+        assert_eq!(seen.trouble, None);
+        let last = *seen.outs.last().unwrap();
+        // Half of 3 squared over 0.6 of gravity.
+        assert!((last - 0.765).abs() < 0.06, "{last}");
+        assert!((seen.outs[100] - last).abs() < 1e-3);
+        assert!((seen.facts.press - 9.81).abs() < 0.01 && seen.facts.along.abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_mount_bounces_on_its_slider_and_a_push_moves_it() {
+        let (mut project, _) = yard();
+        let id = block(
+            &mut project,
+            "Mount",
+            slab([0.3, 0.3, 0.3]),
+            [5.0, 2.0, 0.0],
+        );
+        let library = project.physics.materials.clone();
+        let scene = project.active_scene_mut();
+        let body = RigidbodySpec {
+            mass: MassSource::Explicit { mass: 2.0 },
+            ..RigidbodySpec::default()
+        };
+        scene.set_rigidbody(&id, body, &library).unwrap();
+        let slider = ConstraintSpec {
+            kind: ConstraintKind::Slider,
+            axis: [0.0, 1.0, 0.0],
+            motor: Motor {
+                mode: MotorMode::Position,
+                stiffness: 200.0,
+                damping: 1.0,
+                ..Motor::default()
+            },
+            ..ConstraintSpec::default()
+        };
+        scene.add_constraint(&id, slider, &library).unwrap();
+        let go = |start| Test {
+            start: Some(start),
+            ticks: 90,
+            ..Test::default()
+        };
+        let pulled = go(Start {
+            out: 0.1,
+            ..Start::default()
+        });
+        let pushed = go(Start {
+            push: Some(Push {
+                by: 2.0,
+                at: [0.0; 3],
+            }),
+            ..Start::default()
+        });
+        let ask = Ask {
+            along: Some([0.0; 3]),
+            ..ask(&id, vec![pulled, pushed])
+        };
+        let all = watch(&project, None, &ask);
+        let [pulled, pushed] = &all[0][..] else {
+            panic!("{all:?}")
+        };
+        assert_eq!(pulled.trouble, None);
+        assert!((pulled.outs[0] - 0.1).abs() < 1e-5, "{}", pulled.outs[0]);
+        assert!((pulled.way[1] - 1.0).abs() < 1e-4, "{:?}", pulled.way);
+        // It hangs 10 cm lower, and swings about that in 0.63 s.
+        let low = (0..40).min_by(|a, b| pulled.outs[*a].total_cmp(&pulled.outs[*b]));
+        assert!((low.unwrap() as i32 - 19).abs() <= 1, "{low:?}");
+        assert!((pulled.facts.along + 9.81).abs() < 0.01);
+        // 2 Ns on 2 kg is a metre a second.
+        let first = (pushed.outs[2] - pushed.outs[0]) * 30.0;
+        assert!((first - 0.8).abs() < 0.25, "{first}");
     }
 
     #[test]

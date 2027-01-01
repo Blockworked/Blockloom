@@ -6,16 +6,28 @@ use blockloom_core::private;
 use blockloom_motion::example::{
     FORMAT, Follows, Made, Motion, Source, TRACK, Touches, Track, Unit,
 };
+use blockloom_motion::film::Seen;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// What a match is saved as, beside its example.
 const MATCH: &str = "blockmatch";
+/// What following a mark through a clip came to is saved as.
+const SEEN: &str = "blockseen";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(super) fn hash(bytes: &[u8]) -> String {
     let all = Sha256::digest(bytes);
     all.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The same of a file that may be too large to hold.
+pub(super) fn hash_file(file: &Path) -> Result<String, String> {
+    let mut sum = Sha256::new();
+    let mut file = std::fs::File::open(file).map_err(|e| e.to_string())?;
+    std::io::copy(&mut file, &mut sum).map_err(|e| e.to_string())?;
+    let all = sum.finalize();
+    Ok(all.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The folder an example is in, under the project.
@@ -72,6 +84,23 @@ pub(super) fn track(dir: &Path, path: &str, source: &Source) -> Result<Track, St
     Track::parse(&text)
 }
 
+/// Keeps where a mark was followed to, the same way.
+pub(super) fn keep_seen(dir: &Path, path: &str, seen: &Seen) -> Result<Source, String> {
+    let text = serde_json::to_string(seen).map_err(|e| e.to_string())?;
+    let sha256 = hash(text.as_bytes());
+    let file = format!("{}.{SEEN}", &sha256[..16]);
+    write(dir, &format!("{}/{file}", folder(path)?), text)?;
+    Ok(Source { file, sha256 })
+}
+
+pub(super) fn seen(dir: &Path, path: &str, source: &Source) -> Option<Seen> {
+    if source.file.contains(['/', '\\']) {
+        return None;
+    }
+    let text = private::text(dir, &format!("{}/{}", folder(path).ok()?, source.file)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 fn match_file(path: &str) -> String {
     format!("{}{MATCH}", path.strip_suffix(EXTENSION).unwrap_or(path))
 }
@@ -100,16 +129,26 @@ pub(super) fn tidy(dir: &Path) {
         let (Ok(motion), Ok(folder)) = (open(dir, &path), folder(&path)) else {
             continue;
         };
+        let films: Vec<_> = motion.clips.iter().map(|c| &c.film).collect();
+        super::clip::tidy(&dir.join(folder), &films);
         let files = std::fs::read_dir(dir.join(folder));
         for file in files.into_iter().flatten().flatten() {
             let name = file.file_name().to_string_lossy().into_owned();
-            let used = motion.trials.iter().any(|t| t.track.file == name);
-            if used || !name.ends_with(&format!(".{TRACK}")) {
+            let tracks = motion.trials.iter().map(|t| &t.track.file);
+            let seen = motion
+                .clips
+                .iter()
+                .filter_map(|c| Some(&c.seen.as_ref()?.file));
+            let used = tracks.chain(seen).any(|own| *own == name);
+            let kind = [TRACK, SEEN]
+                .into_iter()
+                .find(|kind| name.ends_with(&format!(".{kind}")));
+            let Some(kind) = kind.filter(|_| !used) else {
                 continue;
-            }
+            };
             // Its name says what is in it. Any other file is somebody's own.
             let own = std::fs::read(file.path()).map(|bytes| hash(&bytes));
-            if own.is_ok_and(|h| name == format!("{}.{TRACK}", &h[..16]))
+            if own.is_ok_and(|h| name == format!("{}.{kind}", &h[..16]))
                 && let Err(e) = std::fs::remove_file(file.path())
             {
                 tracing::warn!("Couldn't tidy {}: {e}", file.path().display());
@@ -153,7 +192,10 @@ pub(super) fn bring(file: &Path, follows: Follows, wish: &Wish) -> Result<(Strin
         table(&text, follows, wish.rate).map_err(bad)?
     };
     if track.follows != follows {
-        return Err(bad("it is of the other kind, height or turn".into()));
+        return Err(bad(
+            "it says something else than height, turn or way out, whichever this example is about"
+                .into(),
+        ));
     }
     // What the file says of itself stands.
     track.rate = track.rate.or(wish.rate);
@@ -185,8 +227,11 @@ fn unit(word: &str) -> Result<Unit, String> {
     })
 }
 
-/// A table with a heading: `time` in seconds or `frame`, then `height` or
-/// `turn`, and `landed` with a 1 where it did, a 0 where it didn't and
+/// From a time or a frame to an instant of the track.
+type Instants = Box<dyn Fn(f64) -> Result<u32, String>>;
+
+/// A table with a heading: `time` in seconds or `frame`, then `height`,
+/// `turn` or `out`, and `landed` with a 1 where it did, a 0 where it didn't and
 /// nothing where nobody looked. Lines that begin with # say what it is:
 /// `# rate: 60`, `# steps: 60`, `# unit: metres`, `# fuzz: 0.001`, `# capped`.
 fn table(text: &str, follows: Follows, rate: Option<f64>) -> Result<Track, String> {
@@ -237,15 +282,17 @@ fn table(text: &str, follows: Follows, rate: Option<f64>) -> Result<Track, Strin
     let value = match follows {
         Follows::Height => at(&["height", "y", "value"]),
         Follows::Turn => at(&["turn", "angle", "value"]),
+        Follows::Slide | Follows::Spring => at(&["out", "distance", "x", "value"]),
     };
     let value = value.ok_or(match follows {
         Follows::Height => "it has no column called height",
         Follows::Turn => "it has no column called turn",
+        Follows::Slide | Follows::Spring => "it has no column called out",
     })?;
     let when = frame
         .or(time)
         .ok_or("it has no column called time or frame")?;
-    let landed = at(&["landed", "landing", "land"]);
+    let landed = at(&["landed", "landing", "land", "hit"]);
     let mut rows = Vec::new();
     for line in lines {
         let cells: Vec<&str> = line.split(mark).collect();
@@ -260,7 +307,7 @@ fn table(text: &str, follows: Follows, rate: Option<f64>) -> Result<Track, Strin
     if rows.len() < 2 {
         return Err("it has fewer than two lines of numbers".into());
     }
-    let (first, instant): (f64, Box<dyn Fn(f64) -> Result<u32, String>>) = (
+    let (first, instant): (f64, Instants) = (
         rows[0].0,
         if frame.is_some() {
             Box::new(|v: f64| Ok(v.round() as u32))

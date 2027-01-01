@@ -1047,6 +1047,19 @@ impl Backend {
                 arg(&args, "role")?,
                 arg(&args, "about")?,
             ),
+            "add_motion_clip" => commands::motions::add_clip(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                &arg::<String>(&args, "source")?,
+            ),
+            "follow_motion_clip" => commands::motions::follow_clip(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                &arg::<String>(&args, "clip")?,
+                arg(&args, "role")?,
+            ),
             "match_motion" => commands::motions::match_it(
                 state,
                 app,

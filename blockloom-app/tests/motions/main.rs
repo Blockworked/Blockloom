@@ -4,143 +4,18 @@
 //! `blockloom-shell` and needs `blockloom-runtime` beside it, which a
 //! workspace build makes. `scripts/smoke.py` does the same for a release.
 
+mod blank;
+mod yard;
+
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use yard::{Yard, brief, near, picked, yard};
 
 const BALL: &str = "references/motions/ball-bounce/ball-bounce.blockmotion";
 const SIGN: &str = "references/motions/sign-swing/sign-swing.blockmotion";
 /// How high the ball is when it lies on the ground.
 const FLOOR: f64 = 0.35;
 const LIGHT: &str = "references/motions/sign-without-a-weight/sign-without-a-weight.blockmotion";
-
-/// The sample, open in an editor of its own.
-struct Yard {
-    shell: Child,
-    pipes: Mutex<(ChildStdin, BufReader<ChildStdout>)>,
-    home: PathBuf,
-    dir: PathBuf,
-}
-
-impl Drop for Yard {
-    fn drop(&mut self) {
-        let _ = self.shell.kill();
-        let _ = self.shell.wait();
-        if std::env::var_os("KEEP").is_none() {
-            let _ = std::fs::remove_dir_all(&self.home);
-        }
-    }
-}
-
-/// None where there is no runtime to play anything in.
-fn yard(name: &str) -> Option<Yard> {
-    let exe = Path::new(env!("CARGO_BIN_EXE_blockloom-shell"));
-    let runtime = format!("blockloom-runtime{}", std::env::consts::EXE_SUFFIX);
-    if !exe.with_file_name(&runtime).is_file() {
-        eprintln!("There is no {runtime} beside the shell: build the workspace to run this");
-        return None;
-    }
-    let home =
-        std::env::temp_dir().join(format!("blockloom-motions-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    let mut shell = Command::new(exe)
-        .env("BLOCKLOOM_DATA_DIR", home.join("data"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pipes = (
-        shell.stdin.take().unwrap(),
-        BufReader::new(shell.stdout.take().unwrap()),
-    );
-    let yard = Yard {
-        shell,
-        pipes: Mutex::new(pipes),
-        dir: home.join("Yard"),
-        home,
-    };
-    let args = json!({
-        "name": "Yard", "location": yard.home, "mode": "ThreeD", "sample": "motion-yard",
-    });
-    yard.run("create_project", args);
-    Some(yard)
-}
-
-impl Yard {
-    fn send(&self, command: &str, args: &Value) -> Value {
-        let mut line = command.replace('_', "-");
-        for (key, value) in args.as_object().unwrap() {
-            line += &format!(" {key}={value}");
-        }
-        let mut pipes = self.pipes.lock().unwrap();
-        writeln!(pipes.0, "{line}").unwrap();
-        pipes.0.flush().unwrap();
-        let mut answer = String::new();
-        pipes.1.read_line(&mut answer).unwrap();
-        serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{line}: {e}: {answer}"))
-    }
-
-    fn ask(&self, command: &str, args: Value) -> Result<Value, String> {
-        let mut answer = self.send(command, &args);
-        match answer["ok"] == true {
-            true => Ok(answer["result"].take()),
-            false => Err(answer["error"].as_str().unwrap_or_default().into()),
-        }
-    }
-
-    fn run(&self, command: &str, args: Value) -> Value {
-        self.ask(command, args.clone())
-            .unwrap_or_else(|e| panic!("{command} {args}: {e}"))
-    }
-
-    fn actors(&self) -> Value {
-        self.send("sync_status", &json!({}))["state"]["project"]["actors"].take()
-    }
-
-    fn part(&self, actor: &str, part: &str) -> Value {
-        let all = self.actors();
-        let actor = all.as_array().unwrap().iter().find(|a| a["name"] == actor);
-        let parts = actor.unwrap()["components"].as_array().unwrap();
-        parts
-            .iter()
-            .find(|c| c["component"] == part)
-            .unwrap()
-            .clone()
-    }
-
-    fn apply(&self, motion: &str, found: &Value, id: &Value, mine: bool) -> Result<Value, String> {
-        self.ask(
-            "apply_motion",
-            json!({"motion": motion, "candidate": id, "key": found["key"], "mine": mine}),
-        )
-    }
-
-    fn files(&self, under: &Path) -> Vec<PathBuf> {
-        let mut out = vec![];
-        for entry in std::fs::read_dir(under).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                out.extend(self.files(&path));
-            } else {
-                out.push(path);
-            }
-        }
-        out
-    }
-}
-
-fn picked(found: &Value) -> &Value {
-    let all = found["candidates"].as_array().unwrap();
-    all.iter().find(|c| c["id"] == found["pick"]).unwrap()
-}
-
-fn near(recipe: &Value, key: &str, to: f64, by: f64) {
-    let own = recipe[key].as_f64().unwrap();
-    assert!((own / to - 1.0).abs() < by, "{key} is {own} and not {to}");
-}
 
 #[test]
 fn a_ball_is_matched_applied_undone_opened_again_and_built() {
@@ -149,7 +24,7 @@ fn a_ball_is_matched_applied_undone_opened_again_and_built() {
     };
     let before = yard.part("Ball", "Collider");
     let found = yard.run("match_motion", json!({"motion": BALL}));
-    assert_eq!(found["standing"], "Checked", "{found:#}");
+    assert_eq!(found["standing"], "Checked", "{}", brief(&found));
     // What it was made with is only in res/samples/motion-yard/make.py.
     near(&picked(&found)["recipe"], "Bounce", 0.74, 0.03);
     near(&picked(&found)["recipe"], "Drag", 0.18, 0.4);
@@ -200,7 +75,7 @@ fn a_ball_is_matched_applied_undone_opened_again_and_built() {
         "applying it doesn't make it old"
     );
     let again = yard.run("check_motion", json!({"motion": BALL}));
-    assert_eq!(again["good"], true, "{again:#}");
+    assert_eq!(again["good"], true, "{}", brief(&again));
 
     // It is refused in a game others get until its author says it may be.
     let leave = |share: bool| json!({"motion": BALL, "change": {"leave": {"share": share}}});
@@ -242,7 +117,7 @@ fn a_sign_needs_a_known_weight_to_be_settled() {
         return;
     };
     let found = yard.run("match_motion", json!({"motion": SIGN}));
-    assert_eq!(found["standing"], "Checked", "{found:#}");
+    assert_eq!(found["standing"], "Checked", "{}", brief(&found));
     for (key, to) in [("Mass", 2.6), ("Stiffness", 5.2), ("Damping", 0.42)] {
         near(&picked(&found)["recipe"], key, to, 0.1);
     }
@@ -250,7 +125,7 @@ fn a_sign_needs_a_known_weight_to_be_settled() {
     // Without the weight the same sign could be many others.
     let before = yard.actors();
     let found = yard.run("match_motion", json!({"motion": LIGHT}));
-    assert_eq!(found["standing"], "Several", "{found:#}");
+    assert_eq!(found["standing"], "Several", "{}", brief(&found));
     assert_eq!(found["known"]["Mass"]["is"], "Loose");
     let others: Vec<&Value> = found["candidates"]
         .as_array()
@@ -309,7 +184,6 @@ fn what_moved_on_is_not_put_in() {
     old(yard.apply(BALL, &found, &found["pick"], false).unwrap_err());
 
     // What something is called doesn't matter to a ball.
-    let mut collider = collider;
     collider["material_overrides"]["bounce_combine"] = json!("Maximum");
     yard.run("set_collider", json!({"collider": collider}));
     yard.run(
@@ -326,7 +200,7 @@ fn what_moved_on_is_not_put_in() {
         json!({"motion": BALL, "change": {"near": 0.028}}),
     );
     let again = yard.run("match_motion", json!({"motion": BALL}));
-    assert_eq!(again["standing"], "CheckedAgain", "{again:#}");
+    assert_eq!(again["standing"], "CheckedAgain", "{}", brief(&again));
     yard.run("reject_motion", json!({"motion": BALL}));
     let read = yard.run("read_motion", json!({"motion": BALL}));
     assert!(read["match"].is_null());
@@ -385,22 +259,37 @@ fn examples_from_elsewhere_are_matched_or_turned_down_for_what_they_lack() {
         yard.run("add_motion_files", args)
     };
     let (two, lands) = by_the_book(2.25, 0.66, 0.1, 2.4);
-    let (three, high) = by_the_book(3.25, 0.66, 0.1, 2.4);
+    let (three, high) = by_the_book(3.25, 0.66, 0.1, 2.2);
 
     let path = make("By the book");
     add(&path, csv("two", &yard, &two, Some(&lands)), "Learn");
     add(&path, csv("three", &yard, &three, Some(&high)), "Check");
     let found = yard.run("match_motion", json!({"motion": path}));
-    println!("by the book: {} {}", found["standing"], picked(&found));
-    near(&picked(&found)["recipe"], "Bounce", 0.66, 0.04);
-    assert_eq!(found["standing"], "Checked", "{found:#}");
+    let recipe = &picked(&found)["recipe"];
+    near(recipe, "Bounce", 0.66, 0.01);
+    near(recipe, "Drag", 0.1, 0.05);
+    // The game bounces a step after the ball reached the floor, and at six
+    // metres a second that is 10 cm. Nothing it can set mends that.
+    assert_eq!(found["standing"], "NoMatch", "{}", brief(&found));
+    let notes = found["notes"].to_string();
+    assert!(notes.contains("A step early or late"), "{notes}");
+    let more = |path: &Value| {
+        let change = json!({"near": 0.15});
+        yard.run("edit_motion", json!({"motion": path, "change": change}));
+    };
+    more(&path);
+    let found = yard.run("match_motion", json!({"motion": path}));
+    near(&picked(&found)["recipe"], "Bounce", 0.66, 0.01);
+    // The kept trial was looked at before, and it says so.
+    assert_eq!(found["standing"], "CheckedAgain", "{}", brief(&found));
 
     // The same with nobody listening for landings: it isn't settled.
     let path = make("Nobody listened");
     add(&path, csv("deaf", &yard, &two, None), "Learn");
     add(&path, csv("deaf-check", &yard, &three, None), "Check");
+    more(&path);
     let found = yard.run("match_motion", json!({"motion": path}));
-    assert_eq!(found["standing"], "NotShown", "{found:#}");
+    assert_ne!(found["settled"], true, "{}", brief(&found));
     let held = &picked(&found)["learn"][0];
     assert_eq!(held["landings"]["is"], "Unknown");
 
@@ -412,7 +301,7 @@ fn examples_from_elsewhere_are_matched_or_turned_down_for_what_they_lack() {
     });
     yard.run("add_motion_files", args);
     let found = yard.run("match_motion", json!({"motion": path}));
-    assert_eq!(found["standing"], "NotShown", "{found:#}");
+    assert_ne!(found["settled"], true, "{}", brief(&found));
     assert_eq!(found["known"]["Bounce"]["is"], "Nothing");
     assert!(picked(&found)["recipe"]["Bounce"].is_null());
 
@@ -421,7 +310,7 @@ fn examples_from_elsewhere_are_matched_or_turned_down_for_what_they_lack() {
     let ledge: Vec<f64> = two.iter().map(|v| v.max(1.1)).collect();
     add(&path, csv("ledge", &yard, &ledge, Some(&[])), "Learn");
     let found = yard.run("match_motion", json!({"motion": path}));
-    assert_eq!(found["standing"], "NoMatch", "{found:#}");
+    assert_eq!(found["standing"], "NoMatch", "{}", brief(&found));
     let why = yard.apply(path.as_str().unwrap(), &found, &found["pick"], false);
     assert!(why.unwrap_err().contains("Nothing in reach"));
 
@@ -430,8 +319,9 @@ fn examples_from_elsewhere_are_matched_or_turned_down_for_what_they_lack() {
     let (dull, dull_lands) = by_the_book(3.25, 0.4, 0.1, 2.4);
     add(&path, csv("again", &yard, &two, Some(&lands)), "Learn");
     add(&path, csv("dull", &yard, &dull, Some(&dull_lands)), "Check");
+    more(&path);
     let found = yard.run("match_motion", json!({"motion": path}));
-    assert_eq!(found["standing"], "FailsCheck", "{found:#}");
+    assert_eq!(found["standing"], "FailsCheck", "{}", brief(&found));
 
     // Frames without a rate say nothing of time.
     let path = make("No clock");

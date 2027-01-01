@@ -22,9 +22,34 @@ pub enum Follows {
     Height,
     /// How far it is turned about its hinge.
     Turn,
+    /// How far along a line it is: something that slides over a floor and
+    /// comes to rest.
+    Slide,
+    /// The same, for something a spring holds: how far out it is from where
+    /// it stands in the scene.
+    Spring,
 }
 
 impl Follows {
+    /// It is a length and not an angle.
+    pub fn length(self) -> bool {
+        self != Self::Turn
+    }
+
+    /// A joint holds it, and pulls it back.
+    pub fn held(self) -> bool {
+        matches!(self, Self::Turn | Self::Spring)
+    }
+
+    /// What its numbers are in.
+    pub fn unit(self, flat: bool) -> &'static str {
+        match (self, flat) {
+            (Self::Turn, _) => "degrees",
+            (_, true) => "px",
+            (_, false) => "m",
+        }
+    }
+
     /// The settings an example of this kind can say something of, and
     /// whether each is looked for unless its author says otherwise.
     pub fn quantities(self) -> &'static [(Quantity, bool)] {
@@ -37,9 +62,19 @@ impl Follows {
             Self::Turn => &[
                 (Quantity::Stiffness, true),
                 (Quantity::Damping, true),
+                (Quantity::Bounce, false),
                 (Quantity::Mass, false),
                 (Quantity::Rest, false),
                 (Quantity::SpinDrag, false),
+            ],
+            Self::Slide => &[(Quantity::Friction, true), (Quantity::Drag, false)],
+            Self::Spring => &[
+                (Quantity::Stiffness, true),
+                (Quantity::Damping, true),
+                (Quantity::Bounce, false),
+                (Quantity::Mass, false),
+                (Quantity::Rest, false),
+                (Quantity::Drag, false),
             ],
         }
     }
@@ -96,6 +131,18 @@ pub enum Made {
     Drawn,
     /// It came in as a file.
     Brought { file: String },
+    /// It was followed from picture to picture in a clip, by nothing but what
+    /// the pictures show. `film` is the hash of the clip and `marks` that of
+    /// what its author marked in it.
+    Filmed { film: String, marks: String },
+}
+
+impl Made {
+    /// Its instants are moments in time and not steps of a game, so they may
+    /// fall between two steps.
+    pub fn timed(&self) -> bool {
+        matches!(self, Self::Drawn | Self::Filmed { .. })
+    }
 }
 
 /// The landings of a track.
@@ -135,8 +182,19 @@ pub struct Track {
     /// It was cut off there by a limit, with more still to come.
     pub capped: bool,
     pub touches: Touches,
+    /// How many instants early or late a landing may be written down.
+    #[serde(skip_serializing_if = "nothing")]
+    pub late: f64,
+    /// A landing that changes its speed by less than this a second can't be
+    /// told from none, by how it was watched.
+    #[serde(skip_serializing_if = "nothing")]
+    pub faint: f64,
     pub made: Made,
     pub note: String,
+}
+
+fn nothing(v: &f64) -> bool {
+    *v == 0.0
 }
 
 impl Track {
@@ -177,6 +235,12 @@ impl Track {
         }
         if !(self.fuzz.is_finite() && self.fuzz >= 0.0) {
             return Err("How far off a number may be is 0 or more".into());
+        }
+        if !(self.faint.is_finite() && self.faint >= 0.0) {
+            return Err("How faint a landing may be is 0 or more a second".into());
+        }
+        if !(self.late.is_finite() && (0.0..=100.0).contains(&self.late)) {
+            return Err("How late a landing may be written down is 0 or more instants".into());
         }
         if [self.rate, self.steps]
             .iter()
@@ -252,6 +316,18 @@ pub struct Trial {
     pub looked: Vec<String>,
 }
 
+/// A clip somebody brought in, with what they marked in it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    pub id: String,
+    pub film: crate::film::Film,
+    /// Where the mark was last followed to, and the trial that came of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Source>,
+    pub trial: String,
+}
+
 /// Whether a setting is looked for, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Range {
@@ -310,6 +386,10 @@ pub struct Motion {
     pub leave: Leave,
     pub prop: Prop,
     pub follows: Follows,
+    /// Which way counts as out for something that slides, in the scene.
+    /// None is the way of its joint, or to the right.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way: Option<[f64; 3]>,
     /// How far off still passes, in the scene's units or degrees. None is
     /// the usual.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,6 +398,8 @@ pub struct Motion {
     /// Values somebody tries by hand.
     pub hand: Recipe,
     pub trials: Vec<Trial>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<Clip>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
 }
@@ -348,7 +430,10 @@ impl Motion {
     /// Where a setting is looked for, said or not.
     pub fn range(&self, quantity: Quantity) -> Range {
         let usual = || {
-            let reach = quantity.usual();
+            let mut reach = quantity.usual();
+            if quantity == Quantity::Rest && self.follows.length() {
+                (reach.lo, reach.hi) = (-0.5, 0.5);
+            }
             let all = self.follows.quantities().iter();
             let on = all.filter(|(q, _)| *q == quantity).any(|(_, on)| *on);
             Range {
@@ -364,6 +449,10 @@ impl Motion {
     pub fn sought(&self) -> Vec<Quantity> {
         let all = self.follows.quantities().iter().map(|(q, _)| *q);
         all.filter(|q| self.range(*q).on).collect()
+    }
+
+    pub fn clip(&self, id: &str) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.id == id)
     }
 
     pub fn trial(&self, id: &str) -> Option<&Trial> {
@@ -386,6 +475,12 @@ impl Motion {
         ids.sort_unstable();
         if ids.iter().any(|id| id.is_empty()) || ids.windows(2).any(|w| w[0] == w[1]) {
             return Err("Every trial has an id of its own".into());
+        }
+        if self
+            .way
+            .is_some_and(|w| w.iter().all(|v| v.abs() <= 1e-3) || w.iter().any(|v| !v.is_finite()))
+        {
+            return Err("The way it slides points nowhere: give it a direction".into());
         }
         if self.near.is_some_and(|n| !(n.is_finite() && n > 0.0)) {
             return Err("How far off still passes is more than 0".into());

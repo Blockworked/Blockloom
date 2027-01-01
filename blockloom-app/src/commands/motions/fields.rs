@@ -22,9 +22,30 @@ pub(super) fn actor<'a>(project: &'a Project, prop: &Prop) -> Result<&'a Actor, 
     own.ok_or_else(|| GONE.into())
 }
 
-fn hinge(actor: &Actor) -> Option<&ConstraintSpec> {
+/// The joint that holds a prop of this kind, if any does.
+fn joint(actor: &Actor, follows: Follows) -> Option<&ConstraintSpec> {
+    let kinds: &[ConstraintKind] = match follows {
+        Follows::Turn => &[ConstraintKind::Hinge],
+        Follows::Spring => &[ConstraintKind::Slider, ConstraintKind::Spring],
+        Follows::Height | Follows::Slide => &[],
+    };
     let mut all = actor.components.constraints();
-    all.find(|c| c.enabled && c.kind == ConstraintKind::Hinge)
+    all.find(|c| c.enabled && kinds.contains(&c.kind))
+}
+
+/// What a prop shows if nobody says otherwise: what holds it says it.
+pub(super) fn usual(project: &Project, prop: &Prop) -> Follows {
+    [Follows::Turn, Follows::Spring]
+        .into_iter()
+        .find(|f| fits(project, prop, *f).is_ok())
+        .unwrap_or_default()
+}
+
+fn stretch(project: &Project, prop: &Prop, spec: &ConstraintSpec) -> f64 {
+    let scene = project.scene(&prop.scene);
+    scene.map_or(0.0, |s| {
+        blockloom_core::physics::watch::stretch(&s.actors, &prop.actor, spec).into()
+    })
 }
 
 fn solid(actor: &Actor) -> Vec<&ColliderSpec> {
@@ -44,29 +65,32 @@ pub(super) fn fits(project: &Project, prop: &Prop, follows: Follows) -> Result<(
     if own.parent().is_some() {
         return Err(format!("{name} hangs off another actor: take it off first"));
     }
-    if !body.use_gravity {
+    if !body.use_gravity && follows != Follows::Spring {
         return Err(format!("Gravity is off for {name}: switch it on first"));
     }
-    if follows == Follows::Height {
+    if matches!(follows, Follows::Height | Follows::Slide) {
         if solid(own).is_empty() {
             return Err(format!("{name} has nothing to land on: give it a Collider"));
         }
         return Ok(());
     }
-    let hinge = hinge(own).ok_or_else(|| {
-        format!("{name} has no hinge to turn about: add a Constraint of the kind Hinge")
+    let joint = joint(own, follows).ok_or_else(|| match follows {
+        Follows::Spring => {
+            format!("{name} isn't on a spring: add a Constraint of the kind Slider or Spring")
+        }
+        _ => format!("{name} has no hinge to turn about: add a Constraint of the kind Hinge"),
     })?;
     let scene = project.scene(&prop.scene).ok_or(GONE)?;
-    let other = scene.actors.iter().find(|a| a.id == hinge.target);
+    let other = scene.actors.iter().find(|a| a.id == joint.target);
     let moves = other.and_then(|a| a.components.rigidbody());
     if moves.is_some_and(|b| b.body_type == BodyType::Dynamic) {
         return Err(format!(
             "What {name} hangs on moves as well, and only one thing at a time can be matched: hang it on something that stays"
         ));
     }
-    if hinge.motor.mode == MotorMode::Velocity {
+    if joint.motor.mode == MotorMode::Velocity {
         return Err(format!(
-            "The hinge of {name} is driven at a speed: set its motor to Off or Position first"
+            "The joint of {name} is driven at a speed: set its motor to Off or Position first"
         ));
     }
     Ok(())
@@ -77,30 +101,48 @@ pub(super) fn now(project: &Project, prop: &Prop, follows: Follows) -> Result<Re
     let own = actor(project, prop)?;
     let body = own.components.rigidbody().cloned().unwrap_or_default();
     let mut out = Recipe::new();
-    match follows {
-        Follows::Height => {
-            let bounce = match planned(project, prop, &prop.actor) {
-                Some(PlannedMaterial::Three(m)) => m.bounciness,
-                Some(PlannedMaterial::Two(m)) => m.bounciness,
-                None => 0.0,
-            };
-            out.insert(Quantity::Bounce, f64::from(bounce));
-            out.insert(Quantity::Drag, f64::from(body.linear_damping));
-            out.insert(Quantity::Gravity, f64::from(body.gravity_scale));
-        }
-        Follows::Turn => {
-            let motor = hinge(own).map(|h| h.motor).unwrap_or_default();
-            let on = motor.mode == MotorMode::Position;
-            let pull = |v: f32| if on { f64::from(v) } else { 0.0 };
-            out.insert(Quantity::Stiffness, pull(motor.stiffness));
-            out.insert(Quantity::Damping, pull(motor.damping));
-            out.insert(Quantity::Rest, pull(motor.target));
-            out.insert(Quantity::SpinDrag, f64::from(body.angular_damping));
-            if let MassSource::Explicit { mass } = body.mass {
-                out.insert(Quantity::Mass, f64::from(mass));
-            }
+    let (bounce, friction) = match planned(project, prop, &prop.actor) {
+        Some(PlannedMaterial::Three(m)) => (m.bounciness, m.dynamic_friction),
+        Some(PlannedMaterial::Two(m)) => (m.bounciness, m.friction),
+        None => (0.0, 0.0),
+    };
+    for (q, v) in [
+        (Quantity::Bounce, bounce),
+        (Quantity::Friction, friction),
+        (Quantity::Drag, body.linear_damping),
+        (Quantity::Gravity, body.gravity_scale),
+        (Quantity::SpinDrag, body.angular_damping),
+    ] {
+        if follows.quantities().iter().any(|(own, _)| *own == q) {
+            out.insert(q, f64::from(v));
         }
     }
+    if !follows.held() {
+        return Ok(out);
+    }
+    if let MassSource::Explicit { mass } = body.mass {
+        out.insert(Quantity::Mass, f64::from(mass));
+    }
+    let Some(joint) = joint(own, follows) else {
+        return Ok(out);
+    };
+    let (stiffness, damping, rest) = if joint.kind == ConstraintKind::Spring {
+        let spring = joint.spring;
+        let rest = f64::from(spring.rest_length) - stretch(project, prop, joint);
+        (spring.stiffness, spring.damping, rest)
+    } else {
+        let motor = joint.motor;
+        let on = motor.mode == MotorMode::Position;
+        let pull = |v: f32| if on { v } else { 0.0 };
+        (
+            pull(motor.stiffness),
+            pull(motor.damping),
+            pull(motor.target).into(),
+        )
+    };
+    out.insert(Quantity::Stiffness, stiffness.into());
+    out.insert(Quantity::Damping, damping.into());
+    out.insert(Quantity::Rest, rest);
     Ok(out)
 }
 
@@ -113,25 +155,30 @@ fn planned(project: &Project, prop: &Prop, actor: &str) -> Option<PlannedMateria
         .map(|c| c.material)
 }
 
-/// What a prop lands on, and how the two bouncinesses make one.
+/// What a prop lands on or slides over, and how two surfaces make one.
 pub(super) fn ground(project: &Project, prop: &Prop, on: &str) -> Ground {
     use blockloom_core::physics::material::CombineMode;
+    let mix = |mode| match mode {
+        CombineMode::Average => Mix::Average,
+        CombineMode::Minimum => Mix::Lower,
+        CombineMode::Multiply => Mix::Times,
+        CombineMode::Maximum => Mix::Higher,
+    };
     match (
         planned(project, prop, &prop.actor),
         planned(project, prop, on),
     ) {
         (Some(PlannedMaterial::Three(own)), Some(PlannedMaterial::Three(other))) => Ground {
             bounce: f64::from(other.bounciness),
-            mix: match own.bounce_combine.resolve(other.bounce_combine) {
-                CombineMode::Average => Mix::Average,
-                CombineMode::Minimum => Mix::Lower,
-                CombineMode::Multiply => Mix::Times,
-                CombineMode::Maximum => Mix::Higher,
-            },
+            mix: mix(own.bounce_combine.resolve(other.bounce_combine)),
+            friction: f64::from(other.dynamic_friction),
+            friction_mix: mix(own.friction_combine.resolve(other.friction_combine)),
         },
         (_, Some(PlannedMaterial::Two(other))) => Ground {
             bounce: f64::from(other.bounciness),
             mix: Mix::Higher,
+            friction: f64::from(other.friction),
+            friction_mix: Mix::Root,
         },
         _ => Ground::default(),
     }
@@ -201,6 +248,8 @@ pub(super) fn put(
         body.mass = MassSource::Explicit { mass };
     }
     let library = project.physics.materials.clone();
+    let stood = joint(&own, follows).map_or(0.0, |j| stretch(project, prop, j) as f32);
+    let surface = planned(project, prop, &prop.actor);
     let scene = project.scene_mut(&prop.scene).ok_or(GONE)?;
     if body != was {
         scene.set_rigidbody(&own.id, body, &library)?;
@@ -211,11 +260,12 @@ pub(super) fn put(
         note("Rigidbody", "", json(before)?, json(after)?);
     }
 
-    let turns = [Quantity::Stiffness, Quantity::Damping, Quantity::Rest];
-    if follows == Follows::Turn && turns.iter().any(|q| recipe.contains_key(q)) {
-        let was = hinge(&own).ok_or("It has no hinge any more: add one first")?;
+    let pulls = [Quantity::Stiffness, Quantity::Damping, Quantity::Rest];
+    if follows.held() && pulls.iter().any(|q| recipe.contains_key(q)) {
+        let was = joint(&own, follows).ok_or("Nothing holds it any more: add a joint first")?;
         let mut next = was.clone();
-        if was.motor.mode != MotorMode::Position {
+        let spring = was.kind == ConstraintKind::Spring;
+        if !spring && was.motor.mode != MotorMode::Position {
             // One that was off pulled and held back with nothing.
             next.motor = Motor {
                 mode: MotorMode::Position,
@@ -225,26 +275,47 @@ pub(super) fn put(
                 max_force: 0.0,
             };
         }
-        for (q, field) in [
-            (Quantity::Stiffness, &mut next.motor.stiffness),
-            (Quantity::Damping, &mut next.motor.damping),
-            (Quantity::Rest, &mut next.motor.target),
-        ] {
-            *field = get(q).unwrap_or(*field);
+        let fields = if spring {
+            let own = &mut next.spring;
+            [&mut own.stiffness, &mut own.damping, &mut own.rest_length]
+        } else {
+            let own = &mut next.motor;
+            [&mut own.stiffness, &mut own.damping, &mut own.target]
+        };
+        for (q, field) in pulls.into_iter().zip(fields) {
+            if let Some(v) = get(q) {
+                let from = if spring && q == Quantity::Rest {
+                    stood
+                } else {
+                    0.0
+                };
+                *field = v + from;
+            }
         }
         scene.set_constraint(next, &library)?;
         let after = scene.actors.iter().find(|a| a.id == own.id);
-        let after = after.and_then(hinge).ok_or(GONE)?;
+        let after = after.and_then(|a| joint(a, follows)).ok_or(GONE)?;
         let [before, after] = [was, after].map(serde_json::to_value);
         note("Constraint", &was.id.0, json(before)?, json(after)?);
     }
 
-    if let Some(bounce) = get(Quantity::Bounce) {
+    let (bounce, friction) = (get(Quantity::Bounce), get(Quantity::Friction));
+    // One that lets go as easily as it slides goes on doing that.
+    let even = match surface {
+        Some(PlannedMaterial::Three(m)) => m.static_friction == m.dynamic_friction,
+        _ => false,
+    };
+    if bounce.is_some() || friction.is_some() {
         match mode {
             Mode::ThreeD => {
                 for was in solid(&own) {
                     let mut next = was.clone();
-                    next.material_overrides.bounciness = Some(bounce);
+                    let over = &mut next.material_overrides;
+                    over.bounciness = bounce.or(over.bounciness);
+                    over.dynamic_friction = friction.or(over.dynamic_friction);
+                    if even {
+                        over.static_friction = friction.or(over.static_friction);
+                    }
                     scene.set_collider(next.clone(), &library)?;
                     let [before, after] = [was, &next].map(serde_json::to_value);
                     note("Collider", &was.id.0, json(before)?, json(after)?);
@@ -258,7 +329,8 @@ pub(super) fn put(
                     };
                     let before = serde_json::to_value(&*def);
                     if let MaterialBody::Two { material } = &mut def.body {
-                        material.bounciness = bounce;
+                        material.bounciness = bounce.unwrap_or(material.bounciness);
+                        material.friction = friction.unwrap_or(material.friction);
                     }
                     def.body.validate()?;
                     let after = serde_json::to_value(&*def);
@@ -270,7 +342,7 @@ pub(super) fn put(
     Ok(puts)
 }
 
-/// The materials a flat prop has to itself. In 2D bounciness is theirs.
+/// The materials a flat prop has to itself. In 2D its surface is theirs.
 fn materials(own: &Actor, project: &Project) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for collider in solid(own) {
@@ -284,7 +356,7 @@ fn materials(own: &Actor, project: &Project) -> Result<Vec<String>, String> {
             MaterialRef::Asset { id } if !shared(id) => out.push(id.clone()),
             _ => {
                 return Err(format!(
-                    "In 2D how bouncy something is belongs to its physics material, and {} has none to itself: make one in the Physics settings and give it to its Collider",
+                    "In 2D how bouncy and how rough something is belongs to its physics material, and {} has none to itself: make one in the Physics settings and give it to its Collider",
                     own.name
                 ));
             }

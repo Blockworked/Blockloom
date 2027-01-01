@@ -18,9 +18,13 @@ pub struct Body {
     pub load_lean: f64,
     /// Without the prop's own share.
     pub gravity: f64,
+    /// For something that slides: how much of that pulls it along its way,
+    /// and how much presses it on the floor.
+    pub along: f64,
+    pub press: f64,
 }
 
-/// How two bouncinesses make one.
+/// How two surfaces make one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mix {
     #[default]
@@ -28,28 +32,45 @@ pub enum Mix {
     Lower,
     Times,
     Higher,
+    /// The root of one times the other.
+    Root,
 }
 
-/// What a prop lands on.
+/// What a prop lands on or slides over.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Ground {
     pub bounce: f64,
     pub mix: Mix,
+    pub friction: f64,
+    pub friction_mix: Mix,
+}
+
+impl Mix {
+    /// What one side has to have for the two to come to `both`, if it can.
+    /// What the other has may be all that counts.
+    fn undo(self, both: f64, other: f64) -> Option<f64> {
+        let own = match self {
+            Self::Average => 2.0 * both - other,
+            Self::Times if other > 1e-6 => both / other,
+            Self::Root if other > 1e-6 => both * both / other,
+            Self::Times | Self::Root => return None,
+            Self::Lower if both < other - 0.01 => both,
+            Self::Higher if both > other + 0.01 => both,
+            Self::Lower | Self::Higher => return None,
+        };
+        own.is_finite().then_some(own)
+    }
 }
 
 impl Ground {
-    /// The bounciness to give a prop for it to keep so much of its speed, if
-    /// any can. What the ground says may be all that counts.
+    /// The bounciness to give a prop for it to keep so much of its speed.
     pub fn undo(&self, kept: f64) -> Option<f64> {
-        let own = match self.mix {
-            Mix::Average => 2.0 * kept - self.bounce,
-            Mix::Times if self.bounce > 1e-6 => kept / self.bounce,
-            Mix::Times => return None,
-            Mix::Lower if kept < self.bounce - 0.01 => kept,
-            Mix::Higher if kept > self.bounce + 0.01 => kept,
-            Mix::Lower | Mix::Higher => return None,
-        };
-        own.is_finite().then_some(own)
+        self.mix.undo(kept, self.bounce)
+    }
+
+    /// The friction to give a prop for the two of them to hold on so much.
+    pub fn undo_friction(&self, both: f64) -> Option<f64> {
+        self.friction_mix.undo(both, self.friction)
     }
 }
 
@@ -289,13 +310,13 @@ fn fall(job: &Job) -> Recipe {
     out
 }
 
-/// A moment of a swing, with everything summed up over time so far. Of the
-/// sums that pull, each is for one unit of what it is named for.
+/// A moment of something a joint holds, with everything summed up over time so
+/// far. Of the sums that pull, each is for one unit of what it is named for.
 struct Sum {
     case: usize,
     t: f64,
     moved: f64,
-    /// For a kilogram of the prop: its slowness to turn, and what pulls it.
+    /// For a kilogram of the prop: its slowness to move, and what pulls it.
     own: f64,
     down: f64,
     /// The same of the weight that hangs on it.
@@ -303,20 +324,43 @@ struct Sum {
     hung: f64,
     back: f64,
     since: f64,
+    /// Since each time it hit something: from there on it goes another way.
+    hits: Vec<f64>,
+}
+
+/// What was seen of something that is held, in radians or in the scene's
+/// units, up to where it starts to lie against what it hits. And when it hit.
+fn held(case: &Case) -> (Vec<(f64, f64)>, Vec<f64>) {
+    let angle = case.follows == Follows::Turn;
+    let plain = |v: f64| if angle { v.to_radians() } else { v };
+    let hits: Vec<f64> = case
+        .landed
+        .iter()
+        .flatten()
+        .map(|at| at / case.rate)
+        .collect();
+    let end = hits
+        .windows(2)
+        .find(|w| w[1] - w[0] < 0.2)
+        .map_or(f64::MAX, |w| w[0]);
+    let mut turn = case.start;
+    let points = std::iter::once((0.0, plain(case.start)))
+        .chain(case.points.iter().filter(|p| p.0 > 0.0).map(|(at, v)| {
+            turn += apart(case.follows, *v, turn);
+            (at / case.rate, plain(turn))
+        }))
+        .filter(|p| p.0 <= end)
+        .collect();
+    (points, hits.into_iter().filter(|t| *t < end).collect())
 }
 
 fn sums(job: &Job) -> Vec<Sum> {
-    let spin_drag = job.now.get(&Quantity::SpinDrag).copied().unwrap_or(0.0);
+    let now = |q: Quantity| job.now.get(&q).copied().unwrap_or(0.0);
+    let angle = job.follows == Follows::Turn;
     let mut out = Vec::new();
     for (which, (case, body)) in job.learn.iter().zip(&job.bodies).enumerate() {
-        let first = case.start.to_radians();
-        let mut turn = case.start;
-        let points: Vec<(f64, f64)> = std::iter::once((0.0, first))
-            .chain(case.points.iter().filter(|p| p.0 > 0.0).map(|(at, v)| {
-                turn += apart(Follows::Turn, *v, turn);
-                (at / case.rate, turn.to_radians())
-            }))
-            .collect();
+        let (points, hits) = held(case);
+        let first = points[0].1;
         let once = |f: &dyn Fn(f64) -> f64| {
             let all: Vec<_> = points.iter().map(|(t, v)| (*t, f(*v))).collect();
             area(&all)
@@ -325,25 +369,43 @@ fn sums(job: &Job) -> Vec<Sum> {
             let all: Vec<_> = points.iter().zip(once(f)).map(|(p, v)| (p.0, v)).collect();
             area(&all)
         };
-        let (lean, hangs) = (body.lean.to_radians(), body.load_lean.to_radians());
-        let down = twice(&|v| (v + lean).sin());
-        let hung = twice(&|v| (v + hangs).sin());
-        let back = twice(&|v| v);
         let since = once(&|v| v - first);
-        let (weight, far) = case.load.map_or((0.0, 0.0), |l| (l.mass, body.load_arm));
-        let (own, arm) = (body.inertia / body.mass.max(1e-9), body.arm);
-        let slow = spin_drag * (own - arm * arm) + job.drag * arm * arm;
+        let weight = case.load.map_or(0.0, |l| l.mass);
+        let speed = if angle {
+            case.speed.to_radians()
+        } else {
+            case.speed
+        };
+        // Gravity pulls a hinge by how far it is turned, and a slide the same
+        // all along.
+        let (down, hung, back, own, far, slow);
+        if angle {
+            let (lean, hangs) = (body.lean.to_radians(), body.load_lean.to_radians());
+            down = twice(&|v| body.gravity * body.arm * (v + lean).sin());
+            hung = twice(&|v| body.gravity * body.load_arm * (v + hangs).sin());
+            back = twice(&|v| v);
+            own = body.inertia / body.mass.max(1e-9);
+            far = body.load_arm;
+            slow = now(Quantity::SpinDrag) * (own - body.arm * body.arm)
+                + job.drag * body.arm * body.arm;
+        } else {
+            down = twice(&|_| -body.along);
+            hung = down.clone();
+            back = twice(&|v| v);
+            (own, far, slow) = (1.0, 1.0, job.drag);
+        }
         for (n, (t, v)) in points.iter().enumerate().skip(1) {
             out.push(Sum {
                 case: which,
                 t: *t,
-                moved: v - first - case.speed.to_radians() * t,
+                moved: v - first - speed * t,
                 own,
-                down: job.share * body.gravity * arm * down[n] + slow * since[n],
+                down: job.share * down[n] + slow * since[n],
                 load: weight * far * far,
-                hung: weight * far * body.gravity * hung[n],
+                hung: weight * hung[n],
                 back: back[n],
                 since: since[n],
+                hits: hits.iter().map(|at| (t - at).max(0.0)).collect(),
             });
         }
     }
@@ -353,24 +415,29 @@ fn sums(job: &Job) -> Vec<Sum> {
 /// What goes best with so heavy a prop, and how badly it still goes.
 fn swing_of(job: &Job, all: &[Sum], mass: f64) -> Option<(f64, Recipe)> {
     let now = |q: Quantity| job.now.get(&q).copied().unwrap_or(0.0);
+    let angle = job.follows == Follows::Turn;
+    let plain = |v: f64| if angle { v.to_radians() } else { v };
     let stiff = now(Quantity::Stiffness);
     let known = [
         stiff,
         now(Quantity::Damping),
-        stiff * now(Quantity::Rest).to_radians(),
+        stiff * plain(now(Quantity::Rest)),
     ];
     let names = [Quantity::Stiffness, Quantity::Damping, Quantity::Rest];
     let asks = names.map(|q| job.sought.iter().any(|(s, _)| *s == q));
-    let trials = job.learn.len();
+    // Where the columns of each trial begin: how the whole of it is tilted
+    // and lifted, and how much its speed changed in every hit.
+    let wide: Vec<usize> = job.learn.iter().map(|c| 2 + held(c).1.len()).collect();
+    let whole: usize = wide.iter().sum();
     let rows: Vec<Vec<f64>> = all
         .iter()
         .map(|sum| {
-            // Shared out over what has to be turned, every row is in radians
-            // and as rough as what was seen.
+            // Shared out over what has to be moved, every row is as rough as
+            // what was seen.
             let slow = mass * sum.own + sum.load;
             let mut to = sum.moved + (mass * sum.down + sum.hung) / slow;
             let by = [-sum.back, -sum.since, sum.t * sum.t / 2.0].map(|by| by / slow);
-            let mut row = Vec::with_capacity(4 + 2 * trials);
+            let mut row = Vec::with_capacity(4 + whole);
             for ((by, known), on) in by.iter().zip(known).zip(asks) {
                 if on {
                     row.push(*by);
@@ -381,9 +448,13 @@ fn swing_of(job: &Job, all: &[Sum], mass: f64) -> Option<(f64, Recipe)> {
             // The game takes its steps a little ahead of the book, and the
             // first numbers are as rough as any others. Both only tilt and
             // lift the whole of a trial.
-            for other in 0..trials {
-                let own = f64::from(u8::from(other == sum.case));
-                row.extend([own * sum.t, own]);
+            for (other, wide) in wide.iter().enumerate() {
+                if other == sum.case {
+                    row.extend([sum.t, 1.0]);
+                    row.extend(&sum.hits);
+                } else {
+                    row.extend(std::iter::repeat_n(0.0, *wide));
+                }
             }
             row.push(to);
             row
@@ -400,9 +471,45 @@ fn swing_of(job: &Job, all: &[Sum], mass: f64) -> Option<(f64, Recipe)> {
     // The last one is how hard it pulls times where to.
     if let Some(pull) = out.get(&Quantity::Rest).copied() {
         let stiff = out.get(&Quantity::Stiffness).copied().unwrap_or(stiff);
-        out.insert(Quantity::Rest, (pull / stiff.max(1e-9)).to_degrees());
+        let rest = pull / stiff.max(1e-9);
+        out.insert(Quantity::Rest, if angle { rest.to_degrees() } else { rest });
     }
     Some((off, out))
+}
+
+/// How much of its speed something that is held keeps when it hits something:
+/// from how fast it came and went, just before and just after.
+fn kept(job: &Job) -> Option<f64> {
+    let (mut up, mut down) = (0.0, 0.0);
+    for case in &job.learn {
+        let (points, hits) = held(case);
+        for (n, at) in hits.iter().enumerate() {
+            // A curve through what is near, read where it hit.
+            let speed = |lo: f64, hi: f64| {
+                let rows: Vec<Vec<f64>> = points
+                    .iter()
+                    .filter(|(t, _)| *t >= lo && *t <= hi)
+                    .map(|(t, v)| vec![1.0, t - at, (t - at) * (t - at), *v])
+                    .collect();
+                (rows.len() > 3)
+                    .then(|| least(&rows))
+                    .flatten()
+                    .map(|f| f[1])
+            };
+            let (beside, span) = (1.5 / case.rate, 0.14);
+            let last = n.checked_sub(1).map_or(f64::MIN, |n| hits[n] + beside);
+            let next = hits.get(n + 1).map_or(f64::MAX, |t| t - beside);
+            let before = speed((at - span).max(last), at - beside);
+            let after = speed(at + beside, (at + span).min(next));
+            if let Some((a, b)) = before.zip(after)
+                && a * b < 0.0
+            {
+                up += b.abs();
+                down += a.abs();
+            }
+        }
+    }
+    (down > 0.0).then(|| up / down)
 }
 
 fn swing(job: &Job) -> Recipe {
@@ -410,17 +517,28 @@ fn swing(job: &Job) -> Recipe {
     let own = job.bodies.first().map_or(1.0, |b| b.mass);
     let now = job.now.get(&Quantity::Mass).copied().unwrap_or(own);
     let reach = job.sought.iter().find(|(q, _)| *q == Quantity::Mass);
-    // Without a weight that is known, nothing says how heavy it is.
-    let Some((_, reach)) = reach.filter(|_| job.learn.iter().any(|c| c.load.is_some())) else {
-        return swing_of(job, &all, now).map_or_else(Recipe::new, |found| found.1);
+    let loaded = job.learn.iter().any(|c| c.load.is_some());
+    let mut out = match reach.filter(|_| loaded) {
+        Some((_, reach)) => by_mass(job, &all, *reach),
+        // Without a weight that is known, nothing says how heavy it is.
+        None => swing_of(job, &all, now).map_or_else(Recipe::new, |found| found.1),
     };
+    if job.sought.iter().any(|(q, _)| *q == Quantity::Bounce)
+        && let Some(own) = kept(job).and_then(|kept| job.ground.undo(kept))
+    {
+        out.insert(Quantity::Bounce, own);
+    }
+    out
+}
+
+fn by_mass(job: &Job, all: &[Sum], reach: crate::Reach) -> Recipe {
     let (mut lo, mut hi) = (reach.lo.ln(), reach.hi.ln());
     let mut best = None::<(f64, f64, Recipe)>;
     for _ in 0..4 {
         let wide = hi - lo;
         for n in 0..=24 {
             let at = lo + wide * f64::from(n) / 24.0;
-            if let Some((off, recipe)) = swing_of(job, &all, at.exp())
+            if let Some((off, recipe)) = swing_of(job, all, at.exp())
                 && best.as_ref().is_none_or(|b| off < b.0)
             {
                 best = Some((off, at, recipe));
@@ -435,12 +553,97 @@ fn swing(job: &Job) -> Recipe {
     })
 }
 
+/// Something that slides: a floor holds it back the same however fast it
+/// goes, and the air more the faster it is.
+fn slide(job: &Job) -> Recipe {
+    let seeks = |q| job.sought.iter().any(|(s, _)| *s == q);
+    let drag = seeks(Quantity::Drag);
+    let rub = seeks(Quantity::Friction);
+    let held = job.now.get(&Quantity::Drag).copied().unwrap_or(0.0);
+    let trials = job.learn.len();
+    let mut rows = Vec::new();
+    for (which, (case, body)) in job.learn.iter().zip(&job.bodies).enumerate() {
+        let points: Vec<(f64, f64)> = case
+            .points
+            .iter()
+            .map(|(at, v)| (at / case.rate, *v))
+            .collect();
+        // Up to where it lies still, or so nearly that nobody can tell.
+        let speed = |n: usize| {
+            let (a, b) = (
+                points[n.saturating_sub(2)],
+                points[(n + 2).min(points.len() - 1)],
+            );
+            (b.1 - a.1) / (b.0 - a.0).max(1e-9)
+        };
+        let most = (0..points.len())
+            .map(|n| speed(n).abs())
+            .fold(0.0, f64::max);
+        let still = |n: usize| speed(n).abs() < (0.06 * most).max(case.near * 0.5);
+        let whole = (1..points.len())
+            .find(|n| still(*n) && still((*n + 3).min(points.len() - 1)))
+            .unwrap_or(points.len());
+        let points = &points[..whole];
+        if points.len() < 6 {
+            continue;
+        }
+        let way: Vec<(f64, f64)> = (0..points.len())
+            .map(|n| (points[n].0, speed(n).signum()))
+            .collect();
+        let rubbed: Vec<_> = way.iter().zip(area(&way)).map(|(p, v)| (p.0, v)).collect();
+        let rubbed = area(&rubbed);
+        let (t0, first) = points[0];
+        let gone: Vec<_> = points.iter().map(|(t, v)| (*t, v - first)).collect();
+        let since = area(&gone);
+        for (n, (t, v)) in gone.iter().enumerate().skip(1) {
+            let t = t - t0;
+            let mut to = v - job.share * body.along * t * t / 2.0;
+            let mut row = Vec::new();
+            if rub {
+                row.push(-job.share * body.press * rubbed[n]);
+            }
+            if drag {
+                row.push(-since[n]);
+            } else {
+                to += held * since[n];
+            }
+            for other in 0..trials {
+                let own = f64::from(u8::from(other == which));
+                row.extend([own * t, own]);
+            }
+            row.push(to);
+            rows.push(row);
+        }
+    }
+    // A trial nothing was made of leaves columns without a number in them.
+    let wide = rows.first().map_or(0, Vec::len);
+    let used: Vec<usize> = (0..wide)
+        .filter(|n| n + 1 == wide || rows.iter().any(|r| r[*n] != 0.0))
+        .collect();
+    let rows: Vec<Vec<f64>> = rows
+        .iter()
+        .map(|r| used.iter().map(|n| r[*n]).collect())
+        .collect();
+    let mut out = Recipe::new();
+    let Some(found) = least(&rows) else {
+        return out;
+    };
+    if rub && let Some(own) = job.ground.undo_friction(found[0].max(0.0)) {
+        out.insert(Quantity::Friction, own);
+    }
+    if drag {
+        out.insert(Quantity::Drag, found[usize::from(rub)]);
+    }
+    out
+}
+
 /// What can be read off the learning trials, kept in reach. A setting they
 /// say nothing of is left out.
 pub fn read(job: &Job) -> Recipe {
     let found = match job.follows {
         Follows::Height => fall(job),
-        Follows::Turn => swing(job),
+        Follows::Turn | Follows::Spring => swing(job),
+        Follows::Slide => slide(job),
     };
     let reach = |q: Quantity| job.sought.iter().find(|(s, _)| *s == q).map(|s| s.1);
     found
@@ -454,6 +657,33 @@ pub fn read(job: &Job) -> Recipe {
 mod tests {
     use super::*;
     use crate::toy;
+
+    #[test]
+    fn slides_springs_and_hits_can_be_read_off() {
+        let truth = [(Quantity::Friction, 0.34)];
+        near(&read(&toy::slide(&truth, &[3.0, 2.0], 2.0)), &truth, 0.02);
+        let truth = [(Quantity::Friction, 0.2), (Quantity::Drag, 0.5)];
+        near(&read(&toy::slide(&truth, &[4.0, 2.0], 3.0)), &truth, 0.05);
+        let truth = [
+            (Quantity::Stiffness, 90.0),
+            (Quantity::Damping, 1.4),
+            (Quantity::Mass, 1.7),
+        ];
+        let goes = [(0.15, 0.0), (0.1, 1.0)];
+        near(&read(&toy::spring(&truth, &goes, 3.0)), &truth, 0.05);
+        let truth = [
+            (Quantity::Stiffness, 1.2),
+            (Quantity::Damping, 0.05),
+            (Quantity::Bounce, 0.55),
+        ];
+        let job = toy::lantern(&truth, &[(40.0, 0.0), (25.0, 0.0)], 4.0, Some(-8.0));
+        assert!(
+            job.learn[0].landed.as_ref().is_some_and(|l| l.len() > 1),
+            "{:?}",
+            job.learn[0].landed
+        );
+        near(&read(&job), &truth, 0.2);
+    }
 
     fn near(found: &Recipe, truth: &[(Quantity, f64)], by: f64) {
         for (q, v) in truth {
@@ -492,7 +722,14 @@ mod tests {
 
     #[test]
     fn the_ground_has_its_say() {
-        let over = |bounce, mix, kept| Ground { bounce, mix }.undo(kept);
+        let over = |bounce, mix, kept| {
+            Ground {
+                bounce,
+                mix,
+                ..Ground::default()
+            }
+            .undo(kept)
+        };
         assert_eq!(over(0.0, Mix::Average, 0.3), Some(0.6));
         assert_eq!(over(0.5, Mix::Times, 0.3), Some(0.6));
         assert_eq!(over(0.5, Mix::Higher, 0.5), None);

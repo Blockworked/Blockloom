@@ -2663,7 +2663,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "follows",
-                ty: "Height | Turn: how high it is, or how far it is turned about its hinge",
+                ty: "Height | Turn | Slide | Spring: how high it is, how far it is turned about its hinge, how far it slid over a floor, or how far out it is on its slider or spring",
                 required: false,
             },
         ],
@@ -2773,6 +2773,47 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             ArgSpec {
                 name: "about",
                 ty: "object {rate?, steps?, unit?: Metre|Centimetre|Pixel|Degree|Radian, fuzz?, capped?}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-motion-clip",
+        cmd: "add_motion_clip",
+        aliases: &["add_motion_clip"],
+        summary: "Bring in a local clip of a prop: a video (taken apart by the ffmpeg on this computer), a moving GIF, or a folder of pictures. Its pictures stay under references/, out of Git and out of every build.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "source",
+                ty: "path of the clip, or of a folder of pictures",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "follow-motion-clip",
+        cmd: "follow_motion_clip",
+        aliases: &["follow_motion_clip"],
+        summary: "Follow the mark through a clip and make a trial of it. First mark it with edit-motion, clips: film {from, to, held, pivot, mark {fixes: [[picture, [x, y]]], half}, hangs, clockwise, way, stands, measure {a, b, far}, masks [{from, to, low, high}], hits, real}. It says what was lost and what stands against using it, like a camera that moves.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "clip",
+                ty: "id of a clip in the document",
+                required: true,
+            },
+            ArgSpec {
+                name: "role",
+                ty: "Learn | Check",
                 required: false,
             },
         ],

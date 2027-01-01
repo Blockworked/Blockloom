@@ -11,8 +11,10 @@
 //! The editor alone uses this crate. A game holds the numbers somebody put in
 //! their project and none of this.
 
+pub mod beat;
 pub mod direct;
 pub mod example;
+pub mod film;
 pub mod hold;
 pub mod report;
 pub mod search;
@@ -31,16 +33,18 @@ pub enum Quantity {
     Bounce,
     /// How much the air slows it.
     Drag,
+    /// How hard a floor holds on to it while it slides.
+    Friction,
     /// How hard its own share of gravity pulls.
     Gravity,
-    /// How hard a hinge pulls back to rest.
+    /// How hard a hinge or a slide pulls back to rest.
     Stiffness,
-    /// How much a hinge holds back.
+    /// How much a hinge or a slide holds back.
     Damping,
     Mass,
     /// How much the air slows its turning.
     SpinDrag,
-    /// Where a hinge pulls it to.
+    /// Where a hinge or a slide pulls it to.
     Rest,
 }
 
@@ -54,9 +58,10 @@ pub struct Reach {
 }
 
 impl Quantity {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Bounce,
         Self::Drag,
+        Self::Friction,
         Self::Gravity,
         Self::Stiffness,
         Self::Damping,
@@ -69,19 +74,19 @@ impl Quantity {
         match self {
             Self::Bounce => "Bounciness",
             Self::Drag => "Drag",
+            Self::Friction => "Friction",
             Self::Gravity => "Gravity ×",
             Self::Stiffness => "Spring back",
             Self::Damping => "Hold back",
             Self::Mass => "Mass",
             Self::SpinDrag => "Angular drag",
-            Self::Rest => "Rest angle",
+            Self::Rest => "Rest place",
         }
     }
 
     pub fn unit(self) -> &'static str {
         match self {
             Self::Mass => "kg",
-            Self::Rest => "degrees",
             _ => "",
         }
     }
@@ -91,6 +96,7 @@ impl Quantity {
         let (lo, hi, times) = match self {
             Self::Bounce => (0.0, 1.0, false),
             Self::Drag | Self::SpinDrag => (0.0, 3.0, false),
+            Self::Friction => (0.0, 1.5, false),
             Self::Gravity => (0.2, 2.5, true),
             Self::Stiffness => (0.1, 400.0, true),
             Self::Damping => (0.005, 40.0, true),
@@ -108,6 +114,7 @@ impl Quantity {
             Self::Mass | Self::Stiffness => (0.001, 1e6),
             Self::Damping => (0.001, 1e6),
             Self::Drag | Self::SpinDrag => (0.0, 100.0),
+            Self::Friction => (0.0, 10.0),
             Self::Rest => (-180.0, 180.0),
         }
     }

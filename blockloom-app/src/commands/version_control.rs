@@ -32,6 +32,7 @@ const IGNORE: &str = "\
 /.blockloom/backups/
 /.blockloom/plugin-history/
 /.blockloom/plugin-migrations/
+/references/motions/*/footage/
 /Cargo.toml
 /Cargo.lock
 /target/

@@ -34,6 +34,7 @@ pub mod plan;
 pub mod presets;
 pub mod query;
 pub mod sample;
+pub mod side;
 pub mod spec;
 pub mod validate;
 pub mod vr_starter;

@@ -38,6 +38,11 @@ pub struct Case {
     /// The steps it landed at, if anybody listened.
     pub landed: Option<Vec<f64>>,
     pub missed: Vec<[f64; 2]>,
+    /// How many steps early or late a landing still counts.
+    pub heed: f64,
+    /// Hits that change its speed by less than this a second may be there or
+    /// not: whoever watched couldn't tell.
+    pub faint: f64,
     /// Where it is let go, and how fast.
     pub start: f64,
     pub speed: f64,
@@ -80,6 +85,9 @@ pub struct Against {
     pub usual: f64,
     pub near: f64,
     pub landings: Heard,
+    /// In what way it is off. It decides nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat: Option<crate::beat::Beat>,
     /// Why there is nothing to compare.
     pub trouble: Option<String>,
 }
@@ -124,28 +132,28 @@ fn scale(unit: Unit, follows: Follows, flat: bool) -> Result<f64, String> {
         }
         (Follows::Turn, Unit::Degree) => 1.0,
         (Follows::Turn, Unit::Radian) => 180.0 / std::f64::consts::PI,
-        (Follows::Height, Unit::Metre) => {
+        (Follows::Turn, _) => return Err("A turn isn't a length: say its unit again".into()),
+        (_, Unit::Metre) => {
             if flat {
                 PIXELS
             } else {
                 1.0
             }
         }
-        (Follows::Height, Unit::Centimetre) => {
+        (_, Unit::Centimetre) => {
             if flat {
                 PIXELS / 100.0
             } else {
                 0.01
             }
         }
-        (Follows::Height, Unit::Pixel) if flat => 1.0,
-        (Follows::Height, Unit::Pixel) => {
+        (_, Unit::Pixel) if flat => 1.0,
+        (_, Unit::Pixel) => {
             return Err(
                 "It is in pixels and this scene is in metres: bring it in again in metres".into(),
             );
         }
-        (Follows::Height, _) => return Err("A height isn't an angle: say its unit again".into()),
-        (Follows::Turn, _) => return Err("A turn isn't a length: say its unit again".into()),
+        _ => return Err("A length isn't an angle: say its unit again".into()),
     })
 }
 
@@ -153,8 +161,8 @@ fn scale(unit: Unit, follows: Follows, flat: bool) -> Result<f64, String> {
 pub fn usual_near(follows: Follows, flat: bool) -> f64 {
     match follows {
         Follows::Turn => 2.0,
-        Follows::Height if flat => 0.03 * PIXELS,
-        Follows::Height => 0.03,
+        _ if flat => 0.03 * PIXELS,
+        _ => 0.03,
     }
 }
 
@@ -162,17 +170,23 @@ pub fn usual_near(follows: Follows, flat: bool) -> f64 {
 pub fn ready(motion: &Motion, trial: &Trial, track: &Track, place: Place) -> Result<Case, String> {
     track.check()?;
     if track.follows != motion.follows {
-        return Err(match motion.follows {
-            Follows::Height => "It says how far something turned, not how high it was",
-            Follows::Turn => "It says how high something was, not how far it turned",
-        }
-        .into());
+        let says = |follows| match follows {
+            Follows::Height => "how high something was",
+            Follows::Turn => "how far something turned",
+            Follows::Slide => "how far something slid",
+            Follows::Spring => "how far out a spring let something",
+        };
+        return Err(format!(
+            "It says {}, not {}",
+            says(track.follows),
+            says(motion.follows)
+        ));
     }
     let by = scale(track.unit, track.follows, place.flat)?;
     let rate = track.rate.ok_or(
         "Nobody knows how long its instants are apart, so its speed could be anything: say how many there are a second",
     )?;
-    let drawn = track.made == Made::Drawn;
+    let drawn = track.made.timed();
     let (up, down) = (place.rate / rate, rate / place.rate);
     if !drawn && !whole(up) && !whole(down) {
         return Err(format!(
@@ -210,11 +224,19 @@ pub fn ready(motion: &Motion, trial: &Trial, track: &Track, place: Place) -> Res
         let of = track.last + 1;
         notes.push(format!("{gone} of its {of} instants weren't seen"));
     }
+    if let Made::Filmed { .. } = track.made {
+        let gaps = track.samples.windows(2).map(|w| f64::from(w[1].0 - w[0].0));
+        let blind: f64 = gaps.filter(|g| *g > 1.5 * track.late.max(1.0)).sum();
+        if blind > 0.0 {
+            let (blind, of) = (blind / rate, f64::from(track.last) / rate);
+            notes.push(format!("{blind:.2} s of its {of:.2} s weren't seen"));
+        }
+    }
     if track.capped {
         notes.push("It was cut off while it still moved, so nothing after that counts".into());
     }
     let (landed, missed) = match (&track.touches, motion.follows) {
-        (Touches::Yes { at, missed }, Follows::Height) => (
+        (Touches::Yes { at, missed }, follows) if follows != Follows::Slide => (
             Some(at.iter().map(|t| step(*t)).collect()),
             missed.iter().map(|[a, b]| [step(*a), step(*b)]).collect(),
         ),
@@ -224,10 +246,19 @@ pub fn ready(motion: &Motion, trial: &Trial, track: &Track, place: Place) -> Res
     if !missed.is_empty() {
         notes.push("Nobody was listening for part of it, so landings in there don't count".into());
     }
+    if track.faint > 0.0 && matches!(track.touches, Touches::Yes { .. }) {
+        notes.push(format!(
+            "A hit that changes its speed by less than {:.0} {} a second can't be told in the clip, so one more or less of those doesn't count",
+            track.faint,
+            motion.follows.unit(place.flat),
+        ));
+    }
     let last = step(track.last).floor();
     if last < 1.0 {
         return Err("It is over before the scene takes a step: record for longer".into());
     }
+    // The last of it can be after the last whole step.
+    let points: Vec<(f64, f64)> = points.into_iter().filter(|p| p.0 <= last).collect();
     Ok(Case {
         trial: trial.id.clone(),
         name: trial.name.clone(),
@@ -243,6 +274,8 @@ pub fn ready(motion: &Motion, trial: &Trial, track: &Track, place: Place) -> Res
         capped: track.capped,
         landed,
         missed,
+        heed: STEP_NEAR + track.late * up,
+        faint: track.faint,
         start,
         speed: trial.start.speed,
         load: trial.load,
@@ -253,8 +286,8 @@ pub fn ready(motion: &Motion, trial: &Trial, track: &Track, place: Place) -> Res
 /// How far apart two turns are the short way round, or two heights.
 pub fn apart(follows: Follows, a: f64, b: f64) -> f64 {
     match follows {
-        Follows::Height => a - b,
         Follows::Turn => (a - b + 180.0).rem_euclid(360.0) - 180.0,
+        _ => a - b,
     }
 }
 
@@ -271,6 +304,17 @@ impl Case {
         Some(a - apart(self.follows, a, b) * part)
     }
 
+    /// What was seen at a step, or between two that were.
+    pub fn seen(&self, step: f64) -> Option<f64> {
+        let n = self.points.partition_point(|p| p.0 <= step + 1e-6);
+        let (at, a) = *self.points.get(n.checked_sub(1)?)?;
+        if (step - at).abs() < 1e-6 {
+            return Some(a);
+        }
+        let (to, b) = *self.points.get(n)?;
+        Some(a - apart(self.follows, a, b) * (step - at) / (to - at))
+    }
+
     /// Pairs landings up in order. Gives the pairs, those only the example
     /// has, and those only the run has. One right beside a stretch nobody
     /// listened in, the end, or the line between landing and settling may be
@@ -283,32 +327,48 @@ impl Case {
             .map(|(at, air)| (f64::from(*at), f64::from(*air) >= least + 2.0))
             .collect();
         let close = |at: f64| {
-            at > f64::from(self.last) - STEP_NEAR
+            at > f64::from(self.last) - self.heed
                 || self
                     .missed
                     .iter()
-                    .any(|[a, b]| at >= a - STEP_NEAR && at <= b + STEP_NEAR)
+                    .any(|[a, b]| at >= a - self.heed && at <= b + self.heed)
+        };
+        // Something that is held may only just reach what it hits. Whether it
+        // does then changes nothing anybody can see.
+        let soft = |at: f64, value: &dyn Fn(f64) -> Option<f64>| {
+            let speed = value(at - 3.0)
+                .zip(value(at - 1.0))
+                .map(|(a, b)| apart(self.follows, b, a).abs() / 2.0 * self.rate);
+            self.follows.held() && speed.is_some_and(|v| v * HOP < self.near)
+        };
+        let faint = |at: f64| {
+            let speed = |a: f64, b: f64| {
+                let (a, b) = (self.at(run, a)?, self.at(run, b)?);
+                Some(apart(self.follows, b, a) / 2.0 * self.rate)
+            };
+            let both = speed(at - 3.0, at - 1.0).zip(speed(at + 1.0, at + 3.0));
+            both.is_some_and(|(a, b)| (b - a).abs() < self.faint)
         };
         let (mut pairs, mut few, mut many) = (vec![], vec![], vec![]);
         let mut n = 0;
         for &at in landed {
-            while let Some(&(mine, sure)) = own.get(n).filter(|o| o.0 < at - STEP_NEAR - 1e-6) {
-                if sure && !close(mine) {
+            while let Some(&(mine, sure)) = own.get(n).filter(|o| o.0 < at - self.heed - 1e-6) {
+                if sure && !close(mine) && !faint(mine) && !soft(mine, &|t| self.at(run, t)) {
                     many.push(mine);
                 }
                 n += 1;
             }
-            match own.get(n).filter(|o| o.0 <= at + STEP_NEAR + 1e-6) {
+            match own.get(n).filter(|o| o.0 <= at + self.heed + 1e-6) {
                 Some(&(mine, _)) => {
                     pairs.push((at, mine));
                     n += 1;
                 }
-                None if !close(at) => few.push(at),
+                None if !close(at) && !soft(at, &|t| self.seen(t)) => few.push(at),
                 None => {}
             }
         }
         for &(mine, sure) in &own[n.min(own.len())..] {
-            if sure && !close(mine) {
+            if sure && !close(mine) && !faint(mine) && !soft(mine, &|t| self.at(run, t)) {
                 many.push(mine);
             }
         }
@@ -316,7 +376,12 @@ impl Case {
     }
 
     fn heard(&self, run: &Run) -> Heard {
-        if self.follows == Follows::Turn {
+        // Something that is held need never touch anything, and then there is
+        // nothing to hear. Once it does in the game, silence isn't enough.
+        let quiet = self.landed.as_ref().is_none_or(Vec::is_empty);
+        if self.follows == Follows::Slide
+            || self.follows.held() && quiet && run.landings.is_empty() && !run.lost
+        {
             return Heard::Apart;
         }
         let Some(landed) = &self.landed else {
@@ -338,12 +403,21 @@ impl Case {
             };
         }
         let time = |step: f64| format!("{:.2} s", step / self.rate);
+        let (land, lands) = if self.follows.held() {
+            ("hit something", "hits something")
+        } else {
+            ("land", "lands")
+        };
         let why = match (few.first(), many.first()) {
             (Some(a), Some(b)) => {
-                format!("it should land at {} and lands at {}", time(*a), time(*b))
+                format!(
+                    "it should {land} at {} and {lands} at {}",
+                    time(*a),
+                    time(*b)
+                )
             }
-            (Some(a), None) => format!("it should land at {} and doesn't", time(*a)),
-            (None, Some(b)) => format!("it lands at {} and shouldn't", time(*b)),
+            (Some(a), None) => format!("it should {land} at {} and doesn't", time(*a)),
+            (None, Some(b)) => format!("it {lands} at {} and shouldn't", time(*b)),
             (None, None) => String::new(),
         };
         Heard::Differs {
@@ -380,6 +454,7 @@ impl Case {
         }
         out.usual = (sum / out.spots.max(1) as f64).sqrt();
         out.landings = self.heard(run);
+        out.beat = crate::beat::beat(self, run);
         out
     }
 
@@ -496,6 +571,31 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_too_faint_for_who_watched_may_be_there() {
+        // It comes at 60 degrees a second and goes back at 40.
+        let values: Vec<f64> = (0..61)
+            .map(|n| f64::from(if n < 30 { 30 - n } else { 0 }) + f64::from((n - 30).max(0)) / 1.5)
+            .collect();
+        let mut track = track(&values);
+        (track.follows, track.unit) = (Follows::Turn, crate::example::Unit::Degree);
+        track.touches = Touches::Yes {
+            at: vec![],
+            missed: vec![],
+        };
+        let hit = run(&values, &[(30, 30)]);
+        let held = |faint: f64| {
+            let track = Track {
+                faint,
+                ..track.clone()
+            };
+            let case = ready(&motion(Follows::Turn), &trial(), &track, PLACE).unwrap();
+            case.hold(&hit)
+        };
+        assert!(!held(0.0).bears(), "{:?}", held(0.0));
+        assert!(!held(80.0).bears() && held(120.0).bears());
+    }
+
+    #[test]
     fn rates_that_never_meet_are_refused() {
         let at = |rate: Option<f64>, steps: Option<f64>| {
             let mut track = track(&[1.0; 61]);
@@ -510,6 +610,15 @@ mod tests {
         assert!(fast.notes[0].contains("120"), "{:?}", fast.notes);
         let slow = at(Some(30.0), Some(60.0)).unwrap();
         assert_eq!((slow.points[1].0, slow.last), (2.0, 120));
+        // In thousandths, as out of a clip, its end falls between two steps.
+        let mut track = track(&[1.0; 991]);
+        (track.rate, track.touches) = (Some(1000.0), Touches::No);
+        track.made = Made::Filmed {
+            film: String::new(),
+            marks: String::new(),
+        };
+        let odd = ready(&motion(Follows::Height), &trial(), &track, PLACE).unwrap();
+        assert!(odd.last == 59 && odd.points.iter().all(|p| p.0 <= 59.0));
     }
 
     #[test]

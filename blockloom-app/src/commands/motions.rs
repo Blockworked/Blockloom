@@ -6,25 +6,29 @@
 //! takes a while, so nobody waits on the project for it, and putting values
 //! in is refused when the scene or the example moved on meanwhile.
 
+mod clip;
 pub(crate) mod fields;
 mod files;
+mod next;
 mod play;
 
 use super::{auto_save, emit, lock, project_dir, push_undo, sync_runtime};
 use crate::AppHandle;
 use crate::state::{AppState, SharedState};
 use blockloom_core::motions::{self, DIR, EXTENSION, current, same};
+use blockloom_core::physics::side;
 use blockloom_core::physics::watch::{Ask, Cast, SOLID, Test};
 use blockloom_core::project::Project;
 use blockloom_core::scene::Mode;
+use blockloom_motion::direct::Mix;
 use blockloom_motion::example::{
-    Applied, Basis, FORMAT, Follows, Load, Made, Motion, Prop, Role, Start, Touches, Track, Trial,
-    Unit,
+    Applied, Basis, Clip, FORMAT, Follows, Leave, Load, Made, Motion, Prop, Range, Role, Start,
+    Touches, Track, Trial, Unit,
 };
-use blockloom_motion::hold::{Against, Case, Place, ready as readied, usual_near};
+use blockloom_motion::film::Film;
+use blockloom_motion::hold::{Against, Case, Heard, Place, ready as readied, usual_near};
 use blockloom_motion::report::{Match, Standing, said, weigh};
 use blockloom_motion::search::{Candidate, Found, Job, MOST, Origin, find};
-use blockloom_motion::suggest;
 use blockloom_motion::{Quantity, Reach, Recipe, Run, Stage, round};
 use play::{Game, Player};
 use serde::{Deserialize, Serialize};
@@ -78,6 +82,8 @@ struct Kept {
     #[serde(rename = "match")]
     found: Match,
     curves: Curves,
+    /// What the prop had then. Putting a match in doesn't change that.
+    was: Recipe,
 }
 
 fn place(state: &SharedState) -> Result<(PathBuf, Shared), String> {
@@ -245,8 +251,7 @@ impl Set {
         Game {
             player,
             project: &self.project,
-            prop: &self.motion.prop,
-            follows: self.motion.follows,
+            motion: &self.motion,
             tests: cases.iter().map(play::test).collect(),
         }
     }
@@ -347,20 +352,34 @@ pub(crate) fn create(
             scene: scene.id.clone(),
             actor: own.id.clone(),
         };
-        // One with a hinge swings, unless somebody says otherwise.
-        let hinged = fields::fits(project, &prop, Follows::Turn).is_ok();
-        let usual = if hinged {
-            Follows::Turn
-        } else {
-            Follows::Height
-        };
+        // What holds it says what it does, unless somebody says otherwise.
+        let usual = fields::usual(project, &prop);
         (prop, follows.unwrap_or(usual))
     };
     let slug = slug(&dir, name);
     let path = format!("{DIR}/{slug}/{slug}.{EXTENSION}");
-    files::save(&dir, &path, &Motion::new(&slug, name, prop, follows))?;
+    let mut motion = Motion::new(&slug, name, prop, follows);
+    leave_off(state, &mut motion)?;
+    files::save(&dir, &path, &motion)?;
     moved(state, app)?;
     read(state, &path)
+}
+
+/// Something that has no spring at all isn't given a weak one to explain what
+/// it does, unless its author looks for one.
+fn leave_off(state: &SharedState, motion: &mut Motion) -> Result<(), String> {
+    let s = lock(state)?;
+    let project = s.project().ok_or(NO_PROJECT)?;
+    let own = motion.range(Quantity::Stiffness);
+    let now = fields::now(project, &motion.prop, motion.follows);
+    let none = now.is_ok_and(|now| now.get(&Quantity::Stiffness) == Some(&0.0));
+    if motion.follows == Follows::Turn && none {
+        motion
+            .ranges
+            .entry(Quantity::Stiffness)
+            .or_insert(Range { on: false, ..own });
+    }
+    Ok(())
 }
 
 /// How often what was put in still stands in the project.
@@ -419,9 +438,11 @@ fn told(kept: &Kept, old: bool) -> Value {
         "unused": found.unused,
         "notes": found.notes,
         "ask": found.ask,
+        "probe": found.probe,
         "took": found.took,
         "engine": kept.engine,
         "curves": kept.curves,
+        "was": kept.was,
     })
 }
 
@@ -470,6 +491,32 @@ pub(crate) fn read(state: &SharedState, path: &str) -> Result<Value, String> {
         };
         shown.insert(trial.id.clone(), json!({"track": about, "case": case}));
     }
+    let clips: BTreeMap<&str, Value> = motion
+        .clips
+        .iter()
+        .map(|own| {
+            let film = &own.film;
+            let seen = own.seen.as_ref().and_then(|s| files::seen(&dir, path, s));
+            let trial = motion.trial(&own.trial);
+            let track = trial.and_then(|t| files::track(&dir, path, &t.track).ok());
+            let fresh = track.is_some_and(
+                |t| matches!(&t.made, Made::Filmed { marks: m, .. } if *m == marks(film)),
+            );
+            let home = files::folder(path).unwrap_or_default();
+            let told = json!({
+                "folder": dir.join(home).join(clip::folder(film)),
+                "here": dir.join(home).join(clip::picture(film, 0)).is_file(),
+                "seen": seen,
+                // Something was marked anew since it was followed.
+                "stale": own.seen.is_some() && !fresh,
+                "trouble": film.check(motion.follows).err(),
+                "scale": seen.as_ref().and_then(|s| film.scale(motion.follows, s)),
+                // Seconds from its first picture to when it was let go.
+                "lead": seen.as_ref().and_then(|s| film.lead(motion.follows, s)).map(|l| l.0),
+            });
+            (own.id.as_str(), told)
+        })
+        .collect();
     let now = fields::now(&project, &motion.prop, motion.follows);
     let own_key = key(&project, &motion).ok();
     let last = kept(&dir, path);
@@ -503,19 +550,30 @@ pub(crate) fn read(state: &SharedState, path: &str) -> Result<Value, String> {
         "allowed": motion.allowed().err(),
         "settings": all.collect::<Vec<_>>(),
         "near": motion.near.unwrap_or_else(|| usual_near(motion.follows, own.flat)),
-        "unit": match (motion.follows, own.flat) {
-            (Follows::Turn, _) => "degrees",
-            (Follows::Height, true) => "px",
-            (Follows::Height, false) => "m",
-        },
+        "unit": motion.follows.unit(own.flat),
         "rate": own.rate,
         "trials": shown,
+        "clips": clips,
+        "look": look(&project, &motion),
         "match": last.as_ref().map(|k| told(k, own_key.as_ref() != Some(&k.found.key))),
         "applied": applied,
         "canUndo": desk.before.iter().any(|(p, _)| *p == dir.join(path)),
         "busy": desk.progress.is_some(),
         "running": running,
     }))
+}
+
+/// The prop and what is around it as somebody sees them who watches it.
+fn look(project: &Project, motion: &Motion) -> Option<side::Side> {
+    let scene = project.scene(&motion.prop.scene)?;
+    let way = motion.way.unwrap_or_default().map(|v| v as f32);
+    let watched = match motion.follows {
+        Follows::Height => side::Watched::Height,
+        Follows::Turn => side::Watched::Turn,
+        Follows::Slide | Follows::Spring => side::Watched::Along(way),
+    };
+    let (mode, physics) = (project.world.mode, &project.physics);
+    side::side(&scene.actors, mode, physics, &motion.prop.actor, watched)
 }
 
 fn round_to(v: f64) -> f64 {
@@ -565,6 +623,18 @@ pub(crate) fn edit(
             return Err("A change is an object with the parts of the example that change".into());
         }
         let mut document = serde_json::to_value(&*motion).map_err(|e| e.to_string())?;
+        // What a change leaves out of a range stays as it is, or as it usually is.
+        for (key, range) in change["ranges"].as_object().into_iter().flatten() {
+            let own = document["ranges"].get(key).is_some();
+            if let (false, true, Ok(q)) =
+                (own, range.is_object(), serde_json::from_value(json!(key)))
+            {
+                if document["ranges"].is_null() {
+                    document["ranges"] = json!({});
+                }
+                document["ranges"][key] = json!(motion.range(q));
+            }
+        }
         super::captures::lay(&mut document, change);
         let mut next: Motion = serde_json::from_value(document)
             .map_err(|e| format!("That change doesn't fit an example: {e}"))?;
@@ -578,6 +648,21 @@ pub(crate) fn edit(
             })?;
             // Nobody can unsee one.
             trial.looked.clone_from(&own.looked);
+        }
+        for clip in &mut next.clips {
+            let own = motion.clip(&clip.id);
+            let own = own.ok_or("A clip has to be brought in first: add it")?;
+            // What the file says of itself stands, and only following it says
+            // what was seen.
+            let (is, was) = (&mut clip.film, &own.film);
+            is.sha256.clone_from(&was.sha256);
+            is.times.clone_from(&was.times);
+            (is.size, is.pictures, is.rate) = (was.size, was.pictures, was.rate);
+            clip.seen.clone_from(&own.seen);
+            clip.trial.clone_from(&own.trial);
+        }
+        if next.follows != motion.follows || next.prop != motion.prop {
+            leave_off(state, &mut next)?;
         }
         next.id.clone_from(&motion.id);
         next.version = motion.version;
@@ -697,6 +782,8 @@ pub(crate) fn record(
             capped: false,
             landed: None,
             missed: vec![],
+            heed: 1.0,
+            faint: 0.0,
             start: start.at.unwrap_or_default(),
             speed: start.speed,
             load: how.load,
@@ -705,6 +792,7 @@ pub(crate) fn record(
     };
     let seen = player.ask(&Ask {
         actor: prop.actor.clone(),
+        along: play::along(&motion),
         casts: vec![Cast::default()],
         tests: vec![test],
     })?;
@@ -724,7 +812,7 @@ pub(crate) fn record(
     if samples.is_empty() {
         return Err(match motion.follows {
             Follows::Turn => format!("{name} has no hinge to measure a turn about: add one"),
-            Follows::Height => format!("{name} was never there while it was recorded"),
+            _ => format!("{name} was never there while it was recorded"),
         });
     }
     let near = motion
@@ -735,14 +823,14 @@ pub(crate) fn record(
     let (lo, hi) = end.iter().fold((f64::MAX, f64::MIN), |(lo, hi), s| {
         (lo.min(s.1), hi.max(s.1))
     });
-    let height = motion.follows == Follows::Height;
+    let length = motion.follows.length();
     let least = (blockloom_motion::HOP * own.rate).round() as u32;
     let track = Track {
         version: FORMAT,
         follows: motion.follows,
         rate: Some(own.rate),
         steps: Some(own.rate),
-        unit: match (height, own.flat) {
+        unit: match (length, own.flat) {
             (false, _) => Unit::Degree,
             (true, true) => Unit::Pixel,
             (true, false) => Unit::Metre,
@@ -750,7 +838,7 @@ pub(crate) fn record(
         samples,
         last: seen.ticks,
         capped: hi - lo > near / 2.0,
-        touches: if height && !run.lost {
+        touches: if motion.follows != Follows::Slide && !run.lost {
             let all = run.landings.iter().filter(|l| l.1 >= least);
             Touches::Yes {
                 at: all.map(|l| l.0).collect(),
@@ -769,7 +857,14 @@ pub(crate) fn record(
         },
         ..Track::default()
     };
-    let speed = if height { seen.speed[1] } else { seen.spin };
+    let speed = match motion.follows {
+        Follows::Height => seen.speed[1],
+        Follows::Turn => seen.spin,
+        Follows::Slide | Follows::Spring => {
+            let both = seen.speed.iter().zip(&seen.way);
+            both.map(|(a, b)| a * b).sum()
+        }
+    };
     rework(state, app, path, None, |dir, motion| {
         own_word(motion);
         let trial = Trial {
@@ -782,9 +877,23 @@ pub(crate) fn record(
             load: how.load,
             ..Trial::default()
         };
+        hears(motion, &track);
         let id = add(dir, path, motion, &track, trial)?;
         Ok(json!({"trial": id, "capped": track.capped, "touches": track.touches}))
     })
+}
+
+/// Something that is held and hits something says how bouncy it is as well,
+/// so that is looked for unless its author decided about it.
+fn hears(motion: &mut Motion, track: &Track) {
+    let hits = matches!(&track.touches, Touches::Yes { at, .. } if !at.is_empty());
+    if hits && motion.follows.held() {
+        let own = motion.range(Quantity::Bounce);
+        motion
+            .ranges
+            .entry(Quantity::Bounce)
+            .or_insert(Range { on: true, ..own });
+    }
 }
 
 /// What somebody makes here themselves is theirs to use.
@@ -924,6 +1033,158 @@ pub(crate) fn add_files(
     })
 }
 
+/// Of what somebody marked in a clip, to tell whether a track is from that.
+fn marks(film: &Film) -> String {
+    let text = serde_json::to_string(film).unwrap_or_default();
+    files::hash(text.as_bytes())[..16].into()
+}
+
+/// `add-motion-clip`: brings in a local clip to follow a prop in.
+pub(crate) fn add_clip(
+    state: &SharedState,
+    app: &AppHandle,
+    path: &str,
+    source: &str,
+) -> Result<Value, String> {
+    let (dir, _) = place(state)?;
+    let home = dir.join(files::folder(path)?);
+    files::open(&dir, path)?;
+    let film = clip::bring(&home, Path::new(source))?;
+    rework(state, app, path, None, |_, motion| {
+        if let Some(own) = motion.clips.iter().find(|c| c.film.sha256 == film.sha256) {
+            return Ok(json!({"clip": own.id}));
+        }
+        // Whose it is isn't for anybody here to guess.
+        if motion.clips.is_empty() && motion.trials.is_empty() {
+            motion.leave = Leave::default();
+        }
+        let id = (1..)
+            .map(|n| format!("c{n}"))
+            .find(|id| motion.clip(id).is_none())
+            .unwrap_or_default();
+        motion.clips.push(Clip {
+            id: id.clone(),
+            film,
+            ..Clip::default()
+        });
+        Ok(json!({"clip": id}))
+    })
+}
+
+/// `follow-motion-clip`: follows the mark through a clip, and makes a trial of
+/// it if nothing stands against that. Done again, it changes that trial.
+pub(crate) fn follow_clip(
+    state: &SharedState,
+    app: &AppHandle,
+    path: &str,
+    id: &str,
+    role: Option<Role>,
+) -> Result<Value, String> {
+    let (dir, desk) = place(state)?;
+    let motion = files::open(&dir, path)?;
+    let own = motion.clip(id).ok_or("There is no such clip: add it")?;
+    let (film, follows) = (own.film.clone(), motion.follows);
+    let home = dir.join(files::folder(path)?);
+    let (busy, stop) = Busy::new(&desk, film.pictures as usize)?;
+    let mut reel = clip::Pictures {
+        home: &home,
+        film: &film,
+    };
+    let seen = film.follow(follows, &mut reel, &mut |n, of| {
+        locked(&desk).progress = Some((n as usize, of as usize, f64::MAX));
+        !stop.load(Ordering::Relaxed)
+    })?;
+    drop(busy);
+    // How high it lies in the scene is how high it lies in the clip.
+    let lift = match follows {
+        Follows::Height => lies(state, &motion)?,
+        _ => 0.0,
+    };
+    let track = film.track(follows, &seen, &marks(&film));
+    rework(state, app, path, Some(motion.revision), |dir, motion| {
+        let kept = files::keep_seen(dir, path, &seen)?;
+        let mut told =
+            json!({"seen": seen.places.len(), "lost": seen.lost.len(), "signs": seen.signs});
+        let trial = match &track {
+            Err(why) => {
+                told["trouble"] = why.clone().into();
+                None
+            }
+            Ok(track) => {
+                let mut start = film.start(track).unwrap_or_default();
+                start.at = start.at.map(|at| at + lift);
+                hears(motion, track);
+                let had = motion.clip(id).map(|c| c.trial.clone()).unwrap_or_default();
+                let at = motion.trials.iter().position(|t| t.id == had);
+                Some(if let Some(at) = at {
+                    let source = files::keep(dir, path, track)?;
+                    let own = &mut motion.trials[at];
+                    (own.track, own.start, own.lift) = (source, start, lift);
+                    own.role = role.unwrap_or(own.role);
+                    // What is seen in it now nobody saw before.
+                    own.looked.clear();
+                    had
+                } else {
+                    let stem = film
+                        .name
+                        .rsplit_once('.')
+                        .map_or(film.name.as_str(), |n| n.0);
+                    let trial = Trial {
+                        name: stem.into(),
+                        role: role.unwrap_or_default(),
+                        start,
+                        lift,
+                        ..Trial::default()
+                    };
+                    add(dir, path, motion, track, trial)?
+                })
+            }
+        };
+        told["trial"] = json!(trial);
+        if let Some(own) = motion.clips.iter_mut().find(|c| c.id == id) {
+            own.seen = Some(kept);
+            own.trial = trial.unwrap_or_else(|| own.trial.clone());
+        }
+        Ok(told)
+    })
+}
+
+/// How high the prop is once it has come down to lie in its scene.
+fn lies(state: &SharedState, motion: &Motion) -> Result<f64, String> {
+    let (dir, _) = place(state)?;
+    let (project, runtime) = {
+        let s = lock(state)?;
+        (s.project().cloned().ok_or(NO_PROJECT)?, play::runtime(&s)?)
+    };
+    fields::fits(&project, &motion.prop, motion.follows)?;
+    let rate = where_to(&project, &motion.prop).rate;
+    let dull = Recipe::from([(Quantity::Bounce, 0.0)]);
+    let mut player = Player::start(&runtime, &project, &motion.prop, &dir)?;
+    let mut game = Game {
+        player: &mut player,
+        project: &project,
+        motion,
+        tests: vec![Test {
+            ticks: (4.0 * rate) as u32,
+            ..Test::default()
+        }],
+    };
+    // One that can't be made dull is taken as it is.
+    let seen = match game.seen(&[dull]) {
+        Ok(seen) => seen,
+        Err(_) => game.seen(&[Recipe::new()])?,
+    };
+    let seen = seen.into_iter().flatten().next().unwrap_or_default();
+    if let Some(why) = seen.trouble {
+        return Err(why);
+    }
+    let end = seen.places.last().map(|p| f64::from(p[1]));
+    let end = end.filter(|v| v.is_finite() && !seen.touches.is_empty());
+    end.map(round_to).ok_or_else(|| {
+        "The prop never comes to lie on anything in its scene: put a floor under it".into()
+    })
+}
+
 /// What a match is asked for beyond the example itself.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -1020,86 +1281,6 @@ fn job(set: &Set, game: &mut Game, wanted: &Wanted) -> Result<Job, String> {
     })
 }
 
-/// Trials somebody could do that may tell recipes apart.
-fn proposals(set: &Set, mass: f64) -> Vec<suggest::Ask> {
-    let learn = &set.learn;
-    let far = learn.iter().map(|c| c.start.abs()).fold(0.0, f64::max);
-    let seconds = learn.iter().map(|c| f64::from(c.last) / c.rate);
-    let seconds = (seconds.fold(1.0, f64::max) * 10.0).round() / 10.0;
-    let ask = |what: String, start: Start, load, seconds| suggest::Ask {
-        what,
-        start,
-        load,
-        seconds,
-        gap: 0.0,
-    };
-    let at = |at: f64| Start {
-        at: Some(at),
-        speed: 0.0,
-    };
-    match set.motion.follows {
-        Follows::Turn => {
-            let own = fields::actor(&set.project, &set.motion.prop).ok();
-            let hinge = own.and_then(|a| {
-                let mut all = a.components.constraints();
-                all.find(|c| c.enabled).map(|c| c.anchor)
-            });
-            // Past its middle from where it hangs.
-            let below = hinge
-                .unwrap_or_default()
-                .map(|v| round(f64::from(-v) * 0.75) + 0.0);
-            let weights = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0];
-            let weight = weights
-                .into_iter()
-                .min_by(|a, b| (a - mass).abs().total_cmp(&(b - mass).abs()))
-                .unwrap_or(1.0);
-            let turn = far.clamp(10.0, 60.0).round();
-            let wide = (turn * 1.5).min(80.0).round();
-            vec![
-                ask(
-                    format!("Let it go from {wide} degrees and watch it for {seconds} s"),
-                    at(wide),
-                    None,
-                    seconds,
-                ),
-                ask(
-                    format!(
-                        "Hang {weight} kg on it at {}, {}, {} from its middle and let it go from {turn} degrees",
-                        below[0], below[1], below[2]
-                    ),
-                    at(turn),
-                    Some(Load {
-                        mass: weight,
-                        at: below,
-                    }),
-                    seconds,
-                ),
-            ]
-        }
-        Follows::Height => {
-            let high = round(far * 1.5);
-            let long = seconds.max(2.0) * 2.0;
-            vec![
-                ask(
-                    format!("Drop it from {high} and watch it for {long} s"),
-                    at(high),
-                    None,
-                    long,
-                ),
-                ask(
-                    format!(
-                        "Drop it from {} again and watch it for {long} s",
-                        round(far)
-                    ),
-                    at(far),
-                    None,
-                    long,
-                ),
-            ]
-        }
-    }
-}
-
 /// `match-motion`: works out which settings bring the prop to its example.
 /// The trials kept to check with are played once, at the very end.
 pub(crate) fn match_it(
@@ -1146,6 +1327,7 @@ pub(crate) fn match_it(
         engine: env!("CARGO_PKG_VERSION").into(),
         found,
         curves,
+        was: fields::now(&set.project, &set.motion.prop, set.motion.follows)?,
     };
     files::save(&set.dir, path, &now)?;
     let text = serde_json::to_string(&kept).map_err(|e| e.to_string())?;
@@ -1165,6 +1347,7 @@ fn search(
     let mut game = set.game(player, &set.learn);
     let job = job(set, &mut game, wanted)?;
     let mass = job.bodies.first().map_or(1.0, |b| b.mass);
+    let ground = job.ground;
     let found: Found = find(&job, &mut game, &mut |p| {
         locked(desk).progress = Some((p.plays, p.most, p.best));
         !stop.load(Ordering::Relaxed)
@@ -1178,6 +1361,20 @@ fn search(
         &set.check,
         Some(&mut checks),
     )?;
+    // Two surfaces make one bounce, and a dull one can hold the other back.
+    let high = out
+        .found
+        .picked()
+        .and_then(|c| c.recipe.get(&Quantity::Bounce));
+    let full = motion.range(Quantity::Bounce).hi >= 1.0 && high.is_some_and(|b| *b > 0.97);
+    if full && ground.mix != Mix::Higher && ground.bounce < 1.0 {
+        let much = round(ground.bounce);
+        out.notes.push(format!(
+            "It can't bounce more than this: what it hits has a bounce of {much}, which holds it back. Set how its Collider combines bounces to Maximum and match again"
+        ));
+    }
+    out.notes.extend(late_by_a_step(set, &out));
+    out.notes.extend(touchy(set, player, &out)?);
     let recipes: Vec<Recipe> = out
         .found
         .candidates
@@ -1185,26 +1382,7 @@ fn search(
         .map(|c| c.recipe.clone())
         .collect();
     if out.standing == Standing::Several {
-        let pick = out.found.pick;
-        let apart: Vec<Recipe> = out
-            .found
-            .candidates
-            .iter()
-            .enumerate()
-            .filter(|(n, c)| *n == pick || c.from == Origin::Other)
-            .map(|(_, c)| c.recipe.clone())
-            .collect();
-        let asks = proposals(set, mass);
-        let tests = asks.iter().map(|ask| {
-            let mut case = set.learn[0].clone();
-            case.start = ask.start.at.unwrap_or_default();
-            (case.speed, case.load) = (0.0, ask.load);
-            case.last = (ask.seconds * case.rate).round() as u32;
-            play::test(&case)
-        });
-        let mut tries = set.game(player, &[]);
-        tries.tests = tests.collect();
-        out.ask = suggest::best(&asks, &apart, motion.follows, set.learn[0].near, &mut tries)?;
+        next::apart(set, player, mass, &mut out)?;
     }
     let all: Vec<Case> = set.learn.iter().chain(&set.check).cloned().collect();
     let runs = set.game(player, &all).play(&recipes)?;
@@ -1212,6 +1390,82 @@ fn search(
     let drawn = ids.zip(runs.iter().map(|runs| curves(&all, runs)));
     let drawn: Curves = drawn.collect();
     Ok((out, drawn))
+}
+
+/// A landing may come a step early or late, and at speed a step is a long way.
+/// So a path can fail by nothing but that, whatever its settings.
+fn late_by_a_step(set: &Set, out: &Match) -> Option<String> {
+    let one = out.found.picked()?;
+    let cases = set.learn.iter().chain(&set.check);
+    let held = one.learn.iter().chain(&one.check);
+    let (case, worst) = cases
+        .filter_map(|c| Some((c, held.clone().find(|h| h.trial == c.trial)?)))
+        .filter(|(c, h)| {
+            let step = h.when * c.rate;
+            let near = |at: &f64| (step - at).abs() <= 2.0;
+            let landed = c.landed.as_ref().is_some_and(|all| all.iter().any(near));
+            !h.path() && matches!(h.landings, Heard::Same { .. }) && landed
+        })
+        .max_by(|a, b| a.1.worst.total_cmp(&b.1.worst))?;
+    let unit = case.follows.unit(set.project.world.mode == Mode::TwoD);
+    Some(format!(
+        "{}: it is off the most by where it lands, at {} s. A step early or late is that far at such a speed. If that may pass, allow {} {unit} under Off by at most",
+        case.name,
+        round(worst.when),
+        round((worst.worst * 12.0).ceil() / 10.0),
+    ))
+}
+
+/// How something held comes back from a hit depends on where in a step the hit
+/// falls, so letting it go a little elsewhere can send the game itself quite
+/// another way. Nothing it is set to can be held to less than that.
+fn touchy(set: &Set, player: &mut Player, out: &Match) -> Result<Option<String>, String> {
+    let Some(one) = out.found.picked().filter(|_| set.motion.follows.held()) else {
+        return Ok(None);
+    };
+    let mut cases = Vec::new();
+    for case in &set.learn {
+        for by in [0.0, -0.5, -0.25, 0.25, 0.5] {
+            let start = case.start + by * case.near;
+            cases.push(Case {
+                start,
+                ..case.clone()
+            });
+        }
+    }
+    let runs = set
+        .game(player, &cases)
+        .play(std::slice::from_ref(&one.recipe))?;
+    let runs = runs.first().map_or(&[][..], Vec::as_slice);
+    let (mut most, mut near) = (0.0f64, 0.0);
+    for (own, case) in runs.chunks(5).zip(&set.learn) {
+        let [as_is, others @ ..] = own else { continue };
+        if as_is.landings.is_empty() {
+            continue;
+        }
+        for other in others {
+            let pairs = as_is.values.iter().zip(&other.values);
+            let off = pairs.map(|(a, b)| f64::from((a - b).abs()));
+            most = most.max(off.filter(|v| v.is_finite()).fold(0.0, f64::max));
+        }
+        near = case.near;
+    }
+    let unit = set
+        .motion
+        .follows
+        .unit(set.project.world.mode == Mode::TwoD);
+    let fine = if set.motion.follows.length() {
+        1e3
+    } else {
+        10.0
+    };
+    Ok((near > 0.0 && most > near).then(|| {
+        format!(
+            "Let go up to {} {unit} elsewhere, the game itself ends up as much as {} {unit} away after a hit. Don't count on another release coming nearer than that",
+            round(near / 2.0),
+            (most * fine).round() / fine,
+        )
+    }))
 }
 
 /// `try-motion`: plays values somebody set by hand through the trials that

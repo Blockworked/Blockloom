@@ -806,6 +806,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "undo-motion",
     "record-motion",
     "draw-motion",
+    "follow-motion-clip",
     "match-motion",
     "motion-progress",
     "stop-motion-match",
