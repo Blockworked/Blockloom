@@ -93,6 +93,8 @@ struct Surface {
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> space: Space;
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> objects: array<Object>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var<storage, read> shades: array<Shade>;
+// For each picture and lamp, a bit for each shade that can come between.
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var<storage, read> between: array<array<vec4<u32>, 16>>;
 
 @if(!PREPASS_PIPELINE)
 struct Seen {
@@ -249,9 +251,10 @@ fn vertex(vertex_in: Vertex) -> Seen {
 
 // How much of a lamp comes through to `p`, by what lies on the straight way.
 // A way is every mix of its two ends, so a block cuts it at six exact spots.
-fn open_to(lamp: Lamp, p: vec4<f32>) -> f32 {
-    for (var i = lamp.shades.x; i < lamp.shades.x + lamp.shades.y; i++) {
-        let it = shades[i];
+fn open_to(lamp: Lamp, can: vec4<u32>, p: vec4<f32>) -> f32 {
+    for (var at = 0u; at * 32u < lamp.shades.y; at++) {
+    for (var left = can[at]; left != 0u; left &= left - 1u) {
+        let it = shades[lamp.shades.x + at * 32u + firstTrailingBit(left)];
         let a = it.place * p;
         let b = it.place * lamp.at;
         if (it.half.w < 0.5) {
@@ -259,6 +262,8 @@ fn open_to(lamp: Lamp, p: vec4<f32>) -> f32 {
             var to = 1.0;
             let lo = it.half.xyz * a.w;
             let hi = it.half.xyz * b.w;
+            // Both ends off the same side: the whole way is, and most are so.
+            if (any((a.xyz > lo) & (b.xyz > hi)) || any((-a.xyz > lo) & (-b.xyz > hi))) { continue; }
             for (var j = 0; j < 3; j++) {
                 for (var side = -1.0; side < 1.5; side += 2.0) {
                     let fa = lo[j] - side * a[j];
@@ -299,6 +304,7 @@ fn open_to(lamp: Lamp, p: vec4<f32>) -> f32 {
                 if (it.half.y == 0.0) { break; }
             }
         }
+    }
     }
     return 1.0;
 }
@@ -349,6 +355,8 @@ fn fragment(in: Seen) -> FragmentOutput {
     var n = in.normal;
     if (k != 0.0) { n = n - k * measure(n, p) * p; } else { n.w = 0.0; }
     n = n / max(long(n), 1e-9);
+    // The surface's own side, without the bumps its picture gives it.
+    let side = n;
 
     // Textures lie on a block by the metre along its own axes.
     var uv = in.uv;
@@ -424,13 +432,13 @@ fn fragment(in: Seen) -> FragmentOutput {
     var light = space.ambient.rgb * (0.78 + 0.22 * lean) * open * (finish.color + finish.shine * 0.6);
 
     // Just off the surface, so that it throws no shadow on itself.
-    let lifted = settled(p + n * (0.004 / r + 0.0015 * sine));
+    let lifted = settled(p + side * (0.004 / r + 2e-5 * sine));
     for (var i = 0u; i < u32(space.sight.z); i++) {
         let lamp = space.lamps[i];
         var way = toward(p, lamp.at);
         let reach = long(way);
         way = way / max(reach, 1e-6);
-        if (measure(n, way) <= 0.0) { continue; }
+        if (measure(n, way) <= 0.0 || measure(side, way) <= 0.0) { continue; }
         var strong = 1.0;
         if (lamp.shape.x < 1.5) {
             var apart = reach;
@@ -453,7 +461,7 @@ fn fragment(in: Seen) -> FragmentOutput {
         let more = lit(finish, n, v, way) * lamp.color.rgb * strong;
         // Too little to tell, and its shadows are the dear part.
         if (max(more.r, max(more.g, more.b)) * view.exposure < 0.0008) { continue; }
-        light += more * open_to(lamp, lifted);
+        light += more * open_to(lamp, between[in.tag][i], lifted);
     }
     light += surface.emissive.rgb * mix(vec3<f32>(1.0), glow, surface.maps.w);
 

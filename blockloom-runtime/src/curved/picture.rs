@@ -6,6 +6,7 @@
 //! stands at the middle looking ahead, and everything is brought to it by the
 //! one pose the simulation uses, so what is drawn is where it is.
 
+use super::shade::{Bits, Boxed, Kept, MOST_SHADES};
 use super::space::{CurvedSpace, SpaceSeen, pose_of, typed};
 use crate::batching::{InstanceSlot, InstanceTable, InstancedMaterial};
 use crate::engine::{ActorId, Engine, PhysicsPose};
@@ -34,8 +35,6 @@ use std::collections::{HashMap, HashSet};
 const NEAR: f64 = 0.03;
 /// Lamps worked out for each point.
 const LAMPS: usize = blockloom_core::curved::check::space::MOST_LIGHTS;
-/// The most solids one lamp is stopped by.
-const MOST_SHADES: usize = 96;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 pub struct SpaceMaterial {
@@ -58,6 +57,8 @@ pub struct SpaceMaterial {
     objects: Handle<ShaderBuffer>,
     #[storage(12, read_only)]
     shades: Handle<ShaderBuffer>,
+    #[storage(13, read_only)]
+    between: Handle<ShaderBuffer>,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -152,6 +153,9 @@ struct ShadeData {
     half: [f32; 4],
 }
 
+/// For one picture and each lamp, the shades that can come between.
+type Rows = [Bits; LAMPS];
+
 /// Where the eye is, as the last picture had it.
 #[derive(Resource, Clone, Copy)]
 pub struct SpaceEye {
@@ -184,10 +188,11 @@ pub(crate) struct Picture {
 /// The buffers all pictures share, and which surface stands in for which.
 #[derive(Resource, Default)]
 pub struct SpaceArt {
-    buffers: Option<[Handle<ShaderBuffer>; 3]>,
+    buffers: Option<[Handle<ShaderBuffer>; 4]>,
     sizes: [usize; 2],
     made: HashMap<bevy::asset::UntypedAssetId, Handle<SpaceMaterial>>,
     white: Option<Handle<Image>>,
+    kept: Kept,
     /// What the last frame cost, for anyone who measures.
     pub counts: Counts,
 }
@@ -197,6 +202,10 @@ pub struct Counts {
     pub pictures: usize,
     pub lamps: usize,
     pub shades: usize,
+    /// Solids asked about for a thing and a lamp, all of them together.
+    pub asked: usize,
+    /// Things and lamps worked out anew.
+    pub fresh: usize,
 }
 
 pub(super) fn register(app: &mut App) {
@@ -282,7 +291,7 @@ fn follow(
     }
 }
 
-fn buffers(art: &mut SpaceArt, all: &mut Assets<ShaderBuffer>) -> [Handle<ShaderBuffer>; 3] {
+fn buffers(art: &mut SpaceArt, all: &mut Assets<ShaderBuffer>) -> [Handle<ShaderBuffer>; 4] {
     art.buffers
         .get_or_insert_with(|| {
             art.sizes = [256, 64];
@@ -290,6 +299,7 @@ fn buffers(art: &mut SpaceArt, all: &mut Assets<ShaderBuffer>) -> [Handle<Shader
                 all.add(buffer(&[SpaceData::default()], 1)),
                 all.add(buffer::<ObjectData>(&[], 256)),
                 all.add(buffer::<ShadeData>(&[], 64)),
+                all.add(buffer::<Rows>(&[], 256)),
             ]
         })
         .clone()
@@ -332,7 +342,7 @@ const PLAIN: [Vec4; 2] = [Vec4::new(1.0, 1.0, 0.0, 0.0), Vec4::ZERO];
 fn stand_in(
     base: &StandardMaterial,
     [lie, how]: [Vec4; 2],
-    buffers: &[Handle<ShaderBuffer>; 3],
+    buffers: &[Handle<ShaderBuffer>; 4],
     white: &Handle<Image>,
 ) -> SpaceMaterial {
     let is = |map: &Option<Handle<Image>>| f32::from(u8::from(map.is_some()));
@@ -364,6 +374,7 @@ fn stand_in(
         space: buffers[0].clone(),
         objects: buffers[1].clone(),
         shades: buffers[2].clone(),
+        between: buffers[3].clone(),
     }
 }
 
@@ -725,7 +736,7 @@ fn draw(
     editor: Option<Res<crate::edit::SceneEditor>>,
     space: Res<CurvedSpace>,
     seen: Res<SpaceSeen>,
-    fixed: Res<Time<Fixed>>,
+    (time, fixed): (Res<Time<Real>>, Res<Time<Fixed>>),
     mut eye: ResMut<SpaceEye>,
     mut art: ResMut<SpaceArt>,
     mut all: ResMut<Assets<ShaderBuffer>>,
@@ -783,7 +794,11 @@ fn draw(
         scale: Vec3,
         look: Option<Shape>,
         hides: bool,
+        number: u32,
+        still: bool,
     }
+    let art = &mut *art;
+    art.kept.now = time.elapsed_secs_f64();
     let mut spots: HashMap<&str, Spot> = HashMap::new();
     let own = (engine.running && seen.now.is_some())
         .then(|| seen.now.as_ref()?.view.as_ref())
@@ -807,6 +822,7 @@ fn draw(
         };
         let look = (engine.actor(&id.0)).and_then(|a| look_of(a.visual(), at.scale.to_array()));
         let hides = visible.get() && own != Some(id.0.as_str());
+        let (number, still) = art.kept.stand(&id.0, &on, look);
         spots.insert(
             &id.0,
             Spot {
@@ -814,12 +830,15 @@ fn draw(
                 scale: at.scale,
                 look,
                 hides,
+                number,
+                still,
             },
         );
     }
 
     let reach = f64::from(world.geometry.sight);
     let mut objects: Vec<ObjectData> = Vec::new();
+    let mut lit_up: Vec<(u32, bool)> = Vec::new();
     for (mut picture, mut tag, mut visibility) in &mut pictures {
         let hide = |v: &mut Mut<Visibility>| {
             v.set_if_neq(Visibility::Hidden);
@@ -875,6 +894,7 @@ fn draw(
             (2.0, [0.0; 4], Mat4::from_scale(spot.scale) * own)
         };
         let index = objects.len() as u32;
+        lit_up.push((spot.number, spot.still && is_actor.is_some()));
         objects.push(ObjectData {
             place: matrix(&here),
             own: mine.to_cols_array_2d(),
@@ -913,77 +933,38 @@ fn draw(
     ambient[3] = 1.0;
     data.ambient = ambient;
 
-    // What throws shadows, for each lamp that does.
-    let mut shades: Vec<ShadeData> = Vec::new();
-    let mut shade_for = |at: V4, reach: f64, skip: &str| -> [u32; 4] {
-        let first = shades.len() as u32;
-        let mut near: Vec<(f64, ShadeData)> = Vec::new();
-        for (id, spot) in &spots {
-            let Some(look) = spot.look.filter(|_| spot.hides && *id != skip) else {
-                continue;
-            };
-            let on = space.times(&to_eye, &spot.on);
-            let apart = if at[3] == 0.0 || reach.is_infinite() {
-                0.0
-            } else {
-                space.distance(on.at(), at) - look.reach(space)
-            };
-            if apart > reach {
-                continue;
-            }
-            let half = match look.core {
-                Core::Block(h) => {
-                    let t = h.map(|h| space.tn(h / radius) as f32);
-                    [t[0], t[1], t[2], 0.0]
-                }
-                core => {
-                    let r = look.skin / radius;
-                    let size = if k == 0.0 {
-                        r
-                    } else {
-                        space.go([look.skin, 0.0, 0.0]).at()[3]
-                    };
-                    let line = match core {
-                        Core::Line(h) => h / radius,
-                        _ => 0.0,
-                    };
-                    [size as f32, line as f32, 0.0, 1.0]
-                }
-            };
-            near.push((
-                apart,
-                ShadeData {
-                    place: matrix(&space.back(&on)),
-                    half,
-                },
-            ));
-        }
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        near.truncate(MOST_SHADES);
-        shades.extend(near.iter().map(|(_, s)| *s));
-        [first, near.len() as u32, 0, 0]
-    };
-
-    let mut lamps: Vec<(f64, LampData)> = Vec::new();
+    // Lamps, with where each is in the scene's own frame.
+    struct Lamp {
+        strong: f64,
+        data: LampData,
+        number: u32,
+        at: V4,
+        range: f64,
+        throws: bool,
+    }
+    let mut lamps: Vec<Lamp> = Vec::new();
     let sun = &environment.sun;
     if sun.illuminance > 0.0 && k <= 0.0 {
         let d = sun.direction.to_array().map(f64::from);
         let w = if k < 0.0 { 1.0 } else { 0.0 };
-        let at = to_eye.of([d[0], d[1], d[2], w]);
+        let at = [d[0], d[1], d[2], w];
         let c = linear(sun.color);
         // Anything between a spot and a sun is on a way with no end, so the
         // mix of its two ends holds here too.
         let strong = sun.illuminance;
-        lamps.push((
-            f64::INFINITY,
-            LampData {
-                at: small(at),
+        lamps.push(Lamp {
+            strong: f64::INFINITY,
+            data: LampData {
+                at: small(to_eye.of(at)),
                 color: [c[0] * strong, c[1] * strong, c[2] * strong, f32::MAX],
                 shape: [2.0, 0.0, 0.0, 0.0],
-                shades: shade_for(at, f64::INFINITY, ""),
                 ..LampData::default()
             },
-        ));
+            number: 0,
+            at,
+            range: f64::INFINITY,
+            throws: true,
+        });
     }
     for (id, _, _, visible, lit) in &actors {
         let (Some(lit), Some(spot)) = (lit.filter(|_| visible.get()), spots.get(id.0.as_str()))
@@ -1005,9 +986,9 @@ fn draw(
             spec.inner_angle.to_radians().cos(),
             spec.outer_angle.to_radians().cos(),
         );
-        lamps.push((
-            f64::from(strong) / (far - range).max(0.3).powi(2),
-            LampData {
+        lamps.push(Lamp {
+            strong: f64::from(strong) / (far - range).max(0.3).powi(2),
+            data: LampData {
                 at: small(at),
                 color: [c[0] * strong, c[1] * strong, c[2] * strong, spec.range],
                 aim: small(on.along([0.0, 0.0, -1.0])),
@@ -1017,19 +998,91 @@ fn draw(
                     1.0 / (inner - outer).max(1e-3),
                     spec.radius,
                 ],
-                shades: if spec.shadows {
-                    shade_for(at, range, &id.0)
-                } else {
-                    [0; 4]
-                },
+                shades: [0; 4],
             },
-        ));
+            number: spot.number,
+            at: spot.on.at(),
+            range,
+            throws: spec.shadows,
+        });
     }
-    lamps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    lamps.sort_by(|a, b| b.strong.total_cmp(&a.strong));
     lamps.truncate(LAMPS);
-    for (to, (_, lamp)) in data.lamps.iter_mut().zip(&lamps) {
-        *to = *lamp;
+
+    // What throws shadows, for each lamp that does.
+    let mut shades: Vec<ShadeData> = Vec::new();
+    for (to, lamp) in data.lamps.iter_mut().zip(&mut lamps) {
+        *to = lamp.data;
+        if !lamp.throws {
+            continue;
+        }
+        let mut near: Vec<(f64, &Spot, Shape)> = Vec::new();
+        for spot in spots.values() {
+            let Some(look) = (spot.look).filter(|_| spot.hides && spot.number != lamp.number)
+            else {
+                continue;
+            };
+            let apart = if lamp.range.is_infinite() {
+                0.0
+            } else {
+                space.distance(spot.on.at(), lamp.at) - look.reach(space)
+            };
+            if apart <= lamp.range {
+                near.push((apart, spot, look));
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.number.cmp(&b.1.number)));
+        near.truncate(MOST_SHADES);
+        to.shades = [shades.len() as u32, near.len() as u32, 0, 0];
+        let solids = near.iter().map(|n| (n.1.number, n.1.still)).collect();
+        (art.kept).lamp(lamp.number, lamp.at, lamp.range, solids);
+        shades.extend(near.iter().map(|(_, spot, look)| {
+            let half = match look.core {
+                Core::Block(h) => {
+                    let t = h.map(|h| space.tn(h / radius) as f32);
+                    [t[0], t[1], t[2], 0.0]
+                }
+                core => {
+                    let r = look.skin / radius;
+                    let size = if k == 0.0 {
+                        r
+                    } else {
+                        space.go([look.skin, 0.0, 0.0]).at()[3]
+                    };
+                    let line = match core {
+                        Core::Line(h) => h / radius,
+                        _ => 0.0,
+                    };
+                    [size as f32, line as f32, 0.0, 1.0]
+                }
+            };
+            ShadeData {
+                place: matrix(&space.back(&space.times(&to_eye, &spot.on))),
+                half,
+            }
+        }));
     }
+
+    // And for each picture, which of those can come between at all.
+    let solids: HashMap<u32, Boxed> = (spots.values())
+        .filter_map(|s| Some((s.number, Boxed::of(space, &s.look?, s.on))))
+        .collect();
+    let lift = lifted(k, radius, reach);
+    art.kept.fresh = 0;
+    let rows: Vec<Rows> = (lit_up.iter())
+        .map(|(number, still)| {
+            let mut row = Rows::default();
+            for ((to, lamp), data) in row.iter_mut().zip(&lamps).zip(&data.lamps) {
+                *to = match solids.get(number).filter(|_| *still && lamp.throws) {
+                    Some(it) => {
+                        (art.kept).between(space, lamp.number, (*number, it), &solids, lift)
+                    }
+                    None => Kept::every(data.shades[1] as usize),
+                };
+            }
+            row
+        })
+        .collect();
     data.sight = [
         world.geometry.sight,
         environment.fog_density.max(0.0),
@@ -1037,11 +1090,14 @@ fn draw(
         0.0,
     ];
 
-    let art = &mut *art;
     art.counts = Counts {
         pictures: objects.len(),
         lamps: lamps.len(),
         shades: shades.len(),
+        asked: (rows.iter().flatten().flatten())
+            .map(|b| b.count_ones() as usize)
+            .sum(),
+        fresh: art.kept.fresh,
     };
     let shared = buffers(art, &mut all);
     let rooms = [objects.len(), shades.len()].map(|n| n.next_power_of_two().max(64));
@@ -1055,14 +1111,30 @@ fn draw(
     if let Some(mut b) = all.get_mut(&shared[2]) {
         *b = buffer(&shades, rooms[1]);
     }
+    if let Some(mut b) = all.get_mut(&shared[3]) {
+        *b = buffer(&rows, rooms[0]);
+    }
     if rooms != art.sizes {
         // A bigger buffer is another one to the GPU: bind everything again.
         art.sizes = rooms;
         for (_, material) in made.iter_mut() {
             material.objects = shared[1].clone();
             material.shades = shared[2].clone();
+            material.between = shared[3].clone();
         }
     }
+}
+
+/// How far the shader lifts a lit spot off its surface at most, in units of
+/// the radius: `lifted` in `space.wesl`.
+fn lifted(k: f64, radius: f64, sight: f64) -> f64 {
+    let far = sight / radius;
+    let sine = match k {
+        k if k < 0.0 => far.sinh(),
+        k if k > 0.0 => 1.0,
+        _ => far,
+    };
+    0.004 / radius + 2e-5 * sine
 }
 
 /// Pictures whose part is gone go too.

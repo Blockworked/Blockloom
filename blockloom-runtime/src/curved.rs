@@ -28,6 +28,7 @@ use std::sync::Arc;
 pub(crate) mod draw;
 pub(crate) mod map;
 pub mod picture;
+mod shade;
 pub mod space;
 #[cfg(test)]
 mod space_tests;
