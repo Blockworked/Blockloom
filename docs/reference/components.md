@@ -42,6 +42,9 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [World generator](#worldgen)
 - [Captured place](#captured)
 - [Machine](#machine)
+- [Needle](#needle)
+- [Curved space mover](#spacemover)
+- [Curved space prop](#spaceprop)
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
@@ -1379,6 +1382,59 @@ Add component calls it "Captured place". 3D worlds only.
 | Field | Type | Default | About |
 |---|---|---|---|
 | `machine` | JSON |  |  |
+
+## Needle
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `needle` | record |  |  |
+| `needle.reach` | number 0.1 to 50 (m) | `2.5` | How near somebody has to be to pick it up. |
+| `needle.height` | number 0 to 20 (m) | `2.0999999046325684` | **Carry height** How high over their feet they carry it. |
+
+## SpaceMover
+
+Add component calls it "Curved space mover". 3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `mover` | record |  |  |
+| `mover.steered` | one of `Player`, `Script` | `Player` | **Steered by** |
+| `mover.moves` | one of `Fly`, `Walk` | `Fly` |  |
+| `mover.footing` | one of `Scene`, `Surface` | `Scene` | Used when `moves` is `Walk`. |
+| `mover.radius` | number 0.05 to 10 (m) | `0.3499999940395355` |  |
+| `mover.height` | number 0.1 to 20 (m) | `0.699999988079071` | From feet to head. As much as twice the radius is a ball. |
+| `mover.speed` | number 0 to 200 (m/s) | `4.0` |  |
+| `mover.sprint` | number 0 to 200 (m/s) | `9.0` | **Sprint speed** |
+| `mover.grip` | number 0.1 to 60 | `6.0` | How soon it goes as asked. Lower drifts longer. |
+| `mover.jump` | number 0 to 50 (m) | `1.100000023841858` | **Jump height** Used when `moves` is `Walk`. |
+| `mover.step` | number 0 to 5 (m) | `0.30000001192092896` | **Step height** Used when `moves` is `Walk`. |
+| `mover.slope` | number 0 to 89 (°) | `50.0` | **Steepest slope** Used when `moves` is `Walk`. |
+| `mover.camera` | switch | `true` | **Camera** Holds the camera, and turns with the pointer. |
+| `mover.look` | number 0 to 200 | `15.0` | **Look speed** Used when `camera` is set. Degrees for a hundred pixels of pointer. |
+| `mover.roll` | number 0 to 720 (°/s) | `70.0` | **Roll speed** Used when `moves` is `Fly`. |
+| `mover.eye` | number -10 to 10 (m) | `0.0` | **Eye height** How far over its middle it sees from. |
+| `mover.boom` | number 0 to 50 (m) | `0.0` | **Camera distance** Used when `camera` is set. How far behind the camera follows. 0 sees through its eyes. |
+| `mover.mass` | number 0 to 100000 (kg) | `70.0` | How hard it pushes what floats, as if it weighed this much. |
+
+## SpaceProp
+
+Add component calls it "Curved space prop". 3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `prop` | record |  |  |
+| `prop.carried` | switch | `true` | Whether anyone can pick it up. |
+| `prop.reach` | number 0.1 to 100 (m) | `3.0` | Used when `carried` is set. How near somebody has to be to pick it up. |
+| `prop.hold` | number 0 to 50 (m) | `1.600000023841858` | **Held at** Used when `carried` is set. How far ahead of them it is held. |
+| `prop.steady` | switch | `true` | **Keeps its direction** Used when `carried` is set. It keeps its direction while they turn, so only the way they take turns it. Off, it turns with their view. |
+| `prop.mass` | number 0.001 to 100000 (kg) | `5.0` |  |
+| `prop.falls` | switch | `false` | The scene's gravity pulls it. |
+| `prop.drag` | number 0 to 60 | `0.800000011920929` | How soon it stops drifting, as a share each second. |
+| `prop.spin_drag` | number 0 to 60 | `1.2000000476837158` | **Spin drag** How soon it stops spinning. |
+| `prop.bounce` | number 0 to 1 | `0.30000001192092896` |  |
+| `prop.friction` | number 0 to 2 | `0.4000000059604645` |  |
 
 ## Fracture
 

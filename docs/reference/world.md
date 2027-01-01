@@ -7,6 +7,7 @@ A scene's look and simulation: `set-property target=world path=...`.
 - [interface](#interface)
 - [mode](#mode)
 - [background](#background)
+- [geometry](#geometry)
 - [gravity](#gravity)
 - [fixed_rate](#fixed_rate)
 - [camera](#camera)
@@ -48,6 +49,19 @@ The scene's own screen, in the tree form `.blockui` files use.
 | Field | Type | Default | About |
 |---|---|---|---|
 | `background` | text | `#1B2431` |  |
+
+## geometry
+
+How space, or only the ground, curves. Off is the ordinary engine.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `geometry.curve` | one of `Off`, `Flat`, `Spherical`, `Hyperbolic` |  | Off is the ordinary engine. Flat walks the curved world's rules without a curve. |
+| `geometry.fills` | one of `Ground`, `Space` |  | **What curves** Used when `curve` is one of Flat, Spherical, Hyperbolic. The ground alone, with ordinary height, or all of space. |
+| `geometry.radius` | number 2 to 10000 (m) |  | How big the ball or the saddle is. Smaller curves more. |
+| `geometry.edge` | number 1 to 5000 (m) |  | How far the ground or the space goes from the middle. |
+| `geometry.sight` | number 1 to 10000 (m) |  | **Sight** How far anyone sees. On a ball, more than half way round shows things a second time from behind. |
+| `geometry.remembers` | switch |  | **Remember places** Keep where players and needles are in the save, so the next run goes on from there. |
 
 ## gravity
 

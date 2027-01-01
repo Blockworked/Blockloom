@@ -27,11 +27,12 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 12;
+pub const PACK_VERSION: u32 = 14;
 const PACK_MATERIALS: u32 = 11;
 
-/// A scene on curved ground, which older players would run flat.
-const PACK_CURVED: u32 = 12;
+/// A scene on curved ground or in curved space, which older players would run
+/// flat. 12 and 13 are checkpoint rooms and creatures, which master has.
+const PACK_CURVED: u32 = 14;
 
 /// The version a pack without plugins is written at, so players from before
 /// plugins still run it. Only a pack that carries plugins is version 2.
