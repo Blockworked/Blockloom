@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "id": "sign-swing",
+  "name": "Sign swing",
+  "revision": 1,
+  "leave": {
+    "basis": "Synthetic",
+    "note": "Made by res/samples/motion-yard/make.py with Blockloom's own runtime. No real thing was watched.",
+    "share": true
+  },
+  "prop": {
+    "scene": "motion-yard",
+    "actor": "motion-yard-sign"
+  },
+  "follows": "Turn",
+  "ranges": {
+    "Stiffness": {
+      "on": true,
+      "lo": 0.1,
+      "hi": 400.0
+    },
+    "Damping": {
+      "on": true,
+      "lo": 0.005,
+      "hi": 40.0
+    },
+    "Mass": {
+      "on": true,
+      "lo": 0.25,
+      "hi": 16.0
+    },
+    "SpinDrag": {
+      "on": false,
+      "lo": 0.0,
+      "hi": 3.0
+    },
+    "Rest": {
+      "on": false,
+      "lo": -45.0,
+      "hi": 45.0
+    }
+  },
+  "hand": {},
+  "trials": [
+    {
+      "id": "t1",
+      "name": "From 25 degrees",
+      "role": "Learn",
+      "off": false,
+      "track": {
+        "file": "from-25.blocktrack",
+        "sha256": "039c05831f54b6a7287a7a9b157f2679700a1aa386cfd7c4ee44d6f833c83df2"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 25.0,
+        "speed": 0.0
+      }
+    },
+    {
+      "id": "t2",
+      "name": "With 2 kg on it",
+      "role": "Learn",
+      "off": false,
+      "track": {
+        "file": "with-weight.blocktrack",
+        "sha256": "ff59fe09512f823bd23defca1c0f013a0e09f042810545f65e791b1fed85b68c"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 25.0,
+        "speed": 0.0
+      },
+      "load": {
+        "mass": 2.0,
+        "at": [
+          0.0,
+          -0.3,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "t3",
+      "name": "From 40 degrees",
+      "role": "Check",
+      "off": false,
+      "track": {
+        "file": "from-40.blocktrack",
+        "sha256": "43cad4b0a70c8bb3e3dfe86d7aad18a3d338b14be0f0ad4e3d05c76248ba5711"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 40.0,
+        "speed": 0.0
+      }
+    }
+  ]
+}

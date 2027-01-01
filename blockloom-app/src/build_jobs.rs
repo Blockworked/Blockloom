@@ -281,6 +281,8 @@ mod tests {
                 captures: Default::default(),
                 captures_moved: 0,
                 creatures: Default::default(),
+                motions: Default::default(),
+                motions_moved: 0,
                 block_run: Default::default(),
                 block_run_sent: None,
                 interface_edit: None,

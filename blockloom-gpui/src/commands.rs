@@ -110,6 +110,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.machines", "Machines", "View", "cog"),
     action("editor.captures", "Captures", "View", "camera"),
     action("editor.creatures", "Creatures", "View", "dna"),
+    action("editor.motions", "Motion", "View", "activity"),
     action("run_project", "Play", "Run", "play"),
     action("editor.run_in_vr", "Play on the headset", "Run", "glasses"),
     action("stop_project", "Stop", "Run", "square"),
@@ -346,6 +347,7 @@ impl Editor {
             "editor.machines" => self.toggle_dock_panel(PanelId::Machines, window, cx),
             "editor.captures" => self.toggle_dock_panel(PanelId::Captures, window, cx),
             "editor.creatures" => self.toggle_dock_panel(PanelId::Creatures, window, cx),
+            "editor.motions" => self.toggle_dock_panel(PanelId::Motions, window, cx),
             "editor.problems" => self.toggle_problems(window, cx),
             "editor.versionControl" => self.open_problems(true, window, cx),
             "editor.showCode" => self.select_tab(Tab::Code, window, cx),
@@ -463,6 +465,9 @@ impl Action {
             "editor.machines" => "door lift gate lever switch puzzle elevator platform mechanism",
             "editor.captures" => {
                 "photo scan depth lidar photogrammetry splat reconstruct real place"
+            }
+            "editor.motions" => {
+                "physics example match bounce swing hinge spring damping tune fit record"
             }
             "editor.actors" => "tree hierarchy objects sprites",
             "editor.inspector" => "properties components transform appearance",

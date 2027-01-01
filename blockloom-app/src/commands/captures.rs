@@ -314,7 +314,7 @@ pub(crate) fn add_files(
 
 /// Lays a change over a document: objects are joined, `null` takes away and
 /// anything else takes the place of what was there.
-fn lay(over: &mut Value, change: &Value) {
+pub(super) fn lay(over: &mut Value, change: &Value) {
     match (over, change) {
         (Value::Object(over), Value::Object(change)) => {
             for (key, value) in change {

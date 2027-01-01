@@ -1010,6 +1010,78 @@ impl Backend {
                 app,
                 &arg::<String>(&args, "capture")?,
             )?),
+            "list_motions" => commands::motions::list(state),
+            "create_motion" => commands::motions::create(
+                state,
+                app,
+                &arg::<String>(&args, "name")?,
+                &arg::<String>(&args, "actor")?,
+                arg(&args, "follows")?,
+            ),
+            "read_motion" => commands::motions::read(state, &arg::<String>(&args, "motion")?),
+            "edit_motion" => commands::motions::edit(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                &arg::<Value>(&args, "change")?,
+                arg(&args, "revision")?,
+            ),
+            "undo_motion" => commands::motions::undo(state, app, &arg::<String>(&args, "motion")?),
+            "record_motion" => commands::motions::record(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                arg(&args, "how")?,
+            ),
+            "draw_motion" => commands::motions::draw(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                arg(&args, "drawn")?,
+            ),
+            "add_motion_files" => commands::motions::add_files(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                arg(&args, "files")?,
+                arg(&args, "role")?,
+                arg(&args, "about")?,
+            ),
+            "match_motion" => commands::motions::match_it(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                arg(&args, "how")?,
+            ),
+            "motion_progress" => commands::motions::progress(state),
+            "stop_motion_match" => commands::motions::stop(state),
+            "try_motion" => commands::motions::try_hand(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                arg(&args, "values")?,
+            ),
+            "apply_motion" => commands::motions::apply(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+                &arg::<String>(&args, "candidate")?,
+                &arg::<String>(&args, "key")?,
+                arg::<Option<bool>>(&args, "mine")?.unwrap_or(false),
+                arg::<Option<bool>>(&args, "plan")?.unwrap_or(false),
+            ),
+            "reject_motion" => {
+                commands::motions::reject(state, app, &arg::<String>(&args, "motion")?)
+            }
+            "take_back_motion" => {
+                commands::motions::take_back(state, app, &arg::<String>(&args, "motion")?)
+            }
+            "check_motion" => commands::motions::check(state, &arg::<String>(&args, "motion")?),
+            "delete_motion" => to_json(commands::motions::delete(
+                state,
+                app,
+                &arg::<String>(&args, "motion")?,
+            )?),
             "create_machine" => to_json(commands::machines::create_machine(
                 state,
                 app,

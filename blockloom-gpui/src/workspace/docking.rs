@@ -263,6 +263,9 @@ impl Editor {
             PanelId::Creatures => {
                 self.ensure_creatures(cx);
             }
+            PanelId::Motions => {
+                self.ensure_motions(cx);
+            }
             PanelId::Problems => {
                 let existed = self.problems.is_some();
                 self.ensure_problems(window, cx);
@@ -299,6 +302,7 @@ impl Editor {
             PanelId::Machines => self.machines.clone().map(Into::into),
             PanelId::Captures => self.captures.clone().map(Into::into),
             PanelId::Creatures => self.creatures.clone().map(Into::into),
+            PanelId::Motions => self.motions.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -338,6 +342,11 @@ impl Editor {
             PanelId::Cutscenes => {
                 if let Some(view) = &self.cutscenes {
                     view.update(cx, |c, cx| c.set_width(width, cx));
+                }
+            }
+            PanelId::Motions => {
+                if let Some(view) = &self.motions {
+                    view.update(cx, |m, cx| m.set_width(width, cx));
                 }
             }
             PanelId::Living => {
@@ -403,6 +412,10 @@ impl Editor {
                 .cutscenes
                 .as_ref()
                 .is_some_and(|c| c.read(cx).editing(window, cx)),
+            PanelId::Motions => self
+                .motions
+                .as_ref()
+                .is_some_and(|m| m.read(cx).editing(window, cx)),
             PanelId::Living => self
                 .living
                 .as_ref()

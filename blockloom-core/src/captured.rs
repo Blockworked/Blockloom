@@ -406,11 +406,12 @@ pub fn spare(dir: &Path, document: &str) -> HashSet<PathBuf> {
 const WINDOW: usize = 48;
 const BASE: u64 = 0x0100_0000_01b3;
 
-/// Looks through a built game for bytes of any raw capture. Its assets may
-/// hold what was made from them, never them.
+/// Looks through a built game for bytes of any raw capture or example of
+/// motion. Its assets may hold what was made from them, never them.
 pub fn leaks(dir: &Path, built: &Path) -> Result<(), String> {
     let mut raw = Vec::new();
     files_in(&dir.join(DIR), &mut raw);
+    files_in(&dir.join(crate::motions::DIR), &mut raw);
     if raw.is_empty() {
         return Ok(());
     }
@@ -430,7 +431,13 @@ pub fn leaks(dir: &Path, built: &Path) -> Result<(), String> {
                 continue;
             };
             let kinds: HashSet<u8> = mark.iter().copied().collect();
-            if kinds.len() > 12 {
+            // Numbers written out have few kinds to begin with.
+            let least = if file.starts_with(dir.join(crate::motions::DIR)) {
+                8
+            } else {
+                12
+            };
+            if kinds.len() > least {
                 marks.entry(sum(mark)).or_default().push((mark.to_vec(), n));
             }
         }

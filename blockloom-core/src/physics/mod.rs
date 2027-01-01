@@ -37,6 +37,7 @@ pub mod sample;
 pub mod spec;
 pub mod validate;
 pub mod vr_starter;
+pub mod watch;
 
 pub use contacts::{
     ContactEvent, ContactKind, ContactPayload, ContactPhase, ContactPoint, ContactScope,

@@ -43,6 +43,7 @@ impl Problem {
             "machines" => "Machines",
             "captures" => "Captures",
             "creatures" => "Creatures",
+            "motions" => "Motion",
             "scripts" => "Script",
             "blocks" => "Block",
             "imports" => "Import",

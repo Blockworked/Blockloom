@@ -63,6 +63,7 @@ pub(crate) mod environments;
 pub(crate) mod layout;
 pub(crate) mod machines;
 pub(crate) mod materials;
+pub(crate) mod motions;
 pub(crate) mod physics;
 pub(crate) mod plugins;
 pub(crate) mod portals;
@@ -712,6 +713,7 @@ pub(crate) fn open_project(
             }
             corridors::tidy(project, &dir);
             captures::tidy(project, &dir);
+            motions::tidy(&dir);
         }
     }
     emit(app, &mut s);

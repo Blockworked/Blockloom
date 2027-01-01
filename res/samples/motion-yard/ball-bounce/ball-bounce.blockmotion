@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "id": "ball-bounce",
+  "name": "Ball bounce",
+  "revision": 1,
+  "leave": {
+    "basis": "Synthetic",
+    "note": "Made by res/samples/motion-yard/make.py with Blockloom's own runtime. No real thing was watched.",
+    "share": true
+  },
+  "prop": {
+    "scene": "motion-yard",
+    "actor": "motion-yard-ball"
+  },
+  "follows": "Height",
+  "ranges": {
+    "Bounce": {
+      "on": true,
+      "lo": 0.0,
+      "hi": 1.0
+    },
+    "Drag": {
+      "on": true,
+      "lo": 0.0,
+      "hi": 3.0
+    },
+    "Gravity": {
+      "on": false,
+      "lo": 0.2,
+      "hi": 2.5
+    }
+  },
+  "hand": {},
+  "trials": [
+    {
+      "id": "t1",
+      "name": "From 2 m",
+      "role": "Learn",
+      "off": false,
+      "track": {
+        "file": "drop-2m.blocktrack",
+        "sha256": "fe9140065b64080377e4fe1502766150e8e6c464fae1deccff1c92a838dda9ab"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 2.25,
+        "speed": 0.0
+      }
+    },
+    {
+      "id": "t2",
+      "name": "From 1 m",
+      "role": "Learn",
+      "off": false,
+      "track": {
+        "file": "drop-1m.blocktrack",
+        "sha256": "91157253a7f19e973cb27b82aa439746d7dbf61f5b05c750d76cd2f9c95b01a1"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 1.25,
+        "speed": 0.0
+      }
+    },
+    {
+      "id": "t3",
+      "name": "From 3 m",
+      "role": "Check",
+      "off": false,
+      "track": {
+        "file": "drop-3m.blocktrack",
+        "sha256": "7fa651f2d18b590ffb88bd4f069ac22030778e296fc5240b6cfad4cbd399fce8"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 3.25,
+        "speed": 0.0
+      }
+    }
+  ]
+}

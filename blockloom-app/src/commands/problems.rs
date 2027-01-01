@@ -177,6 +177,11 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
                 .into_iter()
                 .map(|(severity, line)| Problem::new("captures", severity, line)),
         );
+        out.extend(
+            super::motions::troubles(project, dir)
+                .into_iter()
+                .map(|(severity, line)| Problem::new("motions", severity, line)),
+        );
     }
     out.extend(
         super::machines::troubles(project)

@@ -203,6 +203,8 @@ mod vr_player;
 mod vr_seen;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod walkthrough;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod watch;
 mod watched;
 mod water;
 mod weather2d;
@@ -373,6 +375,10 @@ pub fn run_process() {
             #[cfg(not(target_os = "android"))]
             if args.get(1).is_some_and(|a| a == "--try-creature") {
                 std::process::exit(living::bodies::trial::main(&args));
+            }
+            #[cfg(not(target_os = "android"))]
+            if args.get(1).is_some_and(|a| a == "--watch-prop") {
+                std::process::exit(watch::main(&args));
             }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));

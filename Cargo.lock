@@ -2867,6 +2867,7 @@ dependencies = [
  "blockloom-collab",
  "blockloom-core",
  "blockloom-hub-state",
+ "blockloom-motion",
  "blockloom-plugin-api",
  "blockloom-plugin-host",
  "blockloom-protocol",
@@ -3085,6 +3086,14 @@ dependencies = [
  "blockloom-engine",
  "blockloom-plugin-sdk",
  "jni 0.22.4",
+]
+
+[[package]]
+name = "blockloom-motion"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

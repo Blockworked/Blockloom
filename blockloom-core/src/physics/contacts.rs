@@ -326,6 +326,8 @@ pub struct ContactTracker {
     edges: HashMap<(String, String, ContactKind), u32>,
     /// Set whenever `touching` changed, until `take_changed`.
     changed: bool,
+    /// Reports that named nobody the world knows.
+    unnamed: u32,
 }
 
 impl ContactTracker {
@@ -363,6 +365,16 @@ impl ContactTracker {
             b: b.clone(),
             reason: ExitReason::Separated,
         });
+    }
+
+    /// The backend reported a pair nobody could be named for.
+    pub fn nobody(&mut self) {
+        self.unnamed += 1;
+    }
+
+    /// How often that happened. With none, the events are all there were.
+    pub fn unnamed(&self) -> u32 {
+        self.unnamed
     }
 
     /// The backend reports a pair ended because a collider was removed or
@@ -598,6 +610,11 @@ impl ContactTracker {
             out.extend(self.outbox.pop_front());
         }
         out
+    }
+
+    /// What was made in `tick` and still waits to be delivered.
+    pub fn made_in(&self, tick: u64) -> impl Iterator<Item = &ContactEvent> {
+        self.outbox.iter().filter(move |event| event.tick == tick)
     }
 
     /// A reset or unload: nothing queued reaches the world that replaces this one.

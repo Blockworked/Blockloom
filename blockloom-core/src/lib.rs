@@ -95,6 +95,7 @@ pub mod material;
 pub mod material_asset;
 pub mod material_flow;
 pub mod matter;
+pub mod motions;
 pub mod movers;
 pub mod nav;
 pub mod normalmap;

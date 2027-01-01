@@ -495,6 +495,7 @@ fn pack_for_export(
     seal_workbench: bool,
 ) -> Result<GamePack, String> {
     crate::captured::may_leave(project, project_dir)?;
+    crate::motions::may_leave(project, project_dir)?;
     let mut exported = pack::prepare_for_export(project, seal_workbench);
     exported.android.keystore.clear();
     exported.android.key_alias.clear();

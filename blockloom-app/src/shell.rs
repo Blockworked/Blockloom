@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium|motion-yard",
                 required: false,
             },
             ArgSpec {
@@ -2635,6 +2635,272 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         args: &[ArgSpec {
             name: "capture",
             ty: "path of a .blockcapture (list-captures)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "list-motions",
+        cmd: "list_motions",
+        aliases: &["list_motions"],
+        summary: "The examples of how a prop should move that this project keeps, and which props they are for.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "create-motion",
+        cmd: "create_motion",
+        aliases: &["create_motion"],
+        summary: "Make an empty example of how an actor of the open scene should move. It is kept under references/, which no game carries.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: true,
+            },
+            ArgSpec {
+                name: "actor",
+                ty: "actor id",
+                required: true,
+            },
+            ArgSpec {
+                name: "follows",
+                ty: "Height | Turn: how high it is, or how far it is turned about its hinge",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "read-motion",
+        cmd: "read_motion",
+        aliases: &["read_motion"],
+        summary: "An example's whole document, its trials as they fit the scene, what the prop has now, and the last match if there is one.",
+        args: &[ArgSpec {
+            name: "motion",
+            ty: "path of a .blockmotion (list-motions)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "edit-motion",
+        cmd: "edit_motion",
+        aliases: &["edit_motion"],
+        summary: "Change parts of an example's document: leave {basis, note, share}, prop {scene, actor}, near, ranges by setting {on, lo, hi}, trials (whole list: name, role: Learn|Check, off, lift, start {at, speed}, load {mass, at}). Objects are joined, null takes away. Refused when it isn't at that revision any more.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "change",
+                ty: "object with the parts that change",
+                required: true,
+            },
+            ArgSpec {
+                name: "revision",
+                ty: "number the document was read at",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "undo-motion",
+        cmd: "undo_motion",
+        aliases: &["undo_motion"],
+        summary: "Take the last change of an example's document back.",
+        args: &[ArgSpec {
+            name: "motion",
+            ty: "path of a .blockmotion (list-motions)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "record-motion",
+        cmd: "record_motion",
+        aliases: &["record_motion"],
+        summary: "Play the scene in a world of its own, blocks and all, and keep how the prop moved as a trial. With start it is let go like that instead, with nothing but physics.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "how",
+                ty: "object {name?, seconds?, role?: Learn|Check, start?: {at, speed}, load?: {mass, at}}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "draw-motion",
+        cmd: "draw_motion",
+        aliases: &["draw_motion"],
+        summary: "Put down by hand where the prop should be and when, as a trial, or change one that was drawn.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "drawn",
+                ty: "object {points: [[seconds, height or degrees]], landings?: [seconds], seconds?, name?, role?, trial?: id to change}",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-motion-files",
+        cmd: "add_motion_files",
+        aliases: &["add_motion_files"],
+        summary: "Bring in trials that were written down elsewhere: a .blocktrack, or a CSV with time or frame, height or turn, and landed. What a file says of itself stands.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "files",
+                ty: "[source paths]",
+                required: true,
+            },
+            ArgSpec {
+                name: "role",
+                ty: "Learn | Check",
+                required: false,
+            },
+            ArgSpec {
+                name: "about",
+                ty: "object {rate?, steps?, unit?: Metre|Centimetre|Pixel|Degree|Radian, fuzz?, capped?}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "match-motion",
+        cmd: "match_motion",
+        aliases: &["match_motion"],
+        summary: "Work out which of the prop's settings bring it to its example by playing it in the real game, with how far off each could be, and hold that against the trials kept to check with. Changes nothing in the scene.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "how",
+                ty: "object {always?: search even when reading it off is near enough, most?: recipes to play}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "motion-progress",
+        cmd: "motion_progress",
+        aliases: &["motion_progress"],
+        summary: "How far a match is that is under way.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "stop-motion-match",
+        cmd: "stop_motion_match",
+        aliases: &["stop_motion_match"],
+        summary: "Stop a match that is under way. Nothing comes of it.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "try-motion",
+        cmd: "try_motion",
+        aliases: &["try_motion"],
+        summary: "Play settings set by hand through the trials that are learned from, in the real game. Changes nothing in the scene.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "values",
+                ty: "object by setting: Bounce, Drag, Gravity, or Stiffness, Damping, Mass, SpinDrag, Rest",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "apply-motion",
+        cmd: "apply_motion",
+        aliases: &["apply_motion"],
+        summary: "Put one candidate of the last match in the project as one undo step. It is played once more from a saved copy first. What the trials don't settle is refused unless mine says somebody chose it.",
+        args: &[
+            ArgSpec {
+                name: "motion",
+                ty: "path of a .blockmotion (list-motions)",
+                required: true,
+            },
+            ArgSpec {
+                name: "candidate",
+                ty: "id of a candidate of the match",
+                required: true,
+            },
+            ArgSpec {
+                name: "key",
+                ty: "the key of the match that was looked at",
+                required: true,
+            },
+            ArgSpec {
+                name: "mine",
+                ty: "boolean: chosen by hand though the trials leave it open",
+                required: false,
+            },
+            ArgSpec {
+                name: "plan",
+                ty: "boolean: only say what would change",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "reject-motion",
+        cmd: "reject_motion",
+        aliases: &["reject_motion"],
+        summary: "Turn the last match of an example down. Nothing in the project changes.",
+        args: &[ArgSpec {
+            name: "motion",
+            ty: "path of a .blockmotion (list-motions)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "take-back-motion",
+        cmd: "take_back_motion",
+        aliases: &["take_back_motion"],
+        summary: "Put the settings that were applied from an example back to what they were. Any that somebody changed since stay.",
+        args: &[ArgSpec {
+            name: "motion",
+            ty: "path of a .blockmotion (list-motions)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "check-motion",
+        cmd: "check_motion",
+        aliases: &["check_motion"],
+        summary: "Play the prop as it is now through every trial of its example, to see whether it still moves like it.",
+        args: &[ArgSpec {
+            name: "motion",
+            ty: "path of a .blockmotion (list-motions)",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "delete-motion",
+        cmd: "delete_motion",
+        aliases: &["delete_motion"],
+        summary: "Delete an example and everything that was seen for it from the disk. What was applied stays.",
+        args: &[ArgSpec {
+            name: "motion",
+            ty: "path of a .blockmotion (list-motions)",
             required: true,
         }],
     },

@@ -154,9 +154,11 @@ pub fn track<'a>(
             interval = report.interval;
         }
         let (Some(first), Some(second)) = (who(engine, report.a), who(engine, report.b)) else {
+            tracker.nobody();
             continue;
         };
         let (Some(a), Some(b)) = (endpoint(engine, &first), endpoint(engine, &second)) else {
+            tracker.nobody();
             continue;
         };
         if report.started {

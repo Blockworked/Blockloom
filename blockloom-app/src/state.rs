@@ -140,6 +140,10 @@ pub(crate) struct AppState {
     pub(crate) captures_moved: u64,
     /// Variants of creatures nobody took or turned down yet.
     pub(crate) creatures: crate::commands::creatures::Nursery,
+    /// Examples of motion: what can be taken back, and a match under way.
+    pub(crate) motions: crate::commands::motions::Shared,
+    /// Goes up with every change of an example or its match.
+    pub(crate) motions_moved: u64,
     pub(crate) block_run: BlockRun,
     /// What the window was last sent of [`Self::block_view`].
     pub(crate) block_run_sent: Option<BlockRun>,
@@ -506,6 +510,8 @@ pub(crate) struct StateDto {
     pub(crate) selected_screen: Option<String>,
     /// Goes up with every change of a capture's document.
     pub(crate) captures_moved: u64,
+    /// Goes up with every change of an example of motion or its match.
+    pub(crate) motions_moved: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) portal_revision: Option<String>,
     pub(crate) can_undo: bool,
@@ -666,6 +672,7 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
         selected_actor: s.actor_id(),
         selected_screen: s.screen_selected().map(str::to_owned),
         captures_moved: s.captures_moved,
+        motions_moved: s.motions_moved,
         portal_revision: s
             .open
             .as_ref()

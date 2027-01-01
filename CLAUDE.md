@@ -250,6 +250,10 @@ and installs only the bridge beside the editor.
   out into pieces an author can correct: calibration, depth, surfaces, openings,
   textures and the checks. No Bevy, no I/O, and only the editor links it - see
   `docs/architecture/captures.md`.
+- **`blockloom-motion`** - examples of how a prop should move, held against what
+  the game did: settings read off them, a bounded search, how far off each could
+  be, and the checks. No engine, no I/O, and only the editor links it - see
+  `docs/architecture/motions.md`.
 - **`blockloom-worldgen`** - world generation for any kind of world: `.blockgen`
   graphs (noise, climate, biomes, regions, caves, rivers, corridors, props and
   structures from a seed), the editor's source and catalog, and fitting one to
@@ -400,6 +404,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
 - `docs/architecture/captures.md` (Captures): The crate, What is claimed, Where the raw files are, Adopting, In the editor, Not here yet, The samples.
+- `docs/architecture/motions.md` (Motion from examples): The kernel, Playing a prop, In the editor, What leaves, Not here yet, The sample.
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
 - `docs/architecture/creatures.md` (Creatures): The recipe and the plan, Who somebody is, Record and real, In a game, Finding variants, and why it is simple, Study 530 and other looks, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.

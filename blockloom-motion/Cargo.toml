@@ -1,0 +1,10 @@
+[package]
+name = "blockloom-motion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Holds what a prop does in the game against an example of how it should move, and works out ordinary settings that bring it closer. For the editor alone: no engine, no physics of its own, no files."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

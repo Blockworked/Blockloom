@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "id": "sign-without-a-weight",
+  "name": "Sign without a weight",
+  "revision": 1,
+  "leave": {
+    "basis": "Synthetic",
+    "note": "Made by res/samples/motion-yard/make.py with Blockloom's own runtime. No real thing was watched.",
+    "share": true
+  },
+  "prop": {
+    "scene": "motion-yard",
+    "actor": "motion-yard-sign"
+  },
+  "follows": "Turn",
+  "ranges": {
+    "Stiffness": {
+      "on": true,
+      "lo": 0.1,
+      "hi": 400.0
+    },
+    "Damping": {
+      "on": true,
+      "lo": 0.005,
+      "hi": 40.0
+    },
+    "Mass": {
+      "on": true,
+      "lo": 0.25,
+      "hi": 16.0
+    },
+    "SpinDrag": {
+      "on": false,
+      "lo": 0.0,
+      "hi": 3.0
+    },
+    "Rest": {
+      "on": false,
+      "lo": -45.0,
+      "hi": 45.0
+    }
+  },
+  "hand": {},
+  "trials": [
+    {
+      "id": "t1",
+      "name": "From 25 degrees",
+      "role": "Learn",
+      "off": false,
+      "track": {
+        "file": "from-25.blocktrack",
+        "sha256": "8430a89ec003f4fab5dd2105e396cf44188752d215521f6f364298ed76d81bf7"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 25.0,
+        "speed": 0.0
+      }
+    },
+    {
+      "id": "t2",
+      "name": "From 40 degrees",
+      "role": "Check",
+      "off": false,
+      "track": {
+        "file": "from-40.blocktrack",
+        "sha256": "874debed704d9cbca8bada269e78bb34801d084e2df10992ed2714cf174c2e03"
+      },
+      "lift": 0.0,
+      "start": {
+        "at": 40.0,
+        "speed": 0.0
+      }
+    }
+  ]
+}

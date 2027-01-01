@@ -34,6 +34,7 @@ mod graph_canvas;
 mod layout;
 mod library;
 mod mcp_ui;
+mod motions;
 mod multiplayer;
 #[cfg(target_os = "linux")]
 mod native;
@@ -102,6 +103,7 @@ struct Editor {
     machines: Option<Entity<machines::MachinesPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
     creatures: Option<Entity<creatures::CreaturesPanel>>,
+    motions: Option<Entity<motions::MotionsPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -274,6 +276,9 @@ impl Editor {
                             Some(backend::PanelReply::Captures(token, result)) => {
                                 this.captures_reply(token, result, cx);
                             }
+                            Some(backend::PanelReply::Motions(token, result)) => {
+                                this.motions_reply(token, result, cx);
+                            }
                             Some(backend::PanelReply::Loom(token, result)) => {
                                 if let Some(modal) = &this.modal {
                                     modal.loom_reply(token, result, cx);
@@ -408,6 +413,7 @@ impl Editor {
                                 .creatures
                                 .take()
                                 .filter(|panel| panel.read(cx).has_variants_for(&this.state));
+                            this.motions = None;
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
@@ -431,6 +437,7 @@ impl Editor {
                         this.sync_machines(cx);
                         this.sync_captures(cx);
                         this.sync_creatures(cx);
+                        this.sync_motions(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -494,6 +501,7 @@ impl Editor {
             machines: None,
             captures: None,
             creatures: None,
+            motions: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -1135,6 +1143,9 @@ impl Render for Editor {
             if let Some(creatures) = &self.creatures {
                 creatures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(motions) = &self.motions {
+                motions.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(living) = &self.living {
                 living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1282,6 +1293,7 @@ impl Render for Editor {
         self.show_machines(cx);
         self.show_captures(cx);
         self.show_creatures(cx);
+        self.show_motions(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)

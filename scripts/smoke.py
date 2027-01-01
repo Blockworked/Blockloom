@@ -621,6 +621,48 @@ def flow_creatures(shell, work, env, args):
     shell.run("close-project")
 
 
+def flow_motions(shell, work, env, args):
+    """A ball matched to its example in the real runtime, applied, opened again, then built with nothing that was seen in the game."""
+    shell.run(f'create-project name="Motion" location="{work}" mode=ThreeD sample=motion-yard')
+    folder = pathlib.Path(shell.run("sync-status")["state"]["project_path"])
+    path = "references/motions/ball-bounce/ball-bounce.blockmotion"
+
+    def ball():
+        found = next(a for a in actors(shell.run("sync-status")["state"]) if a["name"] == "Ball")
+        return [c for c in found["components"] if c["component"] in ("Collider", "Rigidbody")]
+
+    before = ball()
+    found = shell.run(f"match-motion motion={path}")["result"]
+    check(found["standing"] == "Checked", f"the ball doesn't match its example: {found['says']}, {found['notes']}")
+    check(ball() == before, "matching changed the scene")
+    shell.run(f"apply-motion motion={path} candidate={found['pick']} key={found['key']}")
+    after = ball()
+    check(after != before, "applying changed nothing")
+    shell.run("save-project")
+    shell.run("close-project")
+    shell.run(f'open-project path="{folder}"')
+    check(ball() == after, "the ball is another once it is opened again")
+    check(shell.run(f"check-motion motion={path}")["result"]["good"], "it no longer moves like its example")
+    open_sign = "references/motions/sign-without-a-weight/sign-without-a-weight.blockmotion"
+    found = shell.run(f"match-motion motion={open_sign}")["result"]
+    check(found["standing"] == "Several", f"a sign of unknown weight was settled: {found['says']}")
+    refused = shell.run(f"apply-motion motion={open_sign} candidate={found['pick']} key={found['key']}", ok=False)
+    check("your own choice" in json.dumps(refused), f"it was put in by itself: {refused}")
+    out = work / "motion-build"
+    shell.run(f'build-game path="{out}" fast=false')
+    marks = [(w, w.encode()) for w in ("blockmotion", "blocktrack", "blockmatch", "references/motions", "No real thing")]
+    for file in (folder / "references/motions").rglob("*.blocktrack"):
+        text = file.read_bytes()
+        marks.append((file.name, text[len(text) // 2:len(text) // 2 + 60]))
+    for file in (p for p in out.rglob("*") if p.is_file()):
+        held = file.read_bytes()
+        found = [m for m, mark in marks if mark in held]
+        check(not found, f"{file.name} in the built game holds {found[:3]}")
+    built = next(p for p in out.iterdir() if p.is_dir())
+    run_player(built, 6, env)
+    shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -740,6 +782,7 @@ FLOWS = {
     "lan": flow_lan,
     "living": flow_living,
     "captures": flow_captures,
+    "motions": flow_motions,
     "machines": flow_machines,
     "creatures": flow_creatures,
     "ways": flow_ways,
