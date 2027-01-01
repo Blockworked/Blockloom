@@ -258,6 +258,15 @@ impl Ground {
         self.highest
     }
 
+    /// The highest of many places, landmarks among them. [`Self::highest`]
+    /// is over anything there could be.
+    pub fn tallest(&self) -> f64 {
+        (self.features.iter().map(|f| f.middle))
+            .chain(spread_out(3000))
+            .map(|p| self.height(p))
+            .fold(f64::MIN, f64::max)
+    }
+
     /// Bounds that hold for the whole ball, from what each part can do at
     /// most and not from looking at some of it.
     fn bounds(&self) -> (f64, f64) {
@@ -272,31 +281,54 @@ impl Ground {
         } else {
             0.0
         };
-        let mut low = -land.basin_depth - land.continent_height * low_end - bumps - crater;
-        let mut high = land.continent_height * (0.9 + low_end)
-            + land.cliff_height
-            + land.mountain_height * 1.05
-            + bumps
-            + crater * 0.4;
-        for f in &self.features {
-            let h = f.feature.height;
-            match f.feature.kind {
-                Kind::Peak | Kind::Ridge | Kind::Stack => {
-                    (low, high) = (low + h.min(0.0), high + h.max(0.0));
+        let grown = (
+            -land.basin_depth - land.continent_height * low_end - bumps - crater,
+            land.continent_height * (0.9 + low_end)
+                + land.cliff_height
+                + land.mountain_height * 1.05
+                + bumps
+                + crater * 0.4,
+        );
+        // Mountains only stack up where they lie over each other, so it is
+        // worked out for each part of the ball.
+        let parts: Vec<Tile> = (Tile::roots().iter().flat_map(Tile::children))
+            .flat_map(|t| t.children())
+            .collect();
+        let wide = parts.iter().map(Tile::angle).fold(0.0, f64::max);
+        let reach = |angle: f64| libm::cos((angle + wide).min(std::f64::consts::PI));
+        let features: Vec<f64> = self.features.iter().map(|f| reach(f.angle)).collect();
+        let strokes: Vec<f64> = self.strokes.iter().map(|s| reach(s.angle)).collect();
+        let (mut low, mut high) = grown;
+        for part in parts {
+            let middle = part.middle();
+            let (mut least, mut most) = grown;
+            for (f, reach) in self.features.iter().zip(&features) {
+                if middle.dot(f.middle) < *reach {
+                    continue;
                 }
-                Kind::Plain | Kind::Island => (low, high) = (low.min(h), high.max(h)),
-                Kind::Basin | Kind::Crater => {
-                    (low, high) = (low - h.abs(), high + h.abs() * 0.3);
+                let h = f.feature.height;
+                match f.feature.kind {
+                    Kind::Peak | Kind::Ridge | Kind::Stack => {
+                        (least, most) = (least + h.min(0.0), most + h.max(0.0));
+                    }
+                    Kind::Plain | Kind::Island => (least, most) = (least.min(h), most.max(h)),
+                    Kind::Basin | Kind::Crater => {
+                        (least, most) = (least - h.abs(), most + h.abs() * 0.3);
+                    }
                 }
             }
-        }
-        for s in &self.strokes {
-            let a = s.stroke.amount;
-            match s.stroke.act {
-                Act::Raise => (low, high) = (low + a.min(0.0), high + a.max(0.0)),
-                Act::Level => (low, high) = (low.min(a), high.max(a)),
-                _ => {}
+            for (s, reach) in self.strokes.iter().zip(&strokes) {
+                if middle.dot(s.middle) < *reach {
+                    continue;
+                }
+                let a = s.stroke.amount;
+                match s.stroke.act {
+                    Act::Raise => (least, most) = (least + a.min(0.0), most + a.max(0.0)),
+                    Act::Level => (least, most) = (least.min(a), most.max(a)),
+                    _ => {}
+                }
             }
+            (low, high) = (low.min(least), high.max(most));
         }
         for v in &self.volumes {
             (low, high) = (low.min(v.floor()), high.max(v.ceiling()));

@@ -55,11 +55,11 @@ fn stars(way: vec3<f32>, pixel: f32) -> vec3<f32> {
         let cell = vec3<i32>(floor(p));
         let h = hash_cell3(cell + vec3<i32>(layer * 977));
         let keep = hash_cell3(cell + vec3<i32>(313, 71, layer * 53));
-        if keep.x > 0.045 {
+        if keep.x > 0.03 {
             continue;
         }
         let star = normalize(vec3<f32>(cell) + 0.15 + h * 0.7);
-        let off = length(way - star) / max(pixel * 0.85, 0.0004);
+        let off = length(way - star) / max(pixel * 0.75, 0.0004);
         let bright = pow(keep.y, 7.0) * 9.0 + 0.10;
         let warm = mix(vec3<f32>(1.0, 0.78, 0.6), vec3<f32>(0.72, 0.84, 1.0), keep.z);
         sum += warm * bright * exp(-off * off);

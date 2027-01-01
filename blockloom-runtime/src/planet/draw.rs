@@ -23,7 +23,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures_lite::future};
 use blockloom_core::planet::kernel::Ground;
-use blockloom_core::planet::kernel::cut::{self, Cut, Known, Look};
+use blockloom_core::planet::kernel::cut::{self, Cut, Known, Look, TileMap, Tiles};
 use blockloom_core::planet::kernel::mesh::{Opening, Patch};
 use blockloom_core::planet::kernel::sphere::Tile;
 use blockloom_core::planet::kernel::volume::Volume;
@@ -125,11 +125,13 @@ pub struct Sheet {
     turn: DQuat,
     /// The ground that is shown now.
     ground: Arc<Ground>,
-    have: HashMap<Tile, Kept>,
+    have: TileMap<Kept>,
     openings: HashMap<String, (u64, Arc<Opening>)>,
     pub cut: Cut,
     shown: HashMap<Tile, Shown>,
     sites: HashMap<String, (u64, Entity)>,
+    /// What comes on screen next, all of it at once.
+    batch: Option<Batch>,
     /// Changed ground, until all of it that shows is ready.
     next: Option<Next>,
     coming: HashMap<(Tile, u64), Task<Arc<Patch>>>,
@@ -150,7 +152,22 @@ struct Shown {
     sea: Option<Entity>,
     digest: u64,
     coarser: u8,
+    known: Known,
 }
+
+/// New pieces go to the graphics card unseen and take the place of the old
+/// ones together. A piece shown in the frame it is made in is a hole for that
+/// frame.
+struct Batch {
+    due: u64,
+    tiles: HashMap<Tile, Shown>,
+    sites: HashMap<String, (u64, Entity)>,
+    gone: Vec<Tile>,
+    closed: Vec<String>,
+}
+
+/// Frames a batch waits.
+const WAIT: u64 = 2;
 
 struct Next {
     ground: Arc<Ground>,
@@ -366,7 +383,7 @@ impl Maker<'_, '_, '_> {
                 MeshMaterial3d(material),
                 Transform::from_translation(at.as_vec3()),
                 bounds,
-                Visibility::default(),
+                Visibility::Hidden,
                 ChildOf(root),
             ))
             .id()
@@ -383,7 +400,7 @@ impl Maker<'_, '_, '_> {
                 MeshMaterial3d(material),
                 Transform::from_translation(at.as_vec3()),
                 bounds,
-                Visibility::default(),
+                Visibility::Hidden,
                 ChildOf(root),
             ))
             .id()
@@ -465,11 +482,12 @@ impl Sheet {
             root,
             turn,
             ground: live.ground.clone(),
-            have: HashMap::new(),
+            have: TileMap::default(),
             openings: HashMap::new(),
             cut: Cut::default(),
             shown: HashMap::new(),
             sites: HashMap::new(),
+            batch: None,
             next: None,
             coming: HashMap::new(),
             digging: HashMap::new(),
@@ -502,6 +520,14 @@ impl Sheet {
     }
 
     fn clear(&mut self, commands: &mut Commands) {
+        if let Some(batch) = self.batch.take() {
+            for shown in batch.tiles.values() {
+                shown.remove(commands);
+            }
+            for (_, entity) in batch.sites.values() {
+                commands.entity(*entity).despawn();
+            }
+        }
         for (_, shown) in self.shown.drain() {
             shown.remove(commands);
         }
@@ -643,6 +669,7 @@ impl Sheet {
             volumes: &dug,
             known: &find,
             most,
+            allowed: f64::from(self.stats.allowed),
         };
         let plan = cut::plan(looks, &scene, &self.cut);
         self.cut = plan.cut.clone();
@@ -729,26 +756,21 @@ impl Sheet {
         self.stats.coming = self.coming.len();
     }
 
-    /// Makes what is on screen match the cut, all in one frame.
+    /// Makes what is on screen match the cut. What is new for that changes
+    /// places with what is old in one frame.
     fn show(
         &mut self,
         make: &mut Maker,
         looks: &[Look],
         seen: &mut Query<&mut Visibility, With<PlanetPiece>>,
     ) {
-        let leaves = self.cut.leaves();
-        let wanted: HashSet<Tile> = leaves.iter().copied().collect();
-        self.shown.retain(|tile, shown| {
-            let stays = wanted.contains(tile);
-            if !stays {
-                shown.remove(make.commands);
-            }
-            stays
-        });
-        let (radius, lowest) = (self.ground.radius(), self.ground.lowest());
+        if self.batch.as_ref().is_some_and(|b| b.due <= self.frame)
+            && let Some(batch) = self.batch.take()
+        {
+            self.swap(make.commands, batch);
+        }
         let mut stats = Stats {
             kept: self.have.len(),
-            tiles: leaves.len(),
             ..self.stats
         };
         (stats.hidden, stats.triangles, stats.finest) = (0, 0, 0);
@@ -757,11 +779,13 @@ impl Sheet {
             bytes += kept.patch.points.len() * 52 + kept.patch.sea.len() * 16;
         }
         stats.megabytes = bytes as f32 / 1e6;
-        for tile in leaves {
-            let kept = self.have.get(&tile).expect("what is shown is there");
-            let coarser = self.cut.coarser(&tile);
-            let hidden =
-                (looks.iter()).all(|look| look.hidden(&tile, radius, lowest, &kept.patch.known));
+        if self.batch.is_none() {
+            self.batch = self.prepare(make);
+        }
+        let (radius, lowest) = (self.ground.radius(), self.ground.lowest());
+        stats.tiles = self.shown.len();
+        for (tile, shown) in &self.shown {
+            let hidden = (looks.iter()).all(|look| look.hidden(radius, lowest, &shown.known));
             stats.hidden += usize::from(hidden);
             stats.finest = stats.finest.max(tile.level);
             stats.triangles += if hidden { 0 } else { 2048 };
@@ -770,19 +794,65 @@ impl Sheet {
             } else {
                 Visibility::Inherited
             };
+            for entity in [Some(shown.ground), shown.sea].into_iter().flatten() {
+                if let Ok(mut now) = seen.get_mut(entity) {
+                    now.set_if_neq(want);
+                }
+            }
+        }
+        for (_, entity) in self.sites.values() {
+            if let Ok(mut now) = seen.get_mut(*entity) {
+                now.set_if_neq(Visibility::Inherited);
+            }
+        }
+        self.stats = stats;
+    }
+
+    fn swap(&mut self, commands: &mut Commands, batch: Batch) {
+        for tile in &batch.gone {
+            if let Some(old) = self.shown.remove(tile) {
+                old.remove(commands);
+            }
+        }
+        for (tile, new) in batch.tiles {
+            if let Some(old) = self.shown.insert(tile, new) {
+                old.remove(commands);
+            }
+        }
+        for id in &batch.closed {
+            if let Some((_, old)) = self.sites.remove(id) {
+                commands.entity(old).despawn();
+            }
+        }
+        for (id, new) in batch.sites {
+            if let Some((_, old)) = self.sites.insert(id, new) {
+                commands.entity(old).despawn();
+            }
+        }
+    }
+
+    /// Makes what the cut shows and the screen doesn't, out of sight. None
+    /// when they are the same.
+    fn prepare(&self, make: &mut Maker) -> Option<Batch> {
+        let leaves = self.cut.leaves();
+        let wanted: Tiles = leaves.iter().copied().collect();
+        let mut batch = Batch {
+            // The first of all has nothing to wait behind.
+            due: self.frame + if self.shown.is_empty() { 1 } else { WAIT },
+            tiles: HashMap::new(),
+            sites: HashMap::new(),
+            gone: (self.shown.keys().copied())
+                .filter(|t| !wanted.contains(t))
+                .collect(),
+            closed: Vec::new(),
+        };
+        for tile in leaves {
+            let kept = self.have.get(&tile).expect("what is shown is there");
+            let coarser = self.cut.coarser(&tile);
             let same = (self.shown.get(&tile))
                 .is_some_and(|s| s.digest == kept.digest && s.coarser == coarser);
             if same {
-                let shown = &self.shown[&tile];
-                for entity in [Some(shown.ground), shown.sea].into_iter().flatten() {
-                    if let Ok(mut now) = seen.get_mut(entity) {
-                        now.set_if_neq(want);
-                    }
-                }
                 continue;
-            }
-            if let Some(old) = self.shown.remove(&tile) {
-                old.remove(make.commands);
             }
             let patch = &kept.patch;
             let level = self.levels.then_some(tile.level);
@@ -790,16 +860,14 @@ impl Sheet {
             let ground = make.ground(self.root, patch.origin, mesh, bounds(&patch.points), level);
             let sea = sea_mesh(patch, coarser)
                 .map(|mesh| make.sea(self.root, patch.origin, mesh, bounds(&patch.sea)));
-            for entity in [Some(ground), sea].into_iter().flatten() {
-                make.commands.entity(entity).insert(want);
-            }
-            self.shown.insert(
+            batch.tiles.insert(
                 tile,
                 Shown {
                     ground,
                     sea,
                     digest: kept.digest,
                     coarser,
+                    known: kept.patch.known,
                 },
             );
         }
@@ -807,15 +875,12 @@ impl Sheet {
             .filter(|v| self.cut.opens(v))
             .map(|v| (v.id.as_str(), v.digest()))
             .collect();
-        self.sites.retain(|id, (digest, entity)| {
-            let stays = open.get(id.as_str()) == Some(digest);
-            if !stays {
-                make.commands.entity(*entity).despawn();
-            }
-            stays
-        });
+        batch.closed = (self.sites.keys())
+            .filter(|id| !open.contains_key(id.as_str()))
+            .cloned()
+            .collect();
         for (id, digest) in open {
-            if self.sites.contains_key(id) {
+            if self.sites.get(id).is_some_and(|(of, _)| *of == digest) {
                 continue;
             }
             let Some((_, opening)) = self.openings.get(id) else {
@@ -832,14 +897,21 @@ impl Sheet {
                 bounds(&opening.points),
                 level,
             );
-            self.sites.insert(id.to_string(), (digest, entity));
+            batch.sites.insert(id.to_string(), (digest, entity));
         }
-        self.stats = stats;
+        let same = batch.tiles.is_empty()
+            && batch.sites.is_empty()
+            && batch.gone.is_empty()
+            && batch.closed.is_empty();
+        (!same).then_some(batch)
     }
 
     /// Whether all a look asks for is on screen.
     pub fn settled(&self) -> bool {
-        self.next.is_none() && self.stats.missing == 0 && self.coming.is_empty()
+        self.next.is_none()
+            && self.batch.is_none()
+            && self.stats.missing == 0
+            && self.coming.is_empty()
     }
 
     /// Whether a tile of the cut has its ground.

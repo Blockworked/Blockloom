@@ -17,7 +17,8 @@ Planets are for 3D scenes. A project without one runs as it always did.
 2. Give it a name, pick what it starts as, and say how big it is. 2000 metres
    is a small world that takes about half an hour to walk round.
 3. Press **Make it**. It stands in the open scene, with its ground at the
-   origin, so what is there already stands on it.
+   origin, so what is there already stands on it. In a scene that stands on a
+   planet already, the new one is a moon in its sky.
 4. Change what you like. Every change shows at once and is one undo step.
 
 Nothing about a planet is fixed by what it started as. The next planet is made

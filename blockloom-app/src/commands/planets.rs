@@ -213,13 +213,35 @@ pub(crate) fn create(state: &SharedState, app: &AppHandle, wish: Wish) -> Result
             return Err(why);
         }
         let body = planet.body.clone();
+        // A scene stands on one planet. The next one made for it goes into
+        // its sky, round the one that is there.
+        let scene = project.active_scene();
+        let ground = in_scene(scene)
+            .find(|(_, p)| p.stands == Stands::Here)
+            .and_then(|(_, p)| find(project, &p.body))
+            .map(|p| (p.body.clone(), p.radius));
+        let stands = if ground.is_some() {
+            Stands::Sky
+        } else {
+            Stands::Here
+        };
+        let room = in_scene(scene).count() < blockloom_core::planet::MOST_IN_SCENE;
+        if let Some((around, radius)) = ground.filter(|_| wish.add) {
+            planet.motion.around = around;
+            planet.motion.distance = (radius + planet.radius) * 4.0;
+            planet.motion.year = 2400.0;
+            planet.motion.along = (project.planets.len() as f64 * 0.17).fract();
+            planet.motion.slant = 12.0;
+        }
         project.planets.push(planet);
-        let actor = if wish.add {
-            Some(stand(project, &body, wish.at, Stands::Here)?)
+        let actor = if wish.add && room {
+            Some(stand(project, &body, wish.at, stands)?)
         } else {
             None
         };
-        Ok(json!({"body": body, "name": name, "actor": actor}))
+        Ok(
+            json!({"body": body, "name": name, "actor": actor, "stands": actor.is_some().then_some(stands)}),
+        )
     })?;
     open(&mut s, app, out["body"].as_str().unwrap_or_default());
     Ok(out)

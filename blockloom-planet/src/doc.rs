@@ -24,11 +24,10 @@ pub struct Planet {
     pub cell: f64,
     pub land: Land,
     pub looks: Looks,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// A planet without one says so: what a file leaves out is as a new
+    /// planet has it. The same goes for air and clouds.
     pub sea: Option<Sea>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub air: Option<Air>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub clouds: Option<Clouds>,
     pub gravity: Gravity,
     pub motion: Motion,
@@ -481,4 +480,23 @@ pub fn text_digest(text: &str) -> u64 {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
     crate::noise::stir(h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_planet_does_without_stays_away_in_a_file() {
+        let bare = Planet {
+            sea: None,
+            air: None,
+            clouds: None,
+            ..Planet::default()
+        };
+        assert_eq!(Planet::read(&bare.write()).unwrap(), bare);
+        let whole = Planet::default();
+        assert!(whole.sea.is_some() && whole.air.is_some() && whole.clouds.is_some());
+        assert_eq!(Planet::read(&whole.write()).unwrap(), whole);
+    }
 }

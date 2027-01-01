@@ -212,20 +212,20 @@ pub fn check(planet: &Planet) -> Vec<Trouble> {
             }
         }
     }
-    let high = ground.highest();
+    let high = ground.tallest();
     if let Some(air) = &planet.air
         && air.height < high
     {
         say(
             "air.height",
-            format!("Mountains may stand out of the air, up to {high:.0} metres"),
+            format!("Mountains stand out of the air, up to {high:.0} metres"),
             false,
         );
     }
     if g.pull != Pull::None && g.surface > 0.0 && g.reach < high {
         say(
             "gravity.reach",
-            format!("Mountains may reach out of gravity, up to {high:.0} metres"),
+            format!("Mountains reach out of gravity, up to {high:.0} metres"),
             false,
         );
     }

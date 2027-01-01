@@ -97,6 +97,7 @@ fn stood(planet: &Planet, at: [f64; 2], others: Vec<Actor>) -> App {
         player.components.get_mut("CharacterMotor")
     {
         motor.walk_speed = 9.0;
+        motor.slide_on_steep = true;
     }
     player.id = "Player".into();
     player.graph = Default::default();
@@ -250,6 +251,68 @@ fn a_jump_near_either_pole_lands_where_it_should() {
         // And looks the way it did.
         assert!(to.rotation.angle_between(from.rotation) < 0.02, "{lat}");
     }
+}
+
+#[test]
+fn a_slope_is_stood_on_or_slid_down_by_how_steep_it_is_there() {
+    let mut planet = little("slope");
+    for (k, (lon, height)) in [(100.0, 15.0), (-100.0, 62.0)].into_iter().enumerate() {
+        planet.features.push(Feature {
+            id: format!("f{k}"),
+            name: "Hill".into(),
+            kind: Kind::Peak,
+            at: [-20.0, lon],
+            size: 34.0,
+            height,
+            ..Feature::default()
+        });
+    }
+    let ground = blockloom_core::planet::kernel::Ground::new(std::sync::Arc::new(planet.clone()));
+    let lean = |at: [f64; 2]| {
+        let up = from_lat_lon(at);
+        let spot = up * (R + ground.height(up));
+        ground.normal_at(spot).angle_between(up).to_degrees()
+    };
+    // Up the side of each hill, where up in the scene is along no axis.
+    let find = |lon: f64, low: f64, high: f64| {
+        let side: Vec<[f64; 2]> = (0..160)
+            .map(|k| [-20.0, lon + f64::from(k) * 0.05])
+            .collect();
+        let even = |w: &[[f64; 2]]| w.iter().all(|at| (low..high).contains(&lean(*at)));
+        side.windows(7).find(|w| even(w)).map(|w| w[3])
+    };
+    let gentle = find(100.0, 15.0, 36.0).expect("a gentle part");
+    let steep = find(-100.0, 54.0, 89.0).expect("a steep part");
+
+    let mut app = stood(&planet, gentle, Vec::new());
+    settle(&mut app, 60);
+    assert!(grounded("Player"));
+    let was = at(&app, "Player").translation;
+    settle(&mut app, 120);
+    let now = at(&app, "Player").translation;
+    assert!(
+        now.distance(was) < 0.02,
+        "slid {} on {}",
+        now.distance(was),
+        lean(gentle)
+    );
+    // Up it goes at a walk.
+    let top = from_lat_lon([-20.0, 100.0]).as_vec3();
+    for _ in 0..60 {
+        let up = up_at(at(&app, "Player").translation);
+        let way = (top - up * top.dot(up)).normalize() * 2.0;
+        assert!(motor::walk("Player", way.to_array()));
+        app.update();
+    }
+    let higher = at(&app, "Player").translation.length() - now.length();
+    assert!(higher > 0.3, "only {higher} up");
+
+    let mut app = stood(&planet, steep, Vec::new());
+    settle(&mut app, 20);
+    let was = at(&app, "Player").translation.length();
+    settle(&mut app, 120);
+    let fell = was - at(&app, "Player").translation.length();
+    assert!(fell > 0.5, "stood on {} degrees, {fell}", lean(steep));
 }
 
 /// Holds the player's jump button down, or lets go of it.

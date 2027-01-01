@@ -46,7 +46,10 @@ everything else asks it.
 
 - `solid.rs` lays the finest tiles under whatever can touch the ground, for
   each body and never for a camera. What a step needs is there in that step.
-  What will be needed soon is made ahead on a task.
+  What will be needed soon is made ahead on a task. Each piece has the
+  triangles of its neighbours that touch its edge (`Patch::solid`): physics
+  drops a push at an edge with nothing on its other side, and a body that
+  comes down right on a seam would fall through both pieces.
 - `weight.rs` is the one owner of weight. While a planet pulls, Rapier's own
   gravity is off, and each loose body gets its weight as one force for one
   step. Controllers ask for theirs. Nobody gets both. Where nobody knows, the
@@ -84,7 +87,8 @@ like everyone else. The time the sky is at goes in every snapshot's `sky`.
 
 `cargo test -p blockloom-runtime --lib far_ -- --nocapture` measures this with
 the functions a frame uses, a 1920 by 1080 picture and a field of 60 degrees.
-Results are in the tables it prints.
+Results are in the tables it prints. `cargo run --release -p blockloom-planet
+--example choose` times the choice of tiles the same way.
 
 Places between bodies are a `Place`, whole sectors and a rest, subtracted
 before anything is rounded. Within a scene the engine's single precision

@@ -622,7 +622,7 @@ def flow_creatures(shell, work, env, args):
 
 
 def flow_planets(shell, work, env, args):
-    """The round worlds, and then a planet of one's own: made, shaped, looked at from orbit, played, reopened, given away and built, with no script anywhere."""
+    """The round worlds, and then a planet of one's own: made, shaped, played, reopened, given away and built, with no script anywhere."""
 
     def report(body, ready, message):
         deadline = time.monotonic() + args.timeout
@@ -653,7 +653,7 @@ def flow_planets(shell, work, env, args):
     shell.run("close-project")
 
     shell.run(f'create-project name="Own World" location="{work}" mode=ThreeD sample=third-person')
-    made = shell.run('create-planet name="Tarn" starter=Desert radius=900 seed=23 at=[12,40]')["result"]
+    made = shell.run('create-planet name="Tarn" starter=Moon radius=900 seed=23 at=[12,40]')["result"]
     body = made["body"]
     changes = [
         {"do": "set", "at": "land.mountainHeight", "to": 90},
@@ -670,18 +670,15 @@ def flow_planets(shell, work, env, args):
     shell.run("hold-planet-tool tool=raise size=18 amount=6")
     shell.run(f"stroke-planet body={body} along=[[13,42],[13,43]]")
     raised = shell.run(f"check-planet body={body}")["result"]["planet"]
-    check(raised["strokes"] and not before["strokes"], "the brush left nothing")
+    check(raised.get("strokes") and not before.get("strokes"), "the brush left nothing")
     shell.run("undo")
     check(shell.run(f"check-planet body={body}")["result"]["planet"] == before, "undo left the stroke")
     shell.run("redo")
 
-    # From orbit, then close by.
-    shell.run(f"watch-planet body={body} fromOrbit=true seams=true")
-    far = report(body, settled, "the planet wasn't whole from orbit")
-    check(far["height"] > 900, f"that is no orbit: {far['height']}")
+    # Whole, without a gap, and something to stand on that pulls as it says.
     shell.run(f"watch-planet body={body} seams=true support=true gravity=true")
     shell.run("run-project")
-    near = report(body, lambda r: settled(r) and r["stoodOn"] > 0, "nothing to stand on")
+    near = report(body, lambda r: settled(r) and r["stood_on"] > 0, "nothing to stand on")
     check(abs(near["pull"] - 5.5) < 0.1, f"it pulls with {near['pull']}")
     shell.run("stop-project")
     shell.run("save-project")

@@ -120,16 +120,17 @@ impl Patch {
             depth: Vec::new(),
             sea: Vec::new(),
             holes: Vec::new(),
-            known: Known {
+            known: Known::new(
+                &tile,
                 low,
                 high,
-                error: off(
+                off(
                     ground,
                     &near,
                     &tile,
                     &spots.iter().map(|s| s.1.height).collect::<Vec<_>>(),
                 ),
-            },
+            ),
         };
         if let Some(sea) = wet {
             patch.depth = spots.iter().map(|(_, s)| (sea - s.height) as f32).collect();
@@ -410,6 +411,7 @@ mod tests {
                 finest: ground.finest,
                 volumes: &ground.volumes,
                 known: &known,
+                allowed: 1.0,
                 most: 3000,
             };
             let look = Look {

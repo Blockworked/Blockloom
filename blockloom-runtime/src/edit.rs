@@ -2037,7 +2037,8 @@ pub fn draw(
 
     let stand = |entity| posed.get(entity).ok().map(|(_, pose, _)| pose.0);
     reel::draw(&mut lines, &mut handles, &engine, &editor, mode, &stand);
-    if editor.view.show_grid && !editor.following() {
+    // From orbit it would be a board stuck through the planet.
+    if editor.view.show_grid && !editor.following() && !engine.planet_watch.from_orbit {
         let background = environment.background;
         match mode {
             Mode::ThreeD => draw_grid_3d(&mut lines, &editor, grid_ink(background)),

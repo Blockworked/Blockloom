@@ -11,7 +11,40 @@ use crate::sphere::{SIDES, Tile, between};
 use crate::volume::Volume;
 use glam::DVec3;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+/// Mixes a tile's few numbers, which nobody picks to make them collide. A
+/// view asks for thousands of tiles in every frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mix(u64);
+
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 29)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(23) ^ v).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub type Tiles = HashSet<Tile, BuildHasherDefault<Mix>>;
+pub type TileMap<T> = HashMap<Tile, T, BuildHasherDefault<Mix>>;
 
 /// One camera, as far as detail goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,11 +65,29 @@ pub struct Known {
     pub high: f64,
     /// Most metres its triangles are off the ground.
     pub error: f64,
+    /// Where it is and how wide, worked out once.
+    middle: DVec3,
+    wide: f64,
+    turn: [f64; 2],
+}
+
+impl Known {
+    pub fn new(tile: &Tile, low: f64, high: f64, error: f64) -> Self {
+        let wide = tile.angle();
+        Self {
+            low,
+            high,
+            error,
+            middle: tile.middle(),
+            wide,
+            turn: [libm::sin(wide), libm::cos(wide)],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cut {
-    pub split: HashSet<Tile>,
+    pub split: Tiles,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -46,7 +97,7 @@ pub struct Plan {
     /// What is missing for what was wanted, most needed first.
     pub missing: Vec<Tile>,
     /// What the whole wish takes. None of it should be thrown away.
-    pub wanted: HashSet<Tile>,
+    pub wanted: Tiles,
     /// How much more was allowed in the end than asked, when the whole wish
     /// was too much. 1 for what was asked.
     pub allowed: f64,
@@ -61,18 +112,24 @@ pub struct Scene<'a> {
     pub known: &'a dyn Fn(&Tile) -> Option<Known>,
     /// Most tiles one view may show.
     pub most: usize,
+    /// What was allowed last time, to start from: [`Plan::allowed`], or 1.
+    pub allowed: f64,
 }
 
 impl Look {
     /// Metres to the nearest a tile can possibly be.
-    pub fn distance(&self, tile: &Tile, radius: f64, known: &Known) -> f64 {
+    pub fn distance(&self, radius: f64, known: &Known) -> f64 {
         let far = self.eye.length();
-        let off = if far > 1e-9 {
-            (between(self.eye / far, tile.middle()) - tile.angle()).max(0.0)
-        } else {
-            0.0
-        };
-        let (sin, cos) = (libm::sin(off), libm::cos(off));
+        // The angle from the tile's edge to the eye, by its sine and cosine.
+        let (mut sin, mut cos) = (0.0, 1.0);
+        if far > 1e-9 {
+            let way = self.eye / far;
+            let (s, c) = (way.cross(known.middle).length(), way.dot(known.middle));
+            let [ws, wc] = known.turn;
+            if s * wc > c * ws {
+                (sin, cos) = (s * wc - c * ws, c * wc + s * ws);
+            }
+        }
         // The nearest height along the nearest direction.
         let at = (far * cos).clamp(radius + known.low, radius + known.high);
         ((far * cos - at).powi(2) + (far * sin).powi(2)).sqrt()
@@ -86,19 +143,19 @@ impl Look {
             // A cave can't be seen in a tile's heights at all.
             .map(|v| v.biggest() * 0.5)
             .fold(known.error, f64::max);
-        error * self.pixels / self.distance(tile, scene.radius, known).max(0.1)
+        error * self.pixels / self.distance(scene.radius, known).max(0.1)
     }
 
     /// Whether solid ground hides all of a tile. `lowest` is a height under
     /// which the whole planet is solid: a hill may hide more, but a tunnel
     /// or an edit can never make this wrong.
-    pub fn hidden(&self, tile: &Tile, radius: f64, lowest: f64, known: &Known) -> bool {
+    pub fn hidden(&self, radius: f64, lowest: f64, known: &Known) -> bool {
         let ball = radius + lowest;
         let far = self.eye.length();
         if ball <= 0.0 || far <= ball {
             return false;
         }
-        let off = between(self.eye / far, tile.middle()) - tile.angle();
+        let off = between(self.eye / far, known.middle) - known.wide;
         let here = libm::acos(ball / far);
         let there = libm::acos((ball / (radius + known.high)).min(1.0));
         off > here + there + 1e-6
@@ -147,7 +204,7 @@ impl Cut {
     fn close(&mut self, volumes: &[Arc<Volume>]) {
         let mut open: Vec<Tile> = self.split.iter().copied().collect();
         while let Some(tile) = open.pop() {
-            let add = |t: Tile, split: &mut HashSet<Tile>, open: &mut Vec<Tile>| {
+            let add = |t: Tile, split: &mut Tiles, open: &mut Vec<Tile>| {
                 if split.insert(t) {
                     open.push(t);
                 }
@@ -204,9 +261,9 @@ impl Cut {
 /// before. All of them see the same ground, as fine as the closest needs it.
 pub fn plan(looks: &[Look], scene: &Scene, was: &Cut) -> Plan {
     // Allowances are shares of each look's own.
-    let mut allow = 1.0;
+    let mut allow = (scene.allowed * 0.97).max(1.0);
     let mut wish = Cut::default();
-    let mut off: HashMap<Tile, f64> = HashMap::new();
+    let mut off: TileMap<f64> = TileMap::default();
     for _ in 0..12 {
         wish.split.clear();
         off.clear();
@@ -236,10 +293,10 @@ pub fn plan(looks: &[Look], scene: &Scene, was: &Cut) -> Plan {
         if count <= scene.most {
             break;
         }
-        allow *= (count as f64 / scene.most as f64).sqrt().max(1.1);
+        allow *= (count as f64 / scene.most as f64).sqrt().max(1.02);
     }
     let ready = |t: &Tile| (scene.known)(t).is_some();
-    let mut wanted: HashSet<Tile> = Tile::roots().into();
+    let mut wanted: Tiles = Tile::roots().into_iter().collect();
     wanted.extend(wish.split.iter().flat_map(Tile::children));
     let mut missing: Vec<(f64, Tile)> = (wanted.iter())
         .filter(|t| !ready(t))
@@ -276,11 +333,7 @@ mod tests {
 
     fn known(tile: &Tile) -> Known {
         let grain = R * 1.57 / 32.0 / f64::from(1u32 << tile.level);
-        Known {
-            low: -100.0,
-            high: 200.0,
-            error: grain * 0.1,
-        }
+        Known::new(tile, -100.0, 200.0, grain * 0.1)
     }
 
     fn scene<'a>(known: &'a dyn Fn(&Tile) -> Option<Known>, most: usize) -> Scene<'a> {
@@ -290,6 +343,7 @@ mod tests {
             volumes: &[],
             known,
             most,
+            allowed: 1.0,
         }
     }
 
@@ -420,12 +474,8 @@ mod tests {
             let look = look(eye);
             for dir in crate::ground::spread_out(600) {
                 let tile = Tile::at(dir, 4);
-                let info = Known {
-                    low: -50.0,
-                    high: 180.0,
-                    error: 0.0,
-                };
-                if !look.hidden(&tile, R, low, &info) {
+                let info = Known::new(&tile, -50.0, 180.0, 0.0);
+                if !look.hidden(R, low, &info) {
                     continue;
                 }
                 hid += 1;
@@ -449,7 +499,7 @@ mod tests {
             let tile = Tile::at(dir, (k % 6) as u8);
             let info = known(&tile);
             let eye = crate::ground::spread_out(7)[k % 7] * (R + 10.0 * (k as f64));
-            let least = look(eye).distance(&tile, R, &info);
+            let least = look(eye).distance(R, &info);
             for (i, j) in [(0, 0), (32, 32), (16, 16), (0, 32), (7, 25)] {
                 for h in [info.low, 0.0, info.high] {
                     let real = (tile.corner(i, j) * (R + h) - eye).length();

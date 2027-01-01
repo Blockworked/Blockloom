@@ -519,11 +519,16 @@ pub fn configure_cameras(
     policy: Res<OcclusionPolicy>,
     cameras: Query<(Entity, Has<OcclusionCulling>, Has<NoCpuCulling>), With<WorldCamera>>,
     meshes: Query<(), With<Mesh3d>>,
+    planets: Option<Res<crate::planet::Planets>>,
 ) {
     let count = meshes.iter().len();
+    // It tests against the last frame's depth, where a planet's old tiles
+    // hide the new ones in their place for a frame. A planet leaves out what
+    // is under its own horizon.
+    let round = planets.is_some_and(|p| !p.all.is_empty());
     for (entity, occlusion, gpu_frustum) in &cameras {
         let mut camera = commands.entity(entity);
-        let want = gpu_occlusion_wanted(&policy, count, occlusion);
+        let want = !round && gpu_occlusion_wanted(&policy, count, occlusion);
         match (want, occlusion) {
             (true, false) => {
                 camera.insert(OcclusionCulling);

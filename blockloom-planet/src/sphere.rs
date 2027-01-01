@@ -176,11 +176,16 @@ impl Tile {
     /// if need be. None past a corner of the cube, where only three meet.
     pub fn next(&self, step: [i64; 2]) -> Option<Self> {
         let side = 1i64 << self.level;
+        let [x, y] = [i64::from(self.x) + step[0], i64::from(self.y) + step[1]];
+        if (0..side).contains(&x) && (0..side).contains(&y) {
+            return Some(Self {
+                x: x as u32,
+                y: y as u32,
+                ..*self
+            });
+        }
         // The middle of the tile, in half tiles from the middle of the face.
-        let mut c = [
-            2 * (i64::from(self.x) + step[0]) + 1 - side,
-            2 * (i64::from(self.y) + step[1]) + 1 - side,
-        ];
+        let mut c = [2 * x + 1 - side, 2 * y + 1 - side];
         let over = c.map(|v| (v.abs() - side).max(0));
         if over[0] > 0 && over[1] > 0 {
             return None;

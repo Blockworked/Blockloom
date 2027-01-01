@@ -1324,16 +1324,7 @@ impl Render for PlanetsPanel {
             }
             row
         });
-        let mut body = div()
-            .id("planets-body")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_1()
-            .px_2()
-            .pb_2()
-            .overflow_y_scroll();
+        let mut body = div().flex().flex_col().gap_1().px_2().pb_2();
         if some {
             body = match self.page {
                 Page::Places => {
@@ -1363,18 +1354,23 @@ impl Render for PlanetsPanel {
             .id("planets-panel")
             .track_focus(&self.focus)
             .key_context("PlanetsPanel")
-            .flex()
-            .flex_col()
             .size_full()
             .text_size(px(12.))
             .text_color(self.kit.c("text"))
             .bg(self.kit.c("panel"))
-            .child(bar)
-            .children(maker)
-            .children(scene)
-            .children(tabs)
-            .children(refused)
-            .child(body)
+            // All of it scrolls: docked below, little more than its tools fit.
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(bar)
+                    .children(maker)
+                    .children(scene)
+                    .children(tabs)
+                    .children(refused)
+                    .child(body),
+            )
     }
 }
 

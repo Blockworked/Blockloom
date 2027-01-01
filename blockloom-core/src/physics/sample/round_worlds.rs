@@ -117,6 +117,8 @@ pub fn seabright() -> Planet {
         ..Planet::default()
     };
     planet.land.low = 0.58;
+    // Only the High Tooth keeps its snow.
+    planet.looks.snow_height = 285.0;
     if let Some(clouds) = &mut planet.clouds {
         clouds.cover = 0.34;
     }
@@ -315,14 +317,14 @@ fn controls(actor: &mut Actor, lines: &str, other: &str) {
     });
     let strands: Vec<Strand> = vec![
         strand(0, told),
-        key(420, "o", view("out to the whole planet")),
-        key(660, "b", view("back to the player")),
-        key(900, "g", dig("dig")),
-        key(1140, "f", dig("fill")),
-        key(1380, "r", raise(1.5)),
-        key(1620, "l", raise(-1.5)),
+        key(720, "o", view("out to the whole planet")),
+        key(1060, "b", view("back to the player")),
+        key(1400, "g", dig("dig")),
+        key(1740, "f", dig("fill")),
+        key(2080, "r", raise(1.5)),
+        key(2420, "l", raise(-1.5)),
         key(
-            1860,
+            2760,
             "m",
             vec![K::SwitchScene {
                 scene: Value::text(other),
