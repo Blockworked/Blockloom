@@ -456,8 +456,10 @@ impl Panel {
                     "world generation worldgen procedural terrain land seed noise graph biome"
                 }
                 "Machine" => "door gate lift elevator lever switch button puzzle mechanism",
-                "ImpactScar" => "moon planet crater glow heat space sky celestial rotate cool",
-                "ScarSite" => "moon planet sky celestial illumination",
+                "LuminousBody" => {
+                    "moon planet crater impact fissure lava volcano glow heat space sky celestial rotate cool"
+                }
+                "GlowSite" => "moon planet sky celestial illumination",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -708,11 +710,11 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Machine" => {
             "Join doors, lifts, levers and other actors into one thing that works together."
         }
-        "ImpactScar" => {
-            "Put a hot crater on a round actor that turns and cools by one clock. It needs a Sphere look and lights the places marked Lit by scars."
+        "LuminousBody" => {
+            "Let things glow on a round actor: craters, fissures and painted patches that start, cool and leave marks by one clock while it turns. It needs a Sphere look and lights the places marked Lit by luminous bodies."
         }
-        "ScarSite" => {
-            "Let impact scars light what is around this actor, by what of each one shows from here."
+        "GlowSite" => {
+            "Let luminous bodies light what is around this actor, by what of each glow shows from here."
         }
         "Captured" => {
             "Remembers which capture the actors under it came from, so a new look at the place brings them up to date."
@@ -814,7 +816,8 @@ impl Panel {
                 "Worldgen" => "mountain",
                 "Machine" => "cog",
                 "Captured" => "camera",
-                "ImpactScar" | "ScarSite" => "sun",
+                "LuminousBody" => "flame",
+                "GlowSite" => "sun",
                 _ => "box",
             };
             let toggle = inspector
@@ -880,45 +883,59 @@ impl Panel {
                     b.child(head)
                         .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
                 })
-                .when(matches!(tag, "Machine" | "Captured"), |b| {
-                    let part = &self.parts[tag];
-                    let count = |list: &Value| list.as_array().map_or(0, Vec::len);
-                    let hover = kit.c("hover");
-                    let (said, label, open, args) = if tag == "Machine" {
-                        let machine = &part["machine"];
-                        let said = format!(
-                            "{} parts, {} wires",
-                            count(&machine["parts"]),
-                            count(&machine["wires"])
-                        );
-                        let args = json!({"actorId": self.scope["actorId"]});
-                        (said, "Open in Machines", "_gpui_machine", args)
-                    } else {
-                        let captured = &part["captured"];
-                        let said = format!("{} pieces", count(&captured["made"]));
-                        let args = json!({"capture": captured["capture"]});
-                        (said, "Open in Captures", "_gpui_capture", args)
-                    };
-                    b.child(said).child(
-                        div()
-                            .id(label)
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .tab_index(0)
-                            .px_2()
-                            .py(px(3.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(kit.c("border"))
-                            .bg(kit.c("panelRaised"))
-                            .hover(move |s| s.bg(hover))
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit((open, args.clone()))),
-                            ),
-                    )
-                })
+                .when(
+                    matches!(tag, "Machine" | "Captured" | "LuminousBody"),
+                    |b| {
+                        let part = &self.parts[tag];
+                        let count = |list: &Value| list.as_array().map_or(0, Vec::len);
+                        let hover = kit.c("hover");
+                        let (said, label, open, args) = if tag == "Machine" {
+                            let machine = &part["machine"];
+                            let said = format!(
+                                "{} parts, {} wires",
+                                count(&machine["parts"]),
+                                count(&machine["wires"])
+                            );
+                            let args = json!({"actorId": self.scope["actorId"]});
+                            (said, "Open in Machines", "_gpui_machine", args)
+                        } else if tag == "LuminousBody" {
+                            let events = &part["body"]["events"];
+                            let names = events.as_array().into_iter().flatten();
+                            let names: Vec<_> = names.filter_map(|e| e["name"].as_str()).collect();
+                            let said = if names.is_empty() {
+                                "Nothing glows on it yet".to_string()
+                            } else {
+                                names.join(", ")
+                            };
+                            let args = json!({"actorId": self.scope["actorId"]});
+                            (said, "Open in Glows", "_gpui_glows", args)
+                        } else {
+                            let captured = &part["captured"];
+                            let said = format!("{} pieces", count(&captured["made"]));
+                            let args = json!({"capture": captured["capture"]});
+                            (said, "Open in Captures", "_gpui_capture", args)
+                        };
+                        b.child(said).child(
+                            div()
+                                .id(label)
+                                .role(Role::Button)
+                                .aria_label(label)
+                                .tab_index(0)
+                                .px_2()
+                                .py(px(3.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(kit.c("border"))
+                                .bg(kit.c("panelRaised"))
+                                .hover(move |s| s.bg(hover))
+                                .cursor_pointer()
+                                .child(label)
+                                .on_click(
+                                    cx.listener(move |_, _, _, cx| cx.emit((open, args.clone()))),
+                                ),
+                        )
+                    },
+                )
                 .when(
                     !matches!(tag, "Machine" | "Captured")
                         && !paired

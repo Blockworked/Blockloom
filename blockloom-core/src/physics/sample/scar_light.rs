@@ -1,7 +1,7 @@
 //! Scar light (Research study 554): a dark workshop where a strip of warm
 //! light lies on the wall, and the hot impact scar on a turning moon that it
-//! comes from. The moon is an actor and the scar is one component on it. The
-//! workshop, the orbit camera and the outpost beyond the moon each see it from
+//! comes from. The moon is an actor, a luminous body, and the scar is what glows
+//! on it. The workshop, the orbit camera and the outpost beyond the moon each see it from
 //! where they stand, and every view is only a camera changing place.
 
 use super::super::genres::{actor_at, body, cuboid, finish, num, op, place, start, strand, var};
@@ -10,9 +10,9 @@ use super::living::{act, join, key, label, read, write};
 use super::ways::{forever, scripts, solid, wait};
 use crate::blocks::{InstructionKind as K, Strand, VariableDef};
 use crate::components::{ActorComponent, CameraAttach, CameraView, LightKind, LightSpec};
+use crate::luminous::{GlowEvent, GlowSite, LuminousBody, Mark, Stroke};
 use crate::material::SurfaceMaterial;
 use crate::project::{Actor, Project, Scene};
-use crate::scar::{ImpactScar, ScarSite};
 use crate::scene::{Mode, TonemapName, Visual};
 use crate::sky::SkyKind;
 use crate::ui::{UiAnchor, UiProp};
@@ -22,6 +22,8 @@ use std::sync::Arc;
 
 /// The body with the scar.
 pub const MOON: &str = "Moon";
+/// What glows on it.
+pub const SCAR: &str = "Impact";
 /// The places it lights.
 pub const WORKSHOP: &str = "Workshop";
 pub const OUTPOST: &str = "Outpost";
@@ -90,19 +92,30 @@ fn moon() -> Actor {
             ..SurfaceMaterial::default()
         },
     });
-    moon.components.insert(ActorComponent::ImpactScar {
-        scar: ImpactScar {
+    moon.components.insert(ActorComponent::LuminousBody {
+        body: Box::new(LuminousBody {
             period: TURN,
-            // A little past facing the workshop when the game begins.
-            longitude: -160.0,
-            extent: 12.0,
-            impact_at: -40.0,
-            radiance: 30_000.0,
-            half_life: TURN,
-            falloff: 0.3,
-            relief: 0.9,
-            ..ImpactScar::default()
-        },
+            events: vec![GlowEvent {
+                id: "glow1".into(),
+                name: SCAR.into(),
+                // A little past facing the workshop when the game begins.
+                strokes: vec![Stroke {
+                    points: vec![[0.0, -160.0]],
+                    width: 12.0,
+                    ..Stroke::default()
+                }],
+                at: -40.0,
+                nits: 30_000.0,
+                half_life: TURN,
+                falloff: 0.3,
+                mark: Mark {
+                    depth: 0.9,
+                    ..Mark::default()
+                },
+                ..GlowEvent::default()
+            }],
+            ..LuminousBody::default()
+        }),
     });
     moon
 }
@@ -381,8 +394,8 @@ fn outpost(scene: &mut Scene, library: &Library) -> Result<Vec3, String> {
 }
 
 fn site(actor: &mut Actor, radius: f32) {
-    actor.components.insert(ActorComponent::ScarSite {
-        site: ScarSite {
+    actor.components.insert(ActorComponent::GlowSite {
+        site: GlowSite {
             radius,
             shadows: true,
         },
@@ -454,8 +467,8 @@ fn keeper() -> Actor {
         UiAnchor::TopRight,
         -16.0,
         16.0,
-        330.0,
-        150.0,
+        360.0,
+        172.0,
     ));
     show.push(write(
         "hint",
@@ -483,23 +496,15 @@ fn keeper() -> Actor {
             prop(name, UiProp::TextColor, Value::text("#FFFFFF")),
         ]);
     }
+    let hundredths = |value: Value| {
+        let times = op(Op::Round, vec![op(Op::Mul, vec![value, num(100.0)])]);
+        op(Op::Div, vec![times, num(100.0)])
+    };
     let percent = |place: &str| {
         join(vec![
-            op(Op::Round, vec![read("scar_shows", &[MOON, place])]),
+            op(Op::Round, vec![read("glow_shows", &[SCAR, MOON, place])]),
             Value::text("% shows, "),
-            op(
-                Op::Div,
-                vec![
-                    op(
-                        Op::Round,
-                        vec![op(
-                            Op::Mul,
-                            vec![read("scar_lux", &[MOON, place]), num(100.0)],
-                        )],
-                    ),
-                    num(100.0),
-                ],
-            ),
+            hundredths(read("glow_lux_outside", &[SCAR, MOON, place])),
             Value::text(" lux\n"),
         ])
     };
@@ -508,15 +513,19 @@ fn keeper() -> Actor {
             "board",
             join(vec![
                 Value::text("Clock "),
-                op(Op::Round, vec![read("scar_clock", &[])]),
+                op(Op::Round, vec![read("glow_clock", &[])]),
                 Value::text(" s, scar at "),
-                op(Op::Round, vec![read("scar_heat", &[MOON])]),
+                op(Op::Round, vec![read("glow_heat", &[SCAR, MOON])]),
                 Value::text("% heat\nWorkshop: "),
                 percent(WORKSHOP),
                 Value::text("Orbit: "),
                 percent(ORBIT),
                 Value::text("Far side: "),
                 percent(OUTPOST),
+                Value::text("On you: "),
+                hundredths(read("glow_lux", &[SCAR, MOON, "Player"])),
+                Value::text(" lux, hidden by "),
+                read("glow_hidden", &[SCAR, MOON, "Player"]),
             ]),
         ),
         wait(0.1),
@@ -538,7 +547,7 @@ fn keeper() -> Actor {
     strands.push(key(
         1720,
         "r",
-        vec![act("set_scar_clock", vec![num(0.0)]), tell("view ground")],
+        vec![act("set_glow_clock", vec![num(0.0)]), tell("view ground")],
     ));
     for (i, (name, _, message)) in ROW.into_iter().enumerate() {
         let mut kinds = vec![
@@ -559,10 +568,10 @@ fn keeper() -> Actor {
         0,
         "one turn later",
         vec![act(
-            "set_scar_clock",
+            "set_glow_clock",
             vec![op(
                 Op::Add,
-                vec![read("scar_clock", &[]), num(f64::from(TURN))],
+                vec![read("glow_clock", &[]), num(f64::from(TURN))],
             )],
         )],
     ));
@@ -582,12 +591,12 @@ fn keeper() -> Actor {
 fn playtest() -> Strand {
     let expect =
         |condition: Value, message: &str| act("expect", vec![condition, Value::text(message)]);
-    let shows = |place: &str| read("scar_shows", &[MOON, place]);
+    let shows = |place: &str| read("glow_shows", &[SCAR, MOON, place]);
     let over = |a: Value, b: f64| op(Op::Gt, vec![a, num(b)]);
     let under = |a: Value, b: f64| op(Op::Gt, vec![num(b), a]);
     let at = |seconds: f32| {
         vec![
-            act("set_scar_clock", vec![num(f64::from(seconds))]),
+            act("set_glow_clock", vec![num(f64::from(seconds))]),
             wait(0.1),
         ]
     };
@@ -607,7 +616,17 @@ fn playtest() -> Strand {
             under(shows(OUTPOST), 0.001),
             "The far side sees a scar that is on the other side of the moon",
         ),
-        set("first heat", read("scar_heat", &[MOON])),
+        expect(
+            op(
+                Op::Eq,
+                vec![
+                    read("glow_hidden", &[SCAR, MOON, "Player"]),
+                    Value::text("a wall"),
+                ],
+            ),
+            "The workshop's walls should keep the scar off the player",
+        ),
+        set("first heat", read("glow_heat", &[SCAR, MOON])),
     ]);
     kinds.extend(at(TURN * 0.25));
     kinds.extend([
@@ -627,7 +646,7 @@ fn playtest() -> Strand {
             "The scar didn't come round again",
         ),
         expect(
-            under(read("scar_heat", &[MOON]), 100.0),
+            under(read("glow_heat", &[SCAR, MOON]), 100.0),
             "The scar never cooled",
         ),
         expect(
@@ -635,7 +654,7 @@ fn playtest() -> Strand {
                 Op::Gt,
                 vec![
                     op(Op::Mul, vec![var("first heat"), num(0.55)]),
-                    read("scar_heat", &[MOON]),
+                    read("glow_heat", &[SCAR, MOON]),
                 ],
             ),
             "One turn should halve the scar's heat",

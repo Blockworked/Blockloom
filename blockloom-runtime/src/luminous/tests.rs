@@ -1,4 +1,4 @@
-//! Impact scars in whole headless worlds: the clock, the turn, the light each
+//! Luminous bodies in whole headless worlds: the clock, the turn, the light each
 //! place gets, and what a save and a second run make of it. Strength is
 //! compared with sums of its own over the cap, never with what is drawn.
 
@@ -17,8 +17,14 @@ const AWAY: f32 = 100.0;
 const RADIUS: f32 = 2.0;
 const NITS: f32 = 1000.0;
 
+/// What [`night`] lets a test change: the body and its one glow.
+struct Scar {
+    body: LuminousBody,
+    event: GlowEvent,
+}
+
 /// A moon between two places, one turn in 24 seconds, facing the first at 0.
-fn night(edit: impl FnOnce(&mut ImpactScar)) -> Project {
+fn night(edit: impl FnOnce(&mut Scar)) -> Project {
     blockloom_core::init();
     let mut project = Project::starter("Scar", Mode::ThreeD);
     let scene = project.active_scene_mut();
@@ -33,19 +39,28 @@ fn night(edit: impl FnOnce(&mut ImpactScar)) -> Project {
         actor
     };
     let mut moon = ball("Moon", RADIUS, 0.0);
-    let mut scar = ImpactScar {
-        period: 24.0,
-        radiance: NITS,
-        half_life: 24.0,
-        ..ImpactScar::default()
+    let mut scar = Scar {
+        body: LuminousBody {
+            period: 24.0,
+            ..LuminousBody::default()
+        },
+        event: GlowEvent {
+            nits: NITS,
+            half_life: 24.0,
+            ..GlowEvent::default()
+        },
     };
     edit(&mut scar);
-    moon.components.insert(ActorComponent::ImpactScar { scar });
+    scar.body.events.insert(0, scar.event);
+    scar.body.normalize();
+    moon.components.insert(ActorComponent::LuminousBody {
+        body: Box::new(scar.body),
+    });
     scene.add_actor(moon);
     for (name, z) in [("Front", -AWAY), ("Back", AWAY)] {
         let mut place = ball(name, 0.1, z);
-        place.components.insert(ActorComponent::ScarSite {
-            site: ScarSite {
+        place.components.insert(ActorComponent::GlowSite {
+            site: GlowSite {
                 radius: 5.0,
                 shadows: true,
             },
@@ -95,7 +110,7 @@ impl Stage {
         app.update();
         // Until the first tick: a frame may come before it.
         for _ in 0..6 {
-            if app.world().resource::<ScarClock>().seconds.is_some() {
+            if app.world().resource::<GlowClock>().history.is_some() {
                 break;
             }
             app.update();
@@ -116,16 +131,20 @@ impl Stage {
     }
 
     fn clock(&self) -> f64 {
-        self.app.world().resource::<ScarClock>().seconds.unwrap()
+        self.app.world().resource::<GlowClock>().seconds().unwrap()
     }
 
     fn set(&mut self, seconds: f64) {
+        self.tell("set_glow_clock", vec![seconds.into()]);
+    }
+
+    fn tell(&mut self, verb: &str, args: Vec<serde_json::Value>) {
         let actor = self.id("Lamp");
         let mut effects = self.app.world_mut().resource_mut::<PendingEffects>();
         effects.0.push(Effect::Verb {
             actor,
-            verb: "set_scar_clock".into(),
-            args: vec![seconds.into()],
+            verb: verb.into(),
+            args,
         });
         self.app.update();
         self.app.update();
@@ -139,7 +158,11 @@ impl Stage {
 
     /// The spot over a place.
     fn spot(&mut self, place: &str) -> Option<(SpotLight, Transform)> {
-        let key = (self.id(place), self.id("Moon"));
+        self.spot_of(place, "Moon", "glow1")
+    }
+
+    fn spot_of(&mut self, place: &str, body: &str, glow: &str) -> Option<(SpotLight, Transform)> {
+        let key = (self.id(place), self.id(body), glow.to_string());
         let entity = *self.app.world().resource::<Lit>().0.get(&key)?;
         let world = self.app.world();
         Some((
@@ -190,7 +213,7 @@ fn near(a: f64, b: f64, by: f64, what: &str) {
 
 #[test]
 fn both_places_are_lit_by_what_each_sees_all_the_way_round() {
-    let mut stage = Stage::of(night(|s| s.half_life = 0.0));
+    let mut stage = Stage::of(night(|s| s.event.half_life = 0.0));
     let full = by_hand(0.0, f64::from(-AWAY));
     let mut dark = 0;
     for step in 0..=96 {
@@ -212,7 +235,7 @@ fn both_places_are_lit_by_what_each_sees_all_the_way_round() {
 
 #[test]
 fn the_limb_keeps_its_crescent() {
-    let mut stage = Stage::of(night(|s| s.half_life = 0.0));
+    let mut stage = Stage::of(night(|s| s.event.half_life = 0.0));
     stage.set(0.0);
     let (full, clock) = (stage.lux("Front"), stage.clock());
     assert!(clock < 0.05, "{clock}");
@@ -264,15 +287,10 @@ fn frames_are_only_looks_at_the_ticks() {
 
 /// `by_hand` through the core's sum, which its own tests hold to the study.
 fn by_hand_quick(clock: f64) -> f64 {
-    let degrees = clock * 15.0;
-    let turned = bevy::math::DQuat::from_rotation_y(degrees.to_radians());
-    let ball = Ball {
-        center: [0.0; 3].into(),
-        radius: RADIUS.into(),
-    };
-    let scar = ImpactScar::default();
-    let towards = (turned * DVec3::NEG_Z).to_array().into();
-    let light = arriving(ball, scar.cap(), towards, [0.0, 0.0, -100.0].into(), &[]);
+    let turned = bevy::math::DQuat::from_rotation_y((clock * 15.0).to_radians());
+    let frame = BodyFrame::new("", [0.0; 3], RADIUS.into(), turned.to_array(), clock);
+    let shape = Shape::of(&GlowEvent::default());
+    let light = arriving(&frame, &shape, [0.0, 0.0, -100.0].into(), &[]);
     light.lux * f64::from(NITS) * (-clock / 24.0).exp2()
 }
 
@@ -330,7 +348,7 @@ fn cameras_have_no_say() {
 
 #[test]
 fn a_cold_start_in_the_middle_goes_on_from_there() {
-    let dir = std::env::temp_dir().join(format!("blockloom-scar-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("blockloom-glow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, seconds) in [("limb", 6.0), ("behind", 12.0)] {
         let file = dir.join(format!("{name}.json"));
@@ -340,7 +358,12 @@ fn a_cold_start_in_the_middle_goes_on_from_there() {
         let (turn, heat) = (stage.turn(), stage.clock());
         drop(stage);
         let kept = blockloom_core::save::read(&file).unwrap();
-        near(kept.scar_clock.unwrap(), seconds, 0.02, "written");
+        near(
+            kept.luminous.as_ref().unwrap().clock,
+            seconds,
+            0.02,
+            "written",
+        );
         let mut again = Stage::saved(night(|_| {}), 60.0, Some(&file));
         near(again.clock(), heat, 0.05, "clock");
         assert!(again.turn().angle_between(turn) < 0.02, "{name}");
@@ -359,22 +382,22 @@ fn a_cold_start_in_the_middle_goes_on_from_there() {
 
 #[test]
 fn a_run_begun_again_starts_the_clock_over_unless_it_is_kept() {
-    let dir = std::env::temp_dir().join(format!("blockloom-scar-over-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("blockloom-glow-over-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("slot.json");
-    let mut stage = Stage::saved(night(|s| s.saves = false), 60.0, Some(&file));
+    let mut stage = Stage::saved(night(|s| s.body.saves = false), 60.0, Some(&file));
     stage.set(9.0);
     drop(stage);
     let kept = blockloom_core::save::read(&file).unwrap_or_default();
-    assert!(kept.scar_clock.is_none());
-    let stage = Stage::saved(night(|s| s.saves = false), 60.0, Some(&file));
+    assert!(kept.luminous.is_none());
+    let stage = Stage::saved(night(|s| s.body.saves = false), 60.0, Some(&file));
     assert!(stage.clock() < 0.1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn it_lights_nothing_before_it_hits_and_hits_once() {
-    let mut stage = Stage::of(night(|s| s.impact_at = 0.5));
+    let mut stage = Stage::of(night(|s| s.event.at = 0.5));
     assert!(stage.spot("Front").is_none());
     let mut lit = 0;
     let mut last = 0.0;
@@ -408,30 +431,292 @@ fn another_lamp_never_changes() {
 fn a_world_without_scars_has_no_clock_and_no_light() {
     let mut project = night(|_| {});
     for actor in &mut project.active_scene_mut().actors {
-        actor.components.remove("ImpactScar");
+        actor.components.remove("LuminousBody");
     }
     let mut stage = Stage::of(project);
     for _ in 0..30 {
         stage.app.update();
     }
     let world = stage.app.world_mut();
-    assert_eq!(*world.resource::<ScarClock>(), ScarClock::default());
-    let mut lights = world.query_filtered::<(), With<ScarLight>>();
+    assert_eq!(*world.resource::<GlowClock>(), GlowClock::default());
+    let mut lights = world.query_filtered::<(), With<GlowLight>>();
     assert_eq!(lights.iter(world).count(), 0);
-    assert!(stage.engine().save_data.scar_clock.is_none());
+    assert!(stage.engine().save_data.luminous.is_none());
 }
 
 #[test]
 fn a_scar_nobody_marked_a_place_for_lights_nothing() {
     let mut project = night(|_| {});
     for actor in &mut project.active_scene_mut().actors {
-        actor.components.remove("ScarSite");
+        actor.components.remove("GlowSite");
     }
     let mut stage = Stage::of(project);
     stage.set(0.0);
     let world = stage.app.world_mut();
-    let mut lights = world.query_filtered::<(), With<ScarLight>>();
+    let mut lights = world.query_filtered::<(), With<GlowLight>>();
     assert_eq!(lights.iter(world).count(), 0);
+}
+
+/// Another round body in the scene, with nothing on it.
+fn companion(project: &mut Project, name: &str, radius: f32, at: [f32; 3]) {
+    let look = Visual::Sphere {
+        color: "#FFFFFF".into(),
+        radius,
+    };
+    let mut actor = Actor::new(name, look);
+    actor.components.placement_mut().position = at;
+    actor.components.insert(ActorComponent::LuminousBody {
+        body: Box::new(LuminousBody {
+            period: 0.0,
+            ..LuminousBody::default()
+        }),
+    });
+    project.active_scene_mut().add_actor(actor);
+}
+
+fn ask(stage: &mut Stage, ask: blockloom_core::luminous::Ask, place: &str) -> f64 {
+    let (body, place) = (stage.id("Moon"), stage.id(place));
+    blockloom_core::luminous::answer(ask, &body, "", &place).unwrap()
+}
+
+fn hidden(stage: &mut Stage, place: &str) -> &'static str {
+    let (body, place) = (stage.id("Moon"), stage.id(place));
+    blockloom_core::luminous::hidden_by(&body, "Impact", &place).unwrap()
+}
+
+#[test]
+fn a_body_in_between_eclipses_one_place_and_not_the_other() {
+    let still = |s: &mut Scar| (s.body.period, s.event.half_life) = (0.0, 0.0);
+    let mut stage = Stage::of(night(still));
+    stage.set(0.0);
+    let open = stage.lux("Front");
+    drop(stage);
+    for (x, radius, want) in [(0.0, 3.0, 0.0), (0.2, 0.2, 0.5), (9.0, 3.0, 1.0)] {
+        let mut project = night(still);
+        companion(&mut project, "Other", radius, [x, 0.0, -50.0]);
+        let mut stage = Stage::of(project);
+        stage.set(0.0);
+        let share = stage.lux("Front") / open;
+        if want == 0.5 {
+            assert!((0.05..0.95).contains(&share), "partly: {share}");
+        } else {
+            near(share, want, 1e-3, "eclipsed");
+        }
+        // The body itself goes on as hot as it was.
+        use blockloom_core::luminous::Ask;
+        near(ask(&mut stage, Ask::Heat, "Front"), 100.0, 1e-9, "heat");
+        let why = hidden(&mut stage, "Front");
+        assert_eq!(
+            why,
+            if want == 0.0 {
+                "another body"
+            } else {
+                "nothing"
+            }
+        );
+        assert_eq!(hidden(&mut stage, "Back"), "its own body");
+    }
+}
+
+#[test]
+fn many_glows_light_together_and_cool_apart() {
+    let more = |s: &mut Scar| {
+        s.body.period = 0.0;
+        s.event.half_life = 0.0;
+        s.body.events = vec![
+            GlowEvent {
+                name: "Crack".into(),
+                strokes: vec![blockloom_core::luminous::Stroke {
+                    points: vec![[8.0, -20.0], [-3.0, 0.0], [6.0, 25.0]],
+                    width: 2.0,
+                    ..Default::default()
+                }],
+                nits: NITS,
+                half_life: 10.0,
+                ..GlowEvent::default()
+            },
+            GlowEvent {
+                name: "Cue".into(),
+                nits: NITS,
+                on_cue: true,
+                rise: 2.0,
+                half_life: 0.0,
+                ..GlowEvent::default()
+            },
+        ];
+    };
+    let mut stage = Stage::of(night(more));
+    stage.set(0.0);
+    let strength = |stage: &mut Stage, glow: &str| {
+        let (light, _) = stage.spot_of("Front", "Moon", glow)?;
+        Some(f64::from(light.intensity))
+    };
+    let first = [
+        strength(&mut stage, "glow1").unwrap(),
+        strength(&mut stage, "glow2").unwrap(),
+    ];
+    assert!(strength(&mut stage, "glow3").is_none());
+    let moon = stage.id("Moon");
+    let at = stage.clock();
+    stage.tell("start_glow", vec!["Cue".into(), moon.as_str().into()]);
+    stage.set(at + 10.0);
+    near(
+        strength(&mut stage, "glow1").unwrap(),
+        first[0],
+        1e-3 * first[0],
+        "steady",
+    );
+    near(
+        strength(&mut stage, "glow2").unwrap() / first[1],
+        0.5,
+        2e-3,
+        "halved",
+    );
+    near(
+        strength(&mut stage, "glow3").unwrap(),
+        first[0],
+        1e-3 * first[0],
+        "told",
+    );
+    // Put out again, it is as if it never was.
+    stage.tell("forget_glow", vec!["Cue".into(), moon.as_str().into()]);
+    assert!(strength(&mut stage, "glow3").is_none());
+}
+
+#[test]
+fn a_great_jump_lands_where_waiting_would_have() {
+    let late = |s: &mut Scar| {
+        s.event.at = 30.0;
+        s.event.half_life = 24.0e5;
+    };
+    let mut stage = Stage::of(night(late));
+    stage.set(10.0);
+    assert!(stage.spot("Front").is_none());
+    // A hundred thousand turns on: it started on the way, at its own time.
+    stage.set(24.0e5);
+    let id = stage.id("Moon");
+    let clock = stage.app.world().resource::<GlowClock>().clone();
+    let started = &clock.history.as_ref().unwrap().started[&id];
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].at, 30.0);
+    near(
+        stage.lux("Front") / by_hand(0.0, f64::from(-AWAY)),
+        0.5,
+        2e-3,
+        "then",
+    );
+    // And back before it, nothing has happened yet.
+    stage.set(5.0);
+    assert!(stage.spot("Front").is_none());
+    stage.set(48.0);
+    assert!(stage.spot("Front").is_some());
+}
+
+#[test]
+fn a_cold_glow_leaves_its_mark() {
+    let mut stage = Stage::of(night(|s| s.event.half_life = 0.5));
+    stage.set(24.0);
+    assert!(stage.spot("Front").is_none());
+    let id = stage.id("Moon");
+    let engine = stage.app.world().non_send::<Engine>();
+    let clock = stage.app.world().resource::<GlowClock>();
+    let at = GlobalTransform::IDENTITY;
+    let now = now(engine, clock, None, &id, &at).unwrap();
+    let cold = Look {
+        heat: 0.0,
+        marked: 1.0,
+    };
+    assert_eq!(now.glows[0].1, cold);
+}
+
+#[test]
+fn a_body_that_goes_and_comes_back_remembers() {
+    let project = night(|_| {});
+    let moon = (project.actors.iter())
+        .find(|a| a.name == "Moon")
+        .cloned()
+        .unwrap();
+    let mut stage = Stage::of(project);
+    stage.set(3.0);
+    let (lux, clock) = (stage.lux("Front"), stage.clock());
+    // Taken out of the world, as a part of it that is left behind is.
+    let entity = stage.engine().entities[&moon.id];
+    stage.app.world_mut().despawn(entity);
+    stage.engine().entities.remove(&moon.id);
+    for _ in 0..30 {
+        stage.app.update();
+    }
+    let history = stage.app.world().resource::<GlowClock>().history.clone();
+    assert_eq!(history.as_ref().unwrap().started[&moon.id].len(), 1);
+    let at = Transform::from_translation(Vec3::from(moon.components.placement().position));
+    let bundle = (ActorId(moon.id.clone()), at, GlobalTransform::from(at));
+    let entity = stage.app.world_mut().spawn(bundle).id();
+    stage.engine().entities.insert(moon.id.clone(), entity);
+    stage.set(clock - 1.0 / 60.0);
+    near(stage.lux("Front"), lux, lux * 2e-3, "back again");
+    let history = stage.app.world().resource::<GlowClock>().history.clone();
+    assert_eq!(history.unwrap().started[&moon.id].len(), 1, "started twice");
+}
+
+#[test]
+fn a_place_inside_a_bigger_one_is_not_lit_twice() {
+    let mut project = night(|_| {});
+    let front = (project.actors.iter())
+        .find(|a| a.name == "Front")
+        .cloned()
+        .unwrap();
+    let mut walker = Actor::new("Walker", front.visual().unwrap().clone());
+    walker.components = front.components.clone();
+    walker.components.placement_mut().position = [3.0, 0.0, -AWAY];
+    walker.components.insert(ActorComponent::GlowSite {
+        site: GlowSite {
+            radius: 2.0,
+            shadows: false,
+        },
+    });
+    project.active_scene_mut().add_actor(walker);
+    let mut stage = Stage::of(project);
+    stage.set(0.0);
+    assert!(stage.spot("Front").is_some());
+    assert!(stage.spot_of("Walker", "Moon", "glow1").is_none());
+    // Out on its own it gets a light of its own.
+    let id = stage.id("Walker");
+    let entity = stage.engine().entities[&id];
+    stage.engine().paused = true;
+    (stage.app.world_mut().get_mut::<Transform>(entity).unwrap())
+        .translation
+        .x = 30.0;
+    stage.app.update();
+    stage.app.update();
+    assert!(stage.spot_of("Walker", "Moon", "glow1").is_some());
+}
+
+#[test]
+fn whatever_turns_the_body_turns_its_glows() {
+    let mut stage = Stage::of(night(|s| {
+        (s.body.period, s.event.half_life) = (0.0, 0.0);
+    }));
+    stage.set(0.0);
+    let full = stage.lux("Front");
+    let id = stage.id("Moon");
+    let entity = stage.engine().entities[&id];
+    for degrees in [60.0f32, 90.0, 120.0, 180.0] {
+        let turn = Quat::from_rotation_y(degrees.to_radians());
+        let world = stage.app.world_mut();
+        world.get_mut::<Transform>(entity).unwrap().rotation = turn;
+        (world.get_mut::<crate::engine::PhysicsPose>(entity).unwrap())
+            .0
+            .rotation = turn;
+        stage.app.update();
+        stage.app.update();
+        let want = by_hand(degrees.into(), f64::from(-AWAY)) / by_hand(0.0, f64::from(-AWAY));
+        near(
+            stage.lux("Front") / full,
+            want,
+            0.005,
+            "turned from outside",
+        );
+    }
 }
 
 /// What working the light out costs here. `cargo test -p blockloom-runtime

@@ -2,13 +2,14 @@
 //! at one fixed exposure, against sums over the cap that no shader has a part
 //! in. They need a Vulkan device, and software one will do:
 //!
-//!     cargo test -p blockloom-runtime -- --ignored scar::tests::pictures
+//!     cargo test -p blockloom-runtime -- --ignored luminous::tests::pictures
 //!
-//! `SCAR_PICTURES` names a folder to keep the frames in.
+//! `GLOW_PICTURES` names a folder to keep the frames in.
 
 use super::*;
 use crate::embed::{Embedded, FrameExchange, run};
 use blockloom_core::components::{CameraAttach, CameraView};
+use blockloom_core::luminous::{Mark, Stroke};
 use blockloom_core::material::SurfaceMaterial;
 use blockloom_core::scene::TonemapName;
 use blockloom_protocol::{EditorMessage, SceneView};
@@ -73,16 +74,27 @@ fn plain(across: f32, degrees: f32, fov: f32, radiance: f32) -> Project {
     };
     let mut moon = part("Moon", look, SPOT + towards() * FAR);
     moon.components.placement_mut().rotation = [HEIGHT, 0.0, 0.0];
-    moon.components.insert(ActorComponent::ImpactScar {
-        scar: ImpactScar {
-            period: 0.0,
-            phase: degrees.rem_euclid(360.0),
-            longitude: 180.0,
-            radiance,
+    let mut body = LuminousBody {
+        period: 0.0,
+        events: vec![GlowEvent {
+            strokes: vec![Stroke {
+                points: vec![[0.0, 180.0 + degrees]],
+                width: 12.0,
+                ..Stroke::default()
+            }],
+            nits: radiance,
             half_life: 0.0,
-            relief: 0.0,
-            ..ImpactScar::default()
-        },
+            mark: Mark {
+                kind: MarkKind::None,
+                ..Mark::default()
+            },
+            ..GlowEvent::default()
+        }],
+        ..LuminousBody::default()
+    };
+    body.normalize();
+    moon.components.insert(ActorComponent::LuminousBody {
+        body: Box::new(body),
     });
     scene.add_actor(moon);
     let slab = |size: [f32; 3]| Visual::Cuboid {
@@ -102,8 +114,8 @@ fn plain(across: f32, degrees: f32, fov: f32, radiance: f32) -> Project {
     scene.add_actor(lamp);
     let mut place = part("Place", slab([0.1; 3]), SPOT);
     place.components.set_visible(false);
-    place.components.insert(ActorComponent::ScarSite {
-        site: ScarSite {
+    place.components.insert(ActorComponent::GlowSite {
+        site: GlowSite {
             radius: 20.0,
             shadows: true,
         },
@@ -124,33 +136,76 @@ fn plain(across: f32, degrees: f32, fov: f32, radiance: f32) -> Project {
     project
 }
 
+/// How a scene is looked at.
+#[derive(Clone, Copy)]
+pub(super) struct Eye {
+    size: (u32, u32),
+    /// Degrees up and down the picture, and the way it looks.
+    fov: f32,
+    yaw: f32,
+    pitch: f32,
+    ev: f32,
+}
+
+impl Eye {
+    fn of(fov: f32) -> Self {
+        Self {
+            size: (WIDE, HIGH),
+            fov,
+            yaw: 0.0,
+            pitch: LOOK,
+            ev: EV,
+        }
+    }
+
+    /// Radians a pixel spans in the middle of the picture.
+    fn step(&self) -> f64 {
+        2.0 * (f64::from(self.fov).to_radians() / 2.0).tan() / f64::from(self.size.1)
+    }
+
+    /// Sets a scene up to be seen so.
+    fn set(&self, project: &mut Project) {
+        project.world.post.exposure_ev = self.ev;
+        let scene = project.active_scene_mut();
+        let eye = (scene.actors.iter_mut()).find(|a| a.name == "Eye").unwrap();
+        eye.components.placement_mut().rotation = [0.0, self.yaw, 0.0];
+        if let Some(ActorComponent::Camera { camera }) = eye.components.get_mut("Camera") {
+            (camera.pitch, camera.fov) = (self.pitch, self.fov);
+        }
+    }
+}
+
 pub(super) struct Shot {
     pixels: image::Rgba32FImage,
-    fov: f64,
+    eye: Eye,
 }
 
 impl Shot {
     fn nits(&self, x: u32, y: u32) -> f64 {
         let [r, g, b, _] = self.pixels.get_pixel(x, y).0;
         let exposed = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
-        exposed * f64::from(EV).exp2() * 1.2
+        exposed * f64::from(self.eye.ev).exp2() * 1.2
     }
 
     /// Steradians of a pixel.
     fn solid(&self, x: u32, y: u32) -> f64 {
-        let step = 2.0 * (self.fov.to_radians() / 2.0).tan() / f64::from(HIGH);
-        let u = (f64::from(x) + 0.5 - f64::from(WIDE) / 2.0) * step;
-        let v = (f64::from(y) + 0.5 - f64::from(HIGH) / 2.0) * step;
+        let (wide, high) = self.eye.size;
+        let step = self.eye.step();
+        let u = (f64::from(x) + 0.5 - f64::from(wide) / 2.0) * step;
+        let v = (f64::from(y) + 0.5 - f64::from(high) / 2.0) * step;
         step * step / (1.0 + u * u + v * v).powf(1.5)
     }
 
     /// Where a point of the world is drawn.
     fn pixel(&self, at: Vec3) -> Vec2 {
-        let to = Quat::from_rotation_x(-LOOK.to_radians()) * at;
-        let step = 2.0 * (self.fov as f32).to_radians().mul_add(0.5, 0.0).tan() / HIGH as f32;
+        let turned = Quat::from_rotation_y(self.eye.yaw.to_radians())
+            * Quat::from_rotation_x(self.eye.pitch.to_radians());
+        let to = turned.inverse() * at;
+        let (wide, high) = self.eye.size;
+        let step = self.eye.step() as f32;
         Vec2::new(
-            to.x / -to.z / step + WIDE as f32 / 2.0,
-            to.y / to.z / step + HIGH as f32 / 2.0,
+            to.x / -to.z / step + wide as f32 / 2.0,
+            to.y / to.z / step + high as f32 / 2.0,
         )
     }
 
@@ -170,24 +225,38 @@ impl Shot {
     /// Lux from everything over the horizon onto a plate that faces it.
     fn sky_lux(&self) -> f64 {
         let horizon = self.pixel(Vec3::new(0.0, 0.0, -100.0)).y as u32;
-        (0..horizon.min(HIGH))
-            .flat_map(|y| (0..WIDE).map(move |x| (x, y)))
+        let (wide, high) = self.eye.size;
+        (0..horizon.min(high))
+            .flat_map(|y| (0..wide).map(move |x| (x, y)))
             .map(|(x, y)| self.nits(x, y) * self.solid(x, y))
             .sum()
     }
 }
 
-/// Draws each project in one world, and hands back what reached the camera.
-pub(super) fn shoot(name: &str, scenes: Vec<(String, Project, f64)>) -> Vec<Shot> {
-    let kept = std::env::var_os("SCAR_PICTURES").map(PathBuf::from);
+/// Draws each project and hands back what reached the camera.
+pub(super) fn shoot(name: &str, mut scenes: Vec<(String, Project, Eye)>) -> Vec<Shot> {
+    let mut shots = Vec::new();
+    // A world takes the size of picture that it starts with.
+    while let Some(size) = scenes.first().map(|s| s.2.size) {
+        let same = scenes.iter().take_while(|s| s.2.size == size).count();
+        let rest = scenes.split_off(same);
+        shots.extend(shoot_alike(name, std::mem::replace(&mut scenes, rest)));
+    }
+    shots
+}
+
+/// The same for pictures of one size, which share a world.
+fn shoot_alike(name: &str, scenes: Vec<(String, Project, Eye)>) -> Vec<Shot> {
+    let kept = std::env::var_os("GLOW_PICTURES").map(PathBuf::from);
     let dir = kept.clone().unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("blockloom-scar-{name}-{}", std::process::id()))
+        std::env::temp_dir().join(format!("blockloom-glow-{name}-{}", std::process::id()))
     });
     std::fs::create_dir_all(&dir).unwrap();
     let (to_world, incoming) = std::sync::mpsc::channel();
     let (outgoing, reports) = std::sync::mpsc::channel();
     let exchange = FrameExchange::new(|| {});
-    exchange.resize(WIDE, HIGH, 1.0);
+    let size = scenes[0].2.size;
+    exchange.resize(size.0, size.1, 1.0);
     let frames = exchange.clone();
     let world = std::thread::spawn(move || {
         run(Embedded {
@@ -218,7 +287,8 @@ pub(super) fn shoot(name: &str, scenes: Vec<(String, Project, f64)>) -> Vec<Shot
         }
     };
     let mut shots = Vec::new();
-    for (i, (what, project, fov)) in scenes.into_iter().enumerate() {
+    for (i, (what, mut project, eye)) in scenes.into_iter().enumerate() {
+        eye.set(&mut project);
         let project = Box::new(project);
         let load = EditorMessage::Load { project, dir: None };
         to_world.send(load).unwrap();
@@ -234,8 +304,8 @@ pub(super) fn shoot(name: &str, scenes: Vec<(String, Project, f64)>) -> Vec<Shot
                 break;
             }
         }
-        assert_eq!(pixels.dimensions(), (WIDE, HIGH));
-        shots.push(Shot { pixels, fov });
+        assert_eq!(pixels.dimensions(), eye.size);
+        shots.push(Shot { pixels, eye });
     }
     to_world.send(EditorMessage::Shutdown).unwrap();
     drop(to_world);
@@ -289,12 +359,16 @@ fn round(name: &str, across: f32, fov: f32, angles: &[f32], drawn_within: f64) {
     sun.world.lighting.light_direction = towards().to_array();
     sun.world.lighting.light_color = "#FFFFFF".into();
     let mut scenes = vec![
-        ("off".to_string(), plain(across, 0.0, fov, 0.0), fov.into()),
-        ("sun".to_string(), sun, fov.into()),
+        (
+            "off".to_string(),
+            plain(across, 0.0, fov, 0.0),
+            Eye::of(fov),
+        ),
+        ("sun".to_string(), sun, Eye::of(fov)),
     ];
     for angle in angles {
         let scene = plain(across, *angle, fov, NITS);
-        scenes.push((format!("{angle}"), scene, fov.into()));
+        scenes.push((format!("{angle}"), scene, Eye::of(fov)));
     }
     let shots = shoot(name, scenes);
     let [off, sun, lit @ ..] = &shots[..] else {
@@ -358,4 +432,193 @@ fn a_wide_moon_is_drawn_and_lights_as_the_cap_says() {
 #[ignore = "needs a GPU"]
 fn a_small_moon_keeps_its_light_under_a_pixel() {
     round("small", 0.53, 70.0, &[0.0, 60.0, 90.0, 104.0], 0.02);
+}
+
+/// One look at a moon: what it is, and the eye.
+struct Look {
+    across: f32,
+    angle: f32,
+    eye: Eye,
+}
+
+/// Draws every look, prints what each got of the light it should have, and
+/// answers with the worst miss as a share of facing: drawn, and on the floor.
+/// The floor is held to the same floor under the stock sun of as many lux.
+fn sweep(name: &str, looks: Vec<(String, Look)>) -> (f64, f64) {
+    const NITS: f32 = 30_000.0;
+    let mut scenes = Vec::new();
+    for (what, look) in &looks {
+        let scene = plain(look.across, look.angle, look.eye.fov, NITS);
+        scenes.push((what.clone(), scene, look.eye));
+        let full = reference(look.across, 0.0, SPOT).0 * f64::from(NITS);
+        let mut sun = plain(look.across, 0.0, look.eye.fov, 0.0);
+        sun.world.lighting.illuminance = full as f32;
+        sun.world.lighting.light_direction = towards().to_array();
+        sun.world.lighting.light_color = "#FFFFFF".into();
+        scenes.push((format!("{what}-sun"), sun, look.eye));
+    }
+    let shots = shoot(name, scenes);
+    let mut worst = (0.0f64, 0.0f64);
+    println!("{name}: moon deg, px across, angle: drawn want, floor want (shares of facing)");
+    for ((what, look), pair) in looks.iter().zip(shots.chunks(2)) {
+        let (shot, sun) = (&pair[0], &pair[1]);
+        let nits = f64::from(NITS);
+        let full_drawn = reference(look.across, 0.0, Vec3::ZERO).0 * nits;
+        let want_drawn = reference(look.across, look.angle, Vec3::ZERO).0 * nits / full_drawn;
+        // The unlit moon is black under this sun too, for it stands behind.
+        let drawn = shot.sky_lux() / full_drawn;
+        let full = reference(look.across, 0.0, SPOT).0;
+        let (want, from) = reference(look.across, look.angle, SPOT);
+        let want = want / full;
+        let slant = if want > 0.0 {
+            from.y / f64::from(towards().y)
+        } else {
+            1.0
+        };
+        let floor = shot.around(SPOT, 2) / sun.around(SPOT, 2) / slant;
+        let pixels = f64::from(look.across).to_radians() / look.eye.step();
+        println!(
+            "{what:>18} {:6.2} {pixels:7.1} {:5} {drawn:.5} {want_drawn:.5} {floor:.5} {want:.5}",
+            look.across, look.angle
+        );
+        worst.0 = worst.0.max((drawn - want_drawn).abs());
+        worst.1 = worst.1.max((floor - want).abs());
+        if want == 0.0 {
+            assert_eq!((drawn, floor), (0.0, 0.0), "{what} leaks");
+        }
+    }
+    println!("{name} worst: drawn {:.5}, floor {:.5}", worst.0, worst.1);
+    worst
+}
+
+/// From a third of a pixel to half the picture, face on and round the limb.
+#[test]
+#[ignore = "needs a GPU"]
+fn any_size_of_moon_keeps_its_light() {
+    let mut looks = Vec::new();
+    for across in [0.1, 0.27, 0.53, 1.0, 2.0, 5.0, 12.0] {
+        for angle in [0.0, 80.0, 90.0, 104.0] {
+            let eye = Eye::of(70.0);
+            looks.push((format!("{across}-{angle}"), Look { across, angle, eye }));
+        }
+    }
+    let worst = sweep("size", looks);
+    assert!(worst.0 <= 0.02 && worst.1 <= 0.005, "{worst:?}");
+}
+
+/// The same moon in pictures of every size, and through a long lens.
+#[test]
+#[ignore = "needs a GPU"]
+fn any_picture_size_keeps_the_light() {
+    let mut looks = Vec::new();
+    for (size, fov) in [
+        ((320, 180), 70.0),
+        ((640, 360), 70.0),
+        ((1280, 720), 70.0),
+        ((1920, 1080), 70.0),
+        ((2560, 1440), 70.0),
+        ((960, 540), 20.0),
+    ] {
+        for angle in [0.0, 90.0] {
+            let eye = Eye {
+                size,
+                pitch: if fov < 30.0 { HEIGHT - 2.0 } else { LOOK },
+                ..Eye::of(fov)
+            };
+            let look = Look {
+                across: 0.53,
+                angle,
+                eye,
+            };
+            looks.push((format!("{}p-{fov}-{angle}", size.1), look));
+        }
+    }
+    // Through the long lens the floor is out of the picture.
+    let long = looks.split_off(10);
+    let worst = sweep("picture", looks);
+    assert!(worst.0 <= 0.02 && worst.1 <= 0.005, "{worst:?}");
+    let drawn = drawn_only("lens", long);
+    assert!(drawn.1 <= 0.01, "{drawn:?}");
+}
+
+/// Each look's drawn light as a share of facing, and the worst miss.
+fn drawn_only(name: &str, looks: Vec<(String, Look)>) -> (Vec<f64>, f64) {
+    const NITS: f32 = 30_000.0;
+    let scenes = (looks.iter())
+        .map(|(what, look)| {
+            let scene = plain(look.across, look.angle, look.eye.fov, NITS);
+            (what.clone(), scene, look.eye)
+        })
+        .collect();
+    let shots = shoot(name, scenes);
+    let (mut all, mut worst) = (Vec::new(), 0.0f64);
+    for ((what, look), shot) in looks.iter().zip(&shots) {
+        let full = reference(look.across, 0.0, Vec3::ZERO).0 * f64::from(NITS);
+        let want = reference(look.across, look.angle, Vec3::ZERO).0 * f64::from(NITS) / full;
+        let drawn = shot.sky_lux() / full;
+        println!("{name} {what:>18}: drawn {drawn:.5} want {want:.5}");
+        worst = worst.max((drawn - want).abs());
+        all.push(drawn);
+    }
+    (all, worst)
+}
+
+/// A camera that creeps over the moon by parts of a pixel, as a slow pan does.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_moving_camera_makes_it_neither_flicker_nor_crawl() {
+    for (across, angle) in [(0.27, 0.0), (0.53, 0.0), (0.53, 90.0)] {
+        let eye = Eye::of(70.0);
+        let pixel = eye.step().to_degrees() as f32;
+        let looks = (0..10)
+            .map(|i| {
+                // Not along the pixels, so both ways are tried.
+                let (x, y) = (i as f32 * 0.31, i as f32 * 0.17);
+                let eye = Eye {
+                    yaw: x * pixel,
+                    pitch: LOOK + y * pixel,
+                    ..eye
+                };
+                (format!("{across}-{angle}-{i}"), Look { across, angle, eye })
+            })
+            .collect();
+        let (all, worst) = drawn_only("crawl", looks);
+        let (low, high) = (all.iter()).fold((f64::MAX, 0.0f64), |(l, h), v| (l.min(*v), h.max(*v)));
+        println!(
+            "{across} at {angle}: swings {:.5}, worst {worst:.5}",
+            high - low
+        );
+        assert!(high - low <= 0.02, "flickers by {}", high - low);
+        assert!(worst <= 0.02, "off by {worst}");
+    }
+}
+
+/// Exposure and bloom are the camera's: the light in the world is the same.
+#[test]
+#[ignore = "needs a GPU"]
+fn exposure_and_bloom_leave_the_light_alone() {
+    let mut scenes = Vec::new();
+    for (what, ev, bloom) in [("fixed", EV, 0.0), ("stock", 9.7, 0.15), ("dark", 2.0, 0.3)] {
+        for angle in [0.0, 90.0] {
+            let mut scene = plain(5.0, angle, 70.0, 30_000.0);
+            scene.world.post.bloom_enabled = bloom > 0.0;
+            scene.world.post.bloom_intensity = bloom;
+            let eye = Eye {
+                ev,
+                ..Eye::of(70.0)
+            };
+            scenes.push((format!("{what}-{angle}"), scene, eye));
+        }
+    }
+    let shots = shoot("exposure", scenes);
+    for (i, shot) in shots.iter().enumerate() {
+        let first = &shots[i % 2];
+        for (what, a, b) in [
+            ("floor", shot.around(SPOT, 3), first.around(SPOT, 3)),
+            ("moon", shot.sky_lux(), first.sky_lux()),
+        ] {
+            println!("{i} {what}: {a:.5} beside {b:.5}");
+            assert!((a / b - 1.0).abs() < 0.005, "{i} {what}: {a} {b}");
+        }
+    }
 }

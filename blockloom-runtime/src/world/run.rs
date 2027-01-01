@@ -450,6 +450,11 @@ pub fn pump_editor(
                     scene.frame = true;
                 }
             }
+            EditorMessage::SceneLook { from, at, fov } => {
+                if let Some(scene) = scene.as_mut() {
+                    scene.look(from.into(), at.into(), fov);
+                }
+            }
             EditorMessage::CaptureExr { path } => match captures.as_mut() {
                 Some(captures) => captures.request(path),
                 None => bridge::send(&RuntimeMessage::Error {

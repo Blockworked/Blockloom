@@ -627,28 +627,48 @@ impl Actor {
         self.verb_text("part_why", &[PluginArg::from(part), PluginArg::from(machine)])
     }
 
-    /// Seconds on the clock that impact scars turn and cool by. It stands still while the game is paused and goes on from the save.
-    pub fn scar_clock(&self) -> Option<f64> {
-        self.verb_number("scar_clock", &[])
+    /// Seconds on the clock that luminous bodies turn and cool by. It stands still while the game is paused and goes on from the save.
+    pub fn glow_clock(&self) -> Option<f64> {
+        self.verb_number("glow_clock", &[])
     }
 
-    /// Moves the clock of every impact scar. Each one turns and cools to where it would be by then, and nothing hits twice.
-    pub fn set_scar_clock(&self, seconds: f64) {
-        self.verb("set_scar_clock", &[PluginArg::from(seconds)]);
+    /// Moves the clock of every luminous body. Each one turns and cools to where it would be by then, and what it passes on the way starts once.
+    pub fn set_glow_clock(&self, seconds: f64) {
+        self.verb("set_glow_clock", &[PluginArg::from(seconds)]);
     }
 
-    /// How brightly an impact scar glows, in percent of when it was fresh. It is the same wherever it is seen from.
-    pub fn scar_heat(&self, body: &str) -> Option<f64> {
-        self.verb_number("scar_heat", &[PluginArg::from(body)])
+    /// Starts a glow now, again if it did before. It goes by its own brightness and cooling from here on.
+    pub fn start_glow(&self, glow: &str, body: &str) {
+        self.verb("start_glow", &[PluginArg::from(glow), PluginArg::from(body)]);
     }
 
-    /// How much of an impact scar's light gets to a place, in percent of facing it. Hot or cold makes no difference. Walls don't count.
-    pub fn scar_shows(&self, body: &str, place: &str) -> Option<f64> {
-        self.verb_number("scar_shows", &[PluginArg::from(body), PluginArg::from(place)])
+    /// The glow never started, and its mark is gone. One that starts by the clock starts again if its time has passed. Leave the glow empty for everything on the body.
+    pub fn forget_glow(&self, glow: &str, body: &str) {
+        self.verb("forget_glow", &[PluginArg::from(glow), PluginArg::from(body)]);
     }
 
-    /// The light an impact scar sends to a place now, in lux on something facing it. Walls and the artistic light boost don't count.
-    pub fn scar_lux(&self, body: &str, place: &str) -> Option<f64> {
-        self.verb_number("scar_lux", &[PluginArg::from(body), PluginArg::from(place)])
+    /// How brightly it glows, in percent of its hottest. It is the same wherever it is seen from. Leave the glow empty for everything on the body.
+    pub fn glow_heat(&self, glow: &str, body: &str) -> Option<f64> {
+        self.verb_number("glow_heat", &[PluginArg::from(glow), PluginArg::from(body)])
+    }
+
+    /// How much of its light gets to a place, in percent of facing it. Hot or cold makes no difference. Other bodies count and walls don't. Leave the glow empty for everything on the body.
+    pub fn glow_shows(&self, glow: &str, body: &str, place: &str) -> Option<f64> {
+        self.verb_number("glow_shows", &[PluginArg::from(glow), PluginArg::from(body), PluginArg::from(place)])
+    }
+
+    /// The light it sends to a place now, in lux on something facing it, or 0 under a roof or behind a wall. The artistic light boost doesn't count. Leave the glow empty for everything on the body.
+    pub fn glow_lux(&self, glow: &str, body: &str, place: &str) -> Option<f64> {
+        self.verb_number("glow_lux", &[PluginArg::from(glow), PluginArg::from(body), PluginArg::from(place)])
+    }
+
+    /// The light it sends to a place now in lux, as if no wall or roof stood there. Other bodies still count. Leave the glow empty for everything on the body.
+    pub fn glow_lux_outside(&self, glow: &str, body: &str, place: &str) -> Option<f64> {
+        self.verb_number("glow_lux_outside", &[PluginArg::from(glow), PluginArg::from(body), PluginArg::from(place)])
+    }
+
+    /// "nothing", "its own body" when it has turned away, "another body" in an eclipse, "a wall" for walls and roofs, or "not glowing". Leave the glow empty for everything on the body.
+    pub fn glow_hidden(&self, glow: &str, body: &str, place: &str) -> Option<String> {
+        self.verb_text("glow_hidden", &[PluginArg::from(glow), PluginArg::from(body), PluginArg::from(place)])
     }
 }

@@ -333,9 +333,9 @@ pub struct Sensors {
     /// Every running machine, as it was after the last step.
     #[serde(skip)]
     pub machines: std::sync::Arc<crate::machine::sense::MachineSense>,
-    /// The impact scars and their clock, as they were after the last step.
+    /// The luminous bodies and their clock, as they were after the last step.
     #[serde(skip)]
-    pub scars: std::sync::Arc<crate::scar::ScarSense>,
+    pub luminous: std::sync::Arc<crate::luminous::LuminousSense>,
     /// The 2D lit look: what `light level at` and `is night?` read.
     pub light2d: crate::light2d::Light2dSense,
     /// The 2D camera: what `camera zoom` and `is camera at bounds?` read.
@@ -1084,9 +1084,9 @@ pub fn publish_machines(machines: std::sync::Arc<crate::machine::sense::MachineS
     SENSORS.with(|slot| slot.borrow_mut().machines = machines);
 }
 
-/// The impact scars, each step.
-pub fn publish_scars(scars: std::sync::Arc<crate::scar::ScarSense>) {
-    SENSORS.with(|slot| slot.borrow_mut().scars = scars);
+/// The luminous bodies, each step.
+pub fn publish_luminous(luminous: std::sync::Arc<crate::luminous::LuminousSense>) {
+    SENSORS.with(|slot| slot.borrow_mut().luminous = luminous);
 }
 
 /// The live tilemaps and rooms, published each frame after the rest.

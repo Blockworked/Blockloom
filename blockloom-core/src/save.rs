@@ -39,10 +39,10 @@ pub struct SaveData {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(skip)]
     pub machines: BTreeMap<String, crate::machine::run::Saved>,
-    /// The clock impact scars go by, in seconds.
+    /// The clock luminous bodies go by, and what has started on them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(skip)]
-    pub scar_clock: Option<f64>,
+    pub luminous: Option<crate::luminous::History>,
 }
 
 impl SaveData {

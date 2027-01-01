@@ -9,6 +9,7 @@
 //! and its release inside one frame still make a click.
 
 pub(crate) mod corridor;
+mod glow;
 pub mod reel;
 
 use crate::engine::{ActorId, Dimension, Engine, PhysicsPose, PrevPose};
@@ -203,6 +204,8 @@ pub struct SceneEditor {
     /// How far parallax drew each layer from its pose last frame, so a
     /// layer is picked and handled where it shows.
     pub parallax: HashMap<String, Vec3>,
+    /// A glow's stroke or point while the left button is down.
+    laying: Option<glow::Laying>,
     /// A plugin tool's stroke while the left button is down.
     plugin_stroke: Option<PluginStroke>,
     /// The box a plugin tool would act on under the pointer, and what it was
@@ -268,6 +271,7 @@ impl Default for SceneEditor {
             brushing: false,
             pointer_ray: None,
             parallax: HashMap::new(),
+            laying: None,
             plugin_stroke: None,
             plugin_hover: None,
             plugin_cast: None,
@@ -515,6 +519,7 @@ pub fn interact(
                     if index == 0 {
                         editor.brushing = false;
                         finish_stroke(editor);
+                        glow::finish(&mut engine, editor);
                     }
                     if index == 0 && editor.drag.is_some() {
                         update_drag(&mut engine, editor, &lens, at, mode, px_scale, &mut posed);
@@ -530,6 +535,7 @@ pub fn interact(
                 if down {
                     if code == "Escape" {
                         editor.plugin_stroke = None;
+                        glow::cancel(&mut engine, editor);
                         cancel_drag(&mut engine, editor, &mut posed);
                     }
                     editor.keys.insert(code);
@@ -540,6 +546,7 @@ pub fn interact(
             PreviewInput::Focus { focused: false } => {
                 editor.brushing = false;
                 editor.plugin_stroke = None;
+                glow::cancel(&mut engine, editor);
                 cancel_drag(&mut engine, editor, &mut posed);
                 editor.keys.clear();
                 editor.buttons = [false; 3];
@@ -571,6 +578,8 @@ pub fn interact(
     if let Some(at) = editor.pointer {
         if editor.drag.is_some() {
             update_drag(&mut engine, editor, &lens, at, mode, px_scale, &mut posed);
+        } else if editor.laying.is_some() {
+            glow::follow(&mut engine, editor, &lens, at, px_scale, &posed);
         } else if editor.nav.is_none() {
             editor.hover = hovered(&engine, editor, &lens, at, px_scale, &posed);
         }
@@ -727,6 +736,15 @@ fn follow_plugin_tool(engine: &mut Engine, editor: &mut SceneEditor, lens: &Lens
         .and_then(|hit| crate::plugins::tool_outline(&tool, &hit));
 }
 
+impl SceneEditor {
+    /// Stands the scene view at `from`, looking at `at`.
+    pub fn look(&mut self, from: Vec3, at: Vec3, fov: Option<f32>) {
+        self.seeded = true;
+        self.fly.look_at(from, at);
+        self.fly.fov = fov.map_or(FOV, |fov| fov.clamp(1.0, 120.0));
+    }
+}
+
 /// The first time a project arrives, the scene view starts where its camera
 /// stands.
 fn seed_camera(engine: &Engine, editor: &mut SceneEditor, mode: Mode) {
@@ -812,6 +830,8 @@ fn press(
         {
             editor.brushing = true;
         }
+        // The Glow tool paints on the body it is for.
+        0 if glow::press(engine, editor, lens, at, px_scale, posed) => {}
         // A plugin's tool casts through its module instead of picking: a click
         // acts at once, a tool that drags collects its stroke until release.
         0 if editor.view.tool == SceneTool::Plugin && editor.view.plugin_tool.is_some() => {
@@ -993,6 +1013,7 @@ fn frame_selected(
                 .unwrap_or(transform.scale.max_element() * 0.5)
                 .max(0.5);
             let fly = &mut editor.fly;
+            fly.fov = FOV;
             fly.focus = radius * 3.0;
             fly.position = transform.translation - fly.forward() * fly.focus;
         }
@@ -1310,7 +1331,7 @@ fn gizmo_hovered(
                 }
             }
         }
-        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin => return None,
+        SceneTool::Brush | SceneTool::Tiles | SceneTool::Glow | SceneTool::Plugin => return None,
         SceneTool::Rotate => {
             for &axis in offered(lens, false) {
                 let points: Option<Vec<Vec2>> = ring_points(&frame, axis)
@@ -2137,6 +2158,8 @@ pub fn draw(
         &posed,
     );
 
+    glow::draw(&mut handles, &engine, &editor, &lens, px_scale, &posed);
+
     for stroke in &engine.machine_watch.strokes {
         let color = crate::scene_gizmos::machine_ink(stroke.ink);
         lines.line(Vec3::from(stroke.a), Vec3::from(stroke.b), color);
@@ -2186,7 +2209,7 @@ pub fn draw(
                 tint(Handle::Free, Color::WHITE),
             );
         }
-        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin => {}
+        SceneTool::Brush | SceneTool::Tiles | SceneTool::Glow | SceneTool::Plugin => {}
         SceneTool::Rotate => {
             for &axis in offered(&lens, false) {
                 handles.linestrip(

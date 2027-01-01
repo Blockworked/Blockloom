@@ -452,6 +452,19 @@ impl Backend {
                     crate::commands::resync_runtime(&mut s);
                 }
             }
+            RuntimeMessage::GlowShaped {
+                actor,
+                glow,
+                was,
+                strokes,
+            } => {
+                let done =
+                    crate::commands::glows::shape_from_view(&mut s, &actor, &glow, &was, strokes);
+                if let Err(message) = done {
+                    s.push_log(LogLine::error("Blockloom".to_string(), message));
+                    crate::commands::resync_runtime(&mut s);
+                }
+            }
             RuntimeMessage::TerrainStroke { actor, stroke } => {
                 if let Err(message) = crate::commands::terrain_stroke(&mut s, &actor, stroke) {
                     s.push_log(LogLine::error("Blockloom".to_string(), message));

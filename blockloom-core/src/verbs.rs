@@ -135,10 +135,16 @@ const CORRIDOR: VerbArg = VerbArg {
     default: "Road",
 };
 
-const SCARRED: VerbArg = VerbArg {
+const LUMINOUS: VerbArg = VerbArg {
     name: "body",
     ty: ArgType::Actor,
     default: "Moon",
+};
+
+const GLOW: VerbArg = VerbArg {
+    name: "glow",
+    ty: ArgType::Text,
+    default: "Impact",
 };
 
 const PLACE: VerbArg = VerbArg {
@@ -2163,65 +2169,111 @@ pub static VERBS: &[VerbSpec] = &[
         },
     },
     VerbSpec {
-        name: "scar_clock",
-        label: "impact clock",
+        name: "glow_clock",
+        label: "glow clock",
         category: "world",
-        section: "Impact scars",
-        purpose: "Seconds on the clock that impact scars turn and cool by. It stands still while the game is paused and goes on from the save.",
+        section: "Luminous bodies",
+        purpose: "Seconds on the clock that luminous bodies turn and cool by. It stands still while the game is paused and goes on from the save.",
         icon: "clock",
         args: &[],
         shape: Shape::Reporter {
             returns: Returns::Number,
-            read: read_scar_clock,
+            read: read_glow_clock,
         },
     },
     VerbSpec {
-        name: "set_scar_clock",
-        label: "set impact clock to {seconds} s",
+        name: "set_glow_clock",
+        label: "set glow clock to {seconds} s",
         category: "world",
-        section: "Impact scars",
-        purpose: "Moves the clock of every impact scar. Each one turns and cools to where it would be by then, and nothing hits twice.",
+        section: "Luminous bodies",
+        purpose: "Moves the clock of every luminous body. Each one turns and cools to where it would be by then, and what it passes on the way starts once.",
         icon: "clock",
         args: &[number("seconds", "0")],
         shape: Shape::Statement,
     },
     VerbSpec {
-        name: "scar_heat",
-        label: "heat of the scar on {body}",
+        name: "start_glow",
+        label: "start {glow} on {body}",
         category: "world",
-        section: "Impact scars",
-        purpose: "How brightly an impact scar glows, in percent of when it was fresh. It is the same wherever it is seen from.",
+        section: "Luminous bodies",
+        purpose: "Starts a glow now, again if it did before. It goes by its own brightness and cooling from here on.",
         icon: "flame",
-        args: &[SCARRED],
+        args: &[GLOW, LUMINOUS],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "forget_glow",
+        label: "forget {glow} on {body}",
+        category: "world",
+        section: "Luminous bodies",
+        purpose: "The glow never started, and its mark is gone. One that starts by the clock starts again if its time has passed. Leave the glow empty for everything on the body.",
+        icon: "undo-2",
+        args: &[GLOW, LUMINOUS],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "glow_heat",
+        label: "heat of {glow} on {body}",
+        category: "world",
+        section: "Luminous bodies",
+        purpose: "How brightly it glows, in percent of its hottest. It is the same wherever it is seen from. Leave the glow empty for everything on the body.",
+        icon: "flame",
+        args: &[GLOW, LUMINOUS],
         shape: Shape::Reporter {
             returns: Returns::Number,
-            read: |_, args| crate::scar::heat_of(&args[0].as_text()).map(Evaluated::Number),
+            read: |_, args| glow(crate::luminous::Ask::Heat, args),
         },
     },
     VerbSpec {
-        name: "scar_shows",
-        label: "how much of the scar on {body} shows at {place}",
+        name: "glow_shows",
+        label: "how much of {glow} on {body} shows at {place}",
         category: "world",
-        section: "Impact scars",
-        purpose: "How much of an impact scar's light gets to a place, in percent of facing it. Hot or cold makes no difference. Walls don't count.",
+        section: "Luminous bodies",
+        purpose: "How much of its light gets to a place, in percent of facing it. Hot or cold makes no difference. Other bodies count and walls don't. Leave the glow empty for everything on the body.",
         icon: "eye",
-        args: &[SCARRED, PLACE],
+        args: &[GLOW, LUMINOUS, PLACE],
         shape: Shape::Reporter {
             returns: Returns::Number,
-            read: |_, args| scar(crate::scar::Ask::Shows, args),
+            read: |_, args| glow(crate::luminous::Ask::Shows, args),
         },
     },
     VerbSpec {
-        name: "scar_lux",
-        label: "light of the scar on {body} at {place}",
+        name: "glow_lux",
+        label: "light of {glow} on {body} at {place}",
         category: "world",
-        section: "Impact scars",
-        purpose: "The light an impact scar sends to a place now, in lux on something facing it. Walls and the artistic light boost don't count.",
+        section: "Luminous bodies",
+        purpose: "The light it sends to a place now, in lux on something facing it, or 0 under a roof or behind a wall. The artistic light boost doesn't count. Leave the glow empty for everything on the body.",
         icon: "sun",
-        args: &[SCARRED, PLACE],
+        args: &[GLOW, LUMINOUS, PLACE],
         shape: Shape::Reporter {
             returns: Returns::Number,
-            read: |_, args| scar(crate::scar::Ask::Lux, args),
+            read: |_, args| glow(crate::luminous::Ask::LuxInside, args),
+        },
+    },
+    VerbSpec {
+        name: "glow_lux_outside",
+        label: "light of {glow} on {body} over {place}",
+        category: "world",
+        section: "Luminous bodies",
+        purpose: "The light it sends to a place now in lux, as if no wall or roof stood there. Other bodies still count. Leave the glow empty for everything on the body.",
+        icon: "cloud-sun",
+        args: &[GLOW, LUMINOUS, PLACE],
+        shape: Shape::Reporter {
+            returns: Returns::Number,
+            read: |_, args| glow(crate::luminous::Ask::Lux, args),
+        },
+    },
+    VerbSpec {
+        name: "glow_hidden",
+        label: "what hides {glow} on {body} from {place}",
+        category: "world",
+        section: "Luminous bodies",
+        purpose: "\"nothing\", \"its own body\" when it has turned away, \"another body\" in an eclipse, \"a wall\" for walls and roofs, or \"not glowing\". Leave the glow empty for everything on the body.",
+        icon: "eye-off",
+        args: &[GLOW, LUMINOUS, PLACE],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: read_glow_hidden,
         },
     },
 ];
@@ -2571,16 +2623,20 @@ fn number_of(value: Result<f64, String>) -> Result<Evaluated, String> {
     value.map(Evaluated::Number)
 }
 
-fn read_scar_clock(_me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
-    Ok(Evaluated::Number(sense::read(|s| s.scars.clock)))
+fn read_glow_clock(_me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
+    Ok(Evaluated::Number(sense::read(|s| s.luminous.clock)))
 }
 
-fn scar(ask: crate::scar::Ask, args: &[Evaluated]) -> Result<Evaluated, String> {
-    number_of(crate::scar::answer(
-        ask,
-        &args[0].as_text(),
-        &args[1].as_text(),
-    ))
+fn glow(ask: crate::luminous::Ask, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let at = args.get(2).map(Evaluated::as_text).unwrap_or_default();
+    let (glow, body) = (args[0].as_text(), args[1].as_text());
+    number_of(crate::luminous::answer(ask, &body, &glow, &at))
+}
+
+fn read_glow_hidden(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let [glow, body, at] = [0, 1, 2].map(|i| args[i].as_text());
+    let why = crate::luminous::hidden_by(&body, &glow, &at)?;
+    Ok(Evaluated::Text(why.into()))
 }
 
 fn read_control_in_reach(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {

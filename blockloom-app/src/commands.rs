@@ -57,6 +57,7 @@ pub(crate) mod coedit;
 pub(crate) mod corridors;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
+pub(crate) mod glows;
 pub(crate) mod layout;
 pub(crate) mod machines;
 pub(crate) mod materials;

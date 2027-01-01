@@ -2500,6 +2500,130 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         }],
     },
     CommandSpec {
+        name: "add-glow",
+        cmd: "add_glow",
+        aliases: &["add_glow"],
+        summary: "Add something that glows to a sphere, which becomes a luminous body with its first one: a cooling impact, a winding fissure or a patch to paint on. It lights every actor with a GlowSite.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "kind",
+                ty: "impact|fissure|patch",
+                required: true,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[latitude, longitude] in degrees, 0 0 its front",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-glow",
+        cmd: "edit_glow",
+        aliases: &["edit_glow"],
+        summary: "Change some of a glow's fields and leave the rest: name, strokes, ragged, falloff, color, nits, at, on_cue, rise, half_life, cooling, mark {kind, depth, tint, stain}, light_boost.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "glow",
+                ty: "id or name of a glow",
+                required: true,
+            },
+            ArgSpec {
+                name: "change",
+                ty: "object of the fields to change",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "paint-glow",
+        cmd: "paint_glow",
+        aliases: &["paint_glow"],
+        summary: "Lay one more stroke of a glow on its body, or take one away.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "glow",
+                ty: "id or name of a glow",
+                required: true,
+            },
+            ArgSpec {
+                name: "points",
+                ty: "[[latitude, longitude], ...] in degrees",
+                required: true,
+            },
+            ArgSpec {
+                name: "width",
+                ty: "number, degrees from its middle to its edge",
+                required: false,
+            },
+            ArgSpec {
+                name: "taper",
+                ty: "number, how much narrower its ends are, 0 to 1",
+                required: false,
+            },
+            ArgSpec {
+                name: "erase",
+                ty: "boolean",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "copy-glow",
+        cmd: "copy_glow",
+        aliases: &["copy_glow"],
+        summary: "Add another glow just like one.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "glow",
+                ty: "id or name of a glow",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-glow",
+        cmd: "remove_glow",
+        aliases: &["remove_glow"],
+        summary: "Take a glow off its body.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "glow",
+                ty: "id or name of a glow",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "look-at-glow",
+        cmd: "look_at_glow",
+        aliases: &["look_at_glow"],
+        summary: "Stand the scene view over a glow, or where a place of the scene sees its body from.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "glow",
+                ty: "id or name of a glow",
+                required: false,
+            },
+            ArgSpec {
+                name: "from",
+                ty: "id or name of an actor in the scene",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
         name: "create-machine",
         cmd: "create_machine",
         aliases: &["create_machine"],

@@ -156,9 +156,12 @@ pub struct ServerTick {
     /// The machine the editor watches, when that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Box<blockloom_core::machine::sense::Watched>>,
-    /// The clock impact scars go by, every tick there is one.
+    /// The clock luminous bodies go by, every tick there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scar_clock: Option<f64>,
+    pub glow_clock: Option<f64>,
+    /// What has started on them, when that changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow_history: Option<Box<blockloom_core::luminous::History>>,
     /// What the VR hands hold, when that changed, so the drawing world draws
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,6 +462,8 @@ struct Link {
     last_characters: u64,
     last_living: u64,
     last_machine: u64,
+    /// The last of `GlowClock::revision` that was told.
+    last_glow: u64,
     /// The last tick had a headset player.
     vr: bool,
     /// The last tick told of players in headsets.
@@ -503,6 +508,7 @@ impl SteppedServer {
             last_characters: 0,
             last_living: 0,
             last_machine: 0,
+            last_glow: 0,
             vr: false,
             seen: false,
         });
@@ -731,7 +737,7 @@ fn take_input(mut sensors: Sensors) {
         sensors.lan_games = s.lan_games.clone();
         sensors.lan_hosting = s.lan_hosting;
         sensors.machines = s.machines.clone();
-        sensors.scars = s.scars.clone();
+        sensors.luminous = s.luminous.clone();
     });
     sensors.actors = blockloom_core::sense::take_actors();
     // Characters live here too, and an approach waits on what they know.
@@ -783,11 +789,11 @@ fn send_tick(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
     vr: Option<Res<crate::vr_player::VrStands>>,
-    (characters, living, machine, scars): (
+    (characters, living, machine, glows): (
         Option<Res<crate::ai::watch::NpcWatch>>,
         Option<Res<crate::living::watch::LivingReport>>,
         Option<Res<crate::machines::watch::MachineReport>>,
-        Option<Res<crate::scar::ScarClock>>,
+        Option<Res<crate::luminous::GlowClock>>,
     ),
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
@@ -912,7 +918,14 @@ fn send_tick(
                 std::mem::replace(&mut link.last_machine, machine.revision) != machine.revision
             })
             .and_then(|machine| machine.report.clone()),
-        scar_clock: scars.and_then(|clock| clock.seconds),
+        glow_clock: glows.as_ref().and_then(|glows| glows.seconds()),
+        glow_history: glows
+            .filter(|glows| {
+                let last = std::mem::replace(&mut link.last_glow, glows.revision);
+                last != glows.revision || !partial
+            })
+            .and_then(|glows| glows.history.clone())
+            .map(Box::new),
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
@@ -1428,11 +1441,11 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
-    (mut watch, mut living, mut machine, mut scars): (
+    (mut watch, mut living, mut machine, mut glows): (
         Option<ResMut<crate::ai::watch::NpcWatch>>,
         Option<ResMut<crate::living::watch::LivingReport>>,
         Option<ResMut<crate::machines::watch::MachineReport>>,
-        ResMut<crate::scar::ScarClock>,
+        ResMut<crate::luminous::GlowClock>,
     ),
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
@@ -1462,7 +1475,7 @@ fn take_ticks(
         following.portal_interval = None;
         following.prediction = Default::default();
         following.presses.clear();
-        scars.set_if_neq(Default::default());
+        glows.set_if_neq(Default::default());
         return;
     }
     let seat = following.seat();
@@ -1578,8 +1591,11 @@ fn take_ticks(
         if let (Some(machine), Some(report)) = (machine.as_deref_mut(), tick.machine) {
             machine.set(Some(report));
         }
-        if tick.scar_clock.is_some() {
-            scars.seconds = tick.scar_clock;
+        if let Some(history) = tick.glow_history {
+            glows.history = Some(*history);
+        }
+        if let Some(seconds) = tick.glow_clock {
+            glows.history.get_or_insert_default().clock = seconds;
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild

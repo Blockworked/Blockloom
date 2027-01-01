@@ -42,8 +42,8 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [World generator](#worldgen)
 - [Captured place](#captured)
 - [Machine](#machine)
-- [Impact scar](#impactscar)
-- [Lit by scars](#scarsite)
+- [Luminous body](#luminousbody)
+- [Lit by luminous bodies](#glowsite)
 - [Fracture](#fracture)
 - [Water](#water)
 - [Buoyancy](#buoyancy)
@@ -1382,35 +1382,25 @@ Add component calls it "Captured place". 3D worlds only.
 |---|---|---|---|
 | `machine` | JSON |  |  |
 
-## ImpactScar
+## LuminousBody
 
-Add component calls it "Impact scar". 3D worlds only.
+Add component calls it "Luminous body". 3D worlds only.
 
 | Field | Type | Default | About |
 |---|---|---|---|
-| `scar` | record |  |  |
-| `scar.period` | number (s) | `180.0` | **Turn takes** Seconds one turn takes, about the body's own up axis. 0 stands still, below 0 turns the other way. |
-| `scar.phase` | number (°) | `0.0` | **Turned at the start** How far it has turned when the clock reads 0. |
-| `scar.latitude` | number -90 to 90 (°) | `0.0` | How far north of the body's middle the scar lies. |
-| `scar.longitude` | number -180 to 180 (°) | `0.0` | How far east, the way the body turns. 0 faces the body's own front. |
-| `scar.extent` | number 0.5 to 60 (°) | `12.0` | **Reach** From the scar's middle to its edge, measured at the body's middle. |
-| `scar.impact_at` | number (s) | `0.0` | **Hits at** When it hits, on the clock. Below 0 it hit before the game began. |
-| `scar.radiance` | number from 0 (nits) | `200000.0` | **Brightness** How bright the fresh scar is, in candela a square metre. |
-| `scar.color` | color | `#FF7A2E` |  |
-| `scar.half_life` | number from 0 (s) | `180.0` | **Half as bright after** Seconds until it gives off half as much. 0 never cools. |
-| `scar.falloff` | number 0 to 1 | `0.0` | **Dimmer edge** How much dimmer the edge is than the middle: 0 glows evenly. |
-| `scar.relief` | number 0 to 1 | `0.5` | **Crater depth** How deep the crater looks once there is light on it. It is drawn, not solid. |
-| `scar.light_boost` | number 0 to 1000 | `1.0` | **Artistic light boost** Advanced. Not true to nature: times the light it casts on places. 1 is what the glow you see really gives. |
-| `scar.saves` | switch | `true` | **Remember between runs** Keep the clock in the save, so the next run goes on from there. |
+| `body` | record |  |  |
+| `body.period` | number (s) | `180.0` | **Turn takes** Seconds one turn takes, about the body's own up axis. Below 0 it turns the other way. 0 leaves the turning to whatever else moves the actor. |
+| `body.phase` | number (°) | `0.0` | **Turned at the start** How far it has turned when the clock reads 0. |
+| `body.saves` | switch | `true` | **Remember between runs** Keep the clock and what has started in the save, so the next run goes on from there. |
 
-## ScarSite
+## GlowSite
 
-Add component calls it "Lit by scars". 3D worlds only.
+Add component calls it "Lit by luminous bodies". 3D worlds only.
 
 | Field | Type | Default | About |
 |---|---|---|---|
 | `site` | record |  |  |
-| `site.radius` | number 1 to 500 (m) | `40.0` | How far around the actor scars light things. Their light is worked out for the middle. |
+| `site.radius` | number 1 to 500 (m) | `40.0` | How far around the actor they light things. Their light is worked out for the middle. |
 | `site.shadows` | switch | `true` | Walls, roofs and people stand in the light's way. |
 
 ## Fracture

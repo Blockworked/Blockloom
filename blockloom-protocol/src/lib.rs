@@ -310,6 +310,14 @@ pub enum EditorMessage {
     RestartLiving,
     /// Points the scene view's camera at the selected actor.
     FrameSelected,
+    /// Stands the 3D scene view at a place, looking at another. `fov` is in
+    /// degrees, the usual one without.
+    SceneLook {
+        from: [f32; 3],
+        at: [f32; 3],
+        #[serde(default)]
+        fov: Option<f32>,
+    },
     /// The cutscene open in the editor, shown in the scene view; `None` puts
     /// the view back to its own camera.
     Cutscene {
@@ -584,6 +592,14 @@ pub enum RuntimeMessage {
         base: String,
         path: blockloom_core::corridor::Path,
     },
+    /// The Glow tool changed an event's strokes. `was` is what it started from,
+    /// so an edit made meanwhile isn't written over.
+    GlowShaped {
+        actor: String,
+        glow: String,
+        was: Vec<blockloom_core::luminous::Stroke>,
+        strokes: Vec<blockloom_core::luminous::Stroke>,
+    },
     /// Whether a headset shows this world, once: only from a world that was
     /// started to play on one. `problem` says why it plays flat instead.
     Headset {
@@ -717,9 +733,50 @@ pub enum SceneTool {
     /// Paint, erase, fill or pick on the selected tilemap with
     /// `SceneView::tile_brush`.
     Tiles,
+    /// Paint, erase or shape a glow on the selected luminous body with
+    /// `SceneView::glow`.
+    Glow,
     /// A tool a plugin added: a click casts through its module, see
     /// `SceneView::plugin_tool`.
     Plugin,
+}
+
+/// What a press on a luminous body does with [`SceneTool::Glow`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlowBrush {
+    /// A drag lays a stroke down and a click a spot.
+    #[default]
+    Paint,
+    /// The same, taken away again.
+    Erase,
+    /// Drag a stroke's points about. A press beside them makes the last stroke
+    /// longer.
+    Points,
+}
+
+/// The time luminous bodies show in the scene view, and the glow being shaped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlowView {
+    /// Seconds on their clock. Without it everything is at its hottest.
+    pub clock: Option<f64>,
+    /// The id of the event that the Glow tool works on.
+    pub event: String,
+    pub brush: GlowBrush,
+    /// Degrees from a new stroke's middle to its edge.
+    pub width: f32,
+}
+
+impl Default for GlowView {
+    fn default() -> Self {
+        Self {
+            clock: None,
+            event: String::new(),
+            brush: GlowBrush::Paint,
+            width: 3.0,
+        }
+    }
 }
 
 /// The plugin scene tool in use and what it asks the module.
@@ -806,6 +863,7 @@ pub struct SceneView {
     /// The plugin overlays drawn over the scene.
     pub plugin_overlays: Vec<PluginOverlayView>,
     pub tiles: TileDebug,
+    pub glow: GlowView,
 }
 
 /// A plugin overlay that is on: the world asks the plugin's hosted module for
@@ -954,6 +1012,7 @@ impl Default for SceneView {
             plugin_tool: None,
             plugin_overlays: Vec::new(),
             tiles: TileDebug::default(),
+            glow: GlowView::default(),
         }
     }
 }
