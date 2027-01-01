@@ -89,6 +89,7 @@ impl AppHandle {
     pub(crate) fn publish(&self, s: &mut AppState) {
         s.send_block_watch();
         s.send_living_watch();
+        s.send_detail_watch();
         s.send_machine_watch();
         if let Some(message) = stream::next_message(s) {
             self.send(Event::State(message.into()));
@@ -155,8 +156,11 @@ impl Backend {
             status: None,
             watch_blocks: false,
             living_watch: Default::default(),
+            detail_watch: Default::default(),
+            detail_report: None,
             machines: Default::default(),
             captures: Default::default(),
+            dense: Default::default(),
             captures_moved: 0,
             creatures: Default::default(),
             block_run: Default::default(),

@@ -9,11 +9,12 @@
 use crate::cluster::{self, Member};
 use crate::edit::Stroke;
 use crate::gltf::{Refusal, Source};
-use crate::lattice::{Lattice, pack_way};
+use crate::lattice::{Lattice, pack_way, two_to};
 use crate::measure::{self, Near};
 use crate::mesh::{Cluster, Corner};
 use crate::pack;
 use crate::simplify::{self, Ask, Soup};
+pub use crate::spec::Settings;
 use glam::DVec3;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -21,50 +22,29 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// What an author picks.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Settings {
-    /// Triangles in a cluster.
-    pub cluster: u16,
-    /// How much shading counts against shape when triangles are dropped.
-    pub normals: f32,
-    /// How much textures count.
-    pub textures: f32,
-    /// Refuse a simpler group whose faces pass through each other.
-    pub thin: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            cluster: 384,
-            normals: 0.5,
-            textures: 0.5,
-            thin: true,
-        }
-    }
-}
-
-impl Settings {
-    pub fn check(&self) -> Result<(), String> {
-        if !(64..=4096).contains(&self.cluster) {
-            return Err("A cluster holds 64 to 4096 triangles".into());
-        }
-        let weight = |v: f32| (0.0..=10.0).contains(&v);
-        if !weight(self.normals) || !weight(self.textures) {
-            return Err("Shading and texture weights go from 0 to 10".into());
-        }
-        Ok(())
-    }
-}
-
 /// Clusters in a group.
 const GROUP: usize = 8;
 /// Faces a section holds before it is split.
 const SECTION: usize = 32_768;
 /// A group that keeps more than this share didn't get simpler.
 const WORTH: f64 = 0.8;
+
+/// How coarse the coarsest level may get. Without one a wall of stones ends
+/// up with some of them gone, which no memory is saved by.
+#[derive(Clone, Copy)]
+struct Floor {
+    /// On the grid. It only changes when the model's size halves or doubles,
+    /// so that an edit leaves the rest of the model's sections alone.
+    error: f64,
+    /// Faces that are few enough to stop at.
+    faces: usize,
+}
+
+/// The coarsest level is off by a twentieth of the model's size at most, when
+/// that takes no more faces than this in all.
+const SIZE: f64 = 0.05;
+const FLOOR: usize = 4096;
+const SECTION_FLOOR: usize = 512;
 
 /// A ball.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -258,6 +238,11 @@ pub fn bake(
         ));
     }
 
+    let (mut low, mut high) = (DVec3::MAX, DVec3::MIN);
+    for corner in faces.iter().flat_map(|face| &face.corners) {
+        (low, high) = (low.min(corner.place()), high.max(corner.place()));
+    }
+    let error = two_to(((high - low).length() * SIZE).max(1.0).log2().floor() as i32);
     let split = sections(&faces);
     report.sections = split.len();
     progress.all.store(split.len() + 1, Ordering::Relaxed);
@@ -268,7 +253,7 @@ pub fn bake(
             if progress.stopped() {
                 return Err(stopped());
             }
-            let out = section(source, &faces, list, &shared, settings, before);
+            let out = section(source, &faces, list, &shared, settings, error, before);
             progress.done.fetch_add(1, Ordering::Relaxed);
             Ok(out)
         })
@@ -309,7 +294,11 @@ pub fn bake(
             group
         }));
     }
-    reduce(&mut all, &HashSet::new(), settings, true, progress);
+    let floor = Floor {
+        error,
+        faces: FLOOR,
+    };
+    reduce(&mut all, &HashSet::new(), settings, floor, true, progress);
     if progress.stopped() {
         return Err(stopped());
     }
@@ -452,6 +441,7 @@ fn section(
     list: &[u32],
     shared: &HashSet<[i32; 3]>,
     settings: &Settings,
+    error: f64,
     before: &dyn Before,
 ) -> (Section, Worked, bool) {
     let mut hash = Sha256::new();
@@ -460,6 +450,7 @@ fn section(
     hash.update(settings.normals.to_le_bytes());
     hash.update(settings.textures.to_le_bytes());
     hash.update([settings.thin as u8]);
+    hash.update(error.to_le_bytes());
     let mut parts: HashMap<u32, usize> = HashMap::new();
     let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
     let mut bytes = Vec::with_capacity(list.len() * 120);
@@ -515,7 +506,18 @@ fn section(
         .filter(|p| shared.contains(*p))
         .copied()
         .collect();
-    reduce(&mut work, &outer, settings, false, &Progress::default());
+    let floor = Floor {
+        error,
+        faces: SECTION_FLOOR,
+    };
+    reduce(
+        &mut work,
+        &outer,
+        settings,
+        floor,
+        false,
+        &Progress::default(),
+    );
     (row, work, false)
 }
 
@@ -548,6 +550,7 @@ fn reduce(
     work: &mut Worked,
     outer: &HashSet<[i32; 3]>,
     settings: &Settings,
+    floor: Floor,
     last: bool,
     progress: &Progress,
 ) {
@@ -586,13 +589,16 @@ fn reduce(
                 continue;
             };
             crossed += made.crossed as usize;
-            if made.clusters.is_empty() {
+            let from = |id: &u32| maker.get(id).map(|&g| &work.groups[g as usize]);
+            let worst =
+                |of: fn(&Group) -> f64| list.iter().filter_map(from).map(of).fold(0.0, f64::max);
+            let error = worst(|g| g.error) + made.apart.at_most;
+            if made.clusters.is_empty() || (start <= floor.faces && error > floor.error) {
                 stuck += 1;
                 left.extend(list);
                 continue;
             }
             let id = work.groups.len() as u32;
-            let from = |id: &u32| maker.get(id).map(|&g| &work.groups[g as usize]);
             let balls: Vec<Ball> = list
                 .iter()
                 .map(|id| {
@@ -602,12 +608,10 @@ fn reduce(
                     )
                 })
                 .collect();
-            let worst =
-                |of: fn(&Group) -> f64| list.iter().filter_map(from).map(of).fold(0.0, f64::max);
             let first = work.clusters.len() as u32;
             let coarse: Vec<u32> = (first..first + made.clusters.len() as u32).collect();
             let group = Group {
-                error: worst(|g| g.error) + made.apart.at_most,
+                error,
                 slide: worst(|g| g.slide) + made.apart.slide,
                 turn: worst(|g| g.turn) + made.apart.turn,
                 ball: Ball::around(&balls),

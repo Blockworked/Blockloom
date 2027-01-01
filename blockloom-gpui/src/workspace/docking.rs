@@ -260,6 +260,9 @@ impl Editor {
             PanelId::Captures => {
                 self.ensure_captures(cx);
             }
+            PanelId::Detail => {
+                self.ensure_detail(cx);
+            }
             PanelId::Creatures => {
                 self.ensure_creatures(cx);
             }
@@ -299,6 +302,7 @@ impl Editor {
             PanelId::Machines => self.machines.clone().map(Into::into),
             PanelId::Captures => self.captures.clone().map(Into::into),
             PanelId::Creatures => self.creatures.clone().map(Into::into),
+            PanelId::Detail => self.detail.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -353,6 +357,11 @@ impl Editor {
             PanelId::Captures => {
                 if let Some(view) = &self.captures {
                     view.update(cx, |c, cx| c.set_width(width, cx));
+                }
+            }
+            PanelId::Detail => {
+                if let Some(view) = &self.detail {
+                    view.update(cx, |d, cx| d.set_width(width, cx));
                 }
             }
             PanelId::Creatures => {
@@ -415,6 +424,8 @@ impl Editor {
                 .captures
                 .as_ref()
                 .is_some_and(|c| c.read(cx).editing(window, cx)),
+            // It has nothing to type in.
+            PanelId::Detail => false,
             PanelId::Creatures => self
                 .creatures
                 .as_ref()

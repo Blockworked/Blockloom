@@ -465,6 +465,7 @@ pub fn pump_editor(
                 }
             }
             EditorMessage::WatchLiving(watch) => engine.living_watch = watch,
+            EditorMessage::WatchDetail(watch) => engine.detail_watch = watch,
             EditorMessage::WatchMachine(watch) => engine.machine_watch = watch,
             EditorMessage::RestartLiving => engine.living_restart = true,
             EditorMessage::WatchBlocks(watch) => {

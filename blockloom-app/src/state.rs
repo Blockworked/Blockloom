@@ -131,11 +131,16 @@ pub(crate) struct AppState {
     pub(crate) watch_blocks: bool,
     /// What the Living world panel looks at.
     pub(crate) living_watch: blockloom_protocol::LivingWatch,
+    /// What the Detail panel looks at, and what it was last told.
+    pub(crate) detail_watch: blockloom_core::dense::view::Watch,
+    pub(crate) detail_report: Option<Box<blockloom_core::dense::view::Report>>,
     /// The machine the Machines panel has open, and what was worked out for
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
     /// The capture that was last worked out.
     pub(crate) captures: crate::commands::captures::Shared,
+    /// Detail packs being baked.
+    pub(crate) dense: crate::commands::dense::Jobs,
     /// Goes up with every change of a capture's document.
     pub(crate) captures_moved: u64,
     /// Variants of creatures nobody took or turned down yet.
@@ -263,6 +268,17 @@ impl AppState {
                 self.living_watch.clone(),
             ));
             runtime.watching_living.clone_from(&self.living_watch);
+        }
+    }
+
+    pub(crate) fn send_detail_watch(&mut self) {
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.watching_detail != self.detail_watch
+        {
+            runtime.send(&blockloom_protocol::EditorMessage::WatchDetail(
+                self.detail_watch.clone(),
+            ));
+            runtime.watching_detail.clone_from(&self.detail_watch);
         }
     }
 

@@ -13,24 +13,28 @@
 //!   a group that is read when it is wanted.
 //! - [`cut`]: which clusters are drawn, and the checks that they cover.
 //! - [`screen`]: how many pixels an error can move, at most.
+//! - [`edit`]: strokes an author makes on a model.
 //! - [`budget`]: what is loaded, loading, drawn and on its way out, in bytes.
 //! - `bake` (feature): [`gltf`], [`simplify`], [`measure`] and [`bake`].
 //!
 //! Nothing here decides what a game collides with, picks or saves.
 
+/// The maths types in what this takes, which may not be the caller's version.
+pub use glam;
+
 pub mod budget;
 pub mod cut;
+pub mod edit;
 pub mod lattice;
 pub mod mesh;
 pub mod pack;
 pub mod screen;
+pub mod spec;
 
 #[cfg(feature = "bake")]
 pub mod bake;
 #[cfg(feature = "bake")]
 pub mod cluster;
-#[cfg(feature = "bake")]
-pub mod edit;
 #[cfg(feature = "bake")]
 pub mod gltf;
 #[cfg(feature = "bake")]

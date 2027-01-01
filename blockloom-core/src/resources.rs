@@ -27,6 +27,9 @@ pub struct ResourceEntry {
     /// Stops an HDR file is scaled by when decoded.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exposure_bias: f32,
+    /// Detail streaming, for a model. See [`crate::dense`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dense: Option<crate::dense::DenseSpec>,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -156,6 +159,7 @@ impl ResourceIndex {
                 id: new_id(),
                 role: None,
                 exposure_bias: 0.0,
+                dense: None,
             })
     }
 
@@ -206,6 +210,7 @@ impl ResourceIndex {
                 id: new_id(),
                 role: None,
                 exposure_bias: 0.0,
+                dense: None,
             });
             entries.push(((*path).clone(), entry));
         }

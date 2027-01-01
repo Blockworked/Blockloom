@@ -70,6 +70,16 @@ pub struct SectionRow {
     pub turned_down: [u32; 2],
 }
 
+/// Clusters of a page that are drawn together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    /// The group whose fine side takes its place, or [`NONE`].
+    pub maker: u32,
+    pub material: u16,
+    pub clusters: Vec<u32>,
+    pub corners: u32,
+}
+
 /// Everything about a pack but its triangles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Head {
@@ -102,6 +112,42 @@ impl Head {
                 let (from, to) = self.graph.groups[page as usize - 1].fine;
                 from as usize..to as usize
             }
+        }
+    }
+
+    /// The parts of a page that are always shown or hidden as one: clusters
+    /// of one material that the same group makes way for.
+    pub fn pieces(&self, page: u32) -> Vec<Piece> {
+        let mut out: Vec<Piece> = Vec::new();
+        for cluster in self.clusters_of(page) {
+            let row = &self.graph.clusters[cluster];
+            let corners = row.corners as u32;
+            let fits = out.iter_mut().find(|piece| {
+                piece.maker == row.maker
+                    && piece.material == row.material
+                    && piece.corners + corners <= u16::MAX as u32
+            });
+            match fits {
+                Some(piece) => {
+                    piece.clusters.push(cluster as u32);
+                    piece.corners += corners;
+                }
+                None => out.push(Piece {
+                    maker: row.maker,
+                    material: row.material,
+                    clusters: vec![cluster as u32],
+                    corners,
+                }),
+            }
+        }
+        out
+    }
+
+    /// The page a cluster is in.
+    pub fn page_of(&self, cluster: u32) -> u32 {
+        match self.graph.clusters[cluster as usize].user {
+            NONE => COARSEST,
+            user => user + 1,
         }
     }
 

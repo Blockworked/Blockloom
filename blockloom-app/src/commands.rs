@@ -59,6 +59,7 @@ pub(crate) mod corridors;
 pub(crate) mod creature_kit;
 pub(crate) mod creatures;
 pub(crate) mod cutscenes;
+pub(crate) mod dense;
 pub(crate) mod environments;
 pub(crate) mod layout;
 pub(crate) mod machines;
@@ -676,6 +677,9 @@ pub(crate) fn open_project(
         owns_lock,
         attached,
     ));
+    if (s.project()).is_some_and(|p| p.checkpoint.is_none()) {
+        dense::refresh(&s.dense, &dir);
+    }
     if let Some(message) = plugin_notice {
         s.push_log(LogLine::with_kind("info".into(), "Plugins".into(), message));
     }
@@ -757,18 +761,19 @@ fn create_folder(
         .map(|location| std::path::PathBuf::from(location.trim()))
         .filter(|location| !location.as_os_str().is_empty())
         .unwrap_or_else(project::default_projects_dir);
+    // Some take seconds to draw, and nothing should wait for that.
+    let files = (sample.as_deref().map(str::trim))
+        .map_or_else(Vec::new, blockloom_core::physics::sample::files);
     let mut s = lock(state)?;
     // Before the folder exists, so a refused close leaves nothing behind.
     close_open_project(&mut s, !discard)?;
     let dir = project::create_project(&project, &parent)?;
-    if let Some(sample) = sample.as_deref().map(str::trim) {
-        for (relative, bytes) in blockloom_core::physics::sample::files(sample) {
-            let file = dir.join(&relative);
-            if let Some(folder) = file.parent() {
-                std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&file, bytes).map_err(|e| format!("{relative}: {e}"))?;
+    for (relative, bytes) in files {
+        let file = dir.join(&relative);
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         }
+        std::fs::write(&file, bytes).map_err(|e| format!("{relative}: {e}"))?;
     }
     reindex(&dir);
     blockloom_core::hub::bind_new_project(&dir);
@@ -786,6 +791,7 @@ fn create_folder(
         owns_lock,
         false,
     ));
+    dense::refresh(&s.dense, &dir);
     // A sample's copies of its prefabs learn the ids the files just got.
     let linked = s.open.as_mut().map_or(0, |open| {
         prefabs::sync_instances(&mut open.project, &dir, None)
@@ -4943,6 +4949,9 @@ pub(crate) fn run_build_game(
         }
     }
 
+    if !params.dedicated {
+        dense::bake_all(Path::new(&dir))?;
+    }
     physics::preflight(&project, Some(Path::new(&dir)), "the build")?;
     blockloom_core::build_control::step("Refreshing imports")?;
     plugins::refresh_imports(state, app);
@@ -5528,6 +5537,9 @@ fn index_moved(dir: &Path, from: &str, to: &str) {
         index.reconcile(dir);
     }) {
         tracing::warn!("Couldn't update {}: {e}", resources::INDEX_FILE);
+    }
+    if let Err(e) = blockloom_core::dense::moved(dir, from, to) {
+        tracing::warn!("Couldn't follow {from} to {to}: {e}");
     }
 }
 
@@ -6123,7 +6135,9 @@ pub(crate) fn reimport_assets(
     paths: Vec<String>,
 ) -> Result<Vec<pipeline::PipelineReport>, String> {
     let mut s = lock(state)?;
-    let reports = pipeline::reimport(&project_dir(&s)?, &paths)?;
+    let dir = project_dir(&s)?;
+    let reports = pipeline::reimport(&dir, &paths)?;
+    dense::refresh(&s.dense, &dir);
     if !reports.is_empty() && s.runtime.is_some() {
         // The file changed without a document edit, so no actor patch is due.
         runtime_stale(&mut s);

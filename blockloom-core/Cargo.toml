@@ -8,6 +8,7 @@ description = "Blockloom's engine library: the project document, block vocabular
 [dependencies]
 blockstitch-core.workspace = true
 blockloom-corridor = { path = "../blockloom-corridor" }
+blockloom-geometry = { path = "../blockloom-geometry" }
 blockloom-worldgen = { path = "../blockloom-worldgen" }
 blockloom-plugin-api = { path = "../blockloom-plugin-api" }
 blockloom-plugin-gpu = { path = "../blockloom-plugin-gpu" }

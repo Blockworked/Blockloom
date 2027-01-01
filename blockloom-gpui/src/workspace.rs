@@ -1021,6 +1021,7 @@ impl Editor {
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
             ("editor.captures", PanelId::Captures, "Captures", "camera"),
             ("editor.creatures", PanelId::Creatures, "Creatures", "dna"),
+            ("editor.detail", PanelId::Detail, "Detail", "mountain"),
         ] {
             if !self.panel_available(&panel) {
                 continue;

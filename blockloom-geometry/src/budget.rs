@@ -54,6 +54,12 @@ const HELD: f32 = 1.3;
 /// The share of the GPU's bytes a plan may fill. The rest is for pages on
 /// their way in while others are on their way out.
 const PLAN: f64 = 0.9;
+/// How much less a plan may fill each time the GPU had no place for a page,
+/// and how much of what leaves is added to it again.
+const TIGHTER: f64 = 0.04;
+const LOOSER: f64 = 0.25;
+/// An error is never said to be more pixels than this.
+pub const MOST_PIXELS: f32 = 99_999.0;
 /// Frames before a page that failed is asked for again, doubled each time.
 const AGAIN: u64 = 30;
 /// Times a page may fail before it is given up on.
@@ -228,6 +234,8 @@ pub struct Totals {
     pub pages_out: u64,
     pub cancelled: u64,
     pub failed: u64,
+    /// Pages the GPU had no place for.
+    pub refused: u64,
     /// Answers that came for a page nobody was waiting for any more.
     pub stale: u64,
     pub opened: u64,
@@ -266,6 +274,12 @@ pub struct Keeper {
     ledger: Ledger,
     totals: Totals,
     standing: HashMap<ModelKey, Standing>,
+    /// How much less than its share a plan may fill. Goes up when the GPU has
+    /// the bytes but not in one piece, and comes down as pages leave: until
+    /// then there are the same gaps, and asking again changes nothing.
+    tight: f64,
+    /// No page is asked for before this frame.
+    hold: u64,
     /// Groups the last plan chose, and what it left out.
     chosen: HashMap<ModelKey, Vec<Pick>>,
     /// The chosen groups in the order they were picked.
@@ -554,7 +568,8 @@ impl Keeper {
         self.chosen.clear();
         self.standing.clear();
         self.order.clear();
-        let room = (self.limits.gpu as f64 * PLAN) as u64;
+        let share = PLAN * (1.0 - self.tight);
+        let room = (self.limits.gpu as f64 * share) as u64;
         let mut counted: HashSet<[u8; 32]> = HashSet::new();
         let mut used = 0;
         let mut heap = BinaryHeap::new();
@@ -798,6 +813,9 @@ impl Keeper {
 
     /// Asks for chosen pages that aren't here, making room for them.
     fn request(&mut self) {
+        if self.frame < self.hold {
+            return;
+        }
         let absent = |this: &Self, key: PackKey, page: u32| {
             !this
                 .by_name
@@ -904,6 +922,8 @@ impl Keeper {
         self.ledger.ready -= page.size.gpu;
         self.ledger.leaving += page.size.gpu;
         self.totals.pages_out += 1;
+        let share = page.size.gpu as f64 / self.limits.gpu.max(1) as f64;
+        self.tight = (self.tight - share * LOOSER).max(0.0);
         self.frees.push(key);
     }
 
@@ -1013,7 +1033,9 @@ impl Keeper {
                 !shown.cut.is_open(g)
                     && head.graph.above_of(g).iter().all(|&a| shown.cut.is_open(a))
             }) {
-                standing.worst = standing.worst.max(want(model, head, g).pixels);
+                // Right up against it there is no telling.
+                let pixels = want(model, head, g).pixels.min(MOST_PIXELS);
+                standing.worst = standing.worst.max(pixels);
                 match list.map(|list| list[g as usize]) {
                     Some(Pick::Chosen) => behind = true,
                     Some(Pick::NoRoom) => squeezed = true,
@@ -1142,8 +1164,22 @@ impl Keeper {
             self.ledger.waiting -= bytes;
             self.ledger.arriving -= bytes;
             self.ledger.leaving += bytes;
-            self.totals.failed += 1;
+            self.totals.refused += 1;
             self.frees.push(key);
+            self.hold = self.frame + AGAIN;
+            // Spare pages may be all that is in the way. If there are none,
+            // what the plan chose doesn't go in side by side, and it has to
+            // choose less.
+            let spare: Vec<PageKey> = (self.pages.iter())
+                .filter(|(_, p)| p.leases == 0 && p.wanted != self.frame && p.state == State::Ready)
+                .map(|(&key, _)| key)
+                .collect();
+            for &key in &spare {
+                self.evict(key);
+            }
+            if spare.is_empty() {
+                self.tight = (self.tight + TIGHTER).min(0.5);
+            }
         }
     }
 
@@ -1251,6 +1287,20 @@ impl Keeper {
         })
     }
 
+    /// Pages being read, and chosen ones that aren't asked for yet.
+    pub fn waiting(&self) -> (u32, u32) {
+        let reading = (self.pages.values())
+            .filter(|page| matches!(page.state, State::Reading { .. }))
+            .count();
+        let queued = (self.order.iter())
+            .filter(|(pack, group)| {
+                (self.packs.get(pack))
+                    .is_some_and(|p| !self.by_name.contains_key(&p.names[*group as usize + 1]))
+            })
+            .count();
+        (reading as u32, queued as u32)
+    }
+
     /// Adds everything up again and compares it with the books.
     pub fn audit(&self) -> Result<(), String> {
         let mut sum = Ledger {
@@ -1342,6 +1392,13 @@ fn name_of(head: &Head, page: u32) -> [u8; 32] {
     hash.update(head.pages[page as usize].digest);
     hash.update(head.about.lattice.step.to_le_bytes());
     hash.update(head.about.lattice.uv_step.to_le_bytes());
+    // Which of its clusters are drawn together is part of what it is.
+    for piece in head.pieces(page) {
+        hash.update((piece.clusters.len() as u32).to_le_bytes());
+        for cluster in piece.clusters {
+            hash.update((cluster - head.clusters_of(page).start as u32).to_le_bytes());
+        }
+    }
     for cluster in &head.graph.clusters[head.clusters_of(page)] {
         let has = head.about.materials[cluster.material as usize].has;
         hash.update([

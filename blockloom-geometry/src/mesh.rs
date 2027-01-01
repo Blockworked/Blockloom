@@ -110,8 +110,17 @@ pub struct Arrays {
 }
 
 impl Arrays {
-    pub fn of(cluster: &Cluster, has: Has, lattice: &Lattice) -> Self {
-        let corners = &cluster.corners;
+    /// Clusters of one material in one set of arrays.
+    pub fn of(clusters: &[&Cluster], has: Has, lattice: &Lattice) -> Self {
+        let corners: Vec<Corner> = (clusters.iter())
+            .flat_map(|cluster| cluster.corners.iter().copied())
+            .collect();
+        let mut first = 0;
+        let mut indices = Vec::new();
+        for cluster in clusters {
+            indices.extend(cluster.indices.iter().map(|i| i + first));
+            first += cluster.corners.len() as u16;
+        }
         let pick = |yes: bool| if yes { &corners[..] } else { &[] };
         Self {
             positions: corners.iter().map(|c| lattice.point(c.at).into()).collect(),
@@ -134,7 +143,7 @@ impl Arrays {
                 .iter()
                 .map(|c| c.color.map(|v| v as f32 / 255.0))
                 .collect(),
-            indices: cluster.indices.clone(),
+            indices,
         }
     }
 }

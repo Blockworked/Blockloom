@@ -13,33 +13,13 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Why a model keeps its ordinary drawing, and what would change that.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Refusal {
-    pub why: String,
-    pub fix: String,
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "{}: {}", self.why, self.fix)
-    }
-}
+pub use crate::spec::{Receipt, Refusal};
 
 fn refuse<T>(why: impl Into<String>, fix: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal {
         why: why.into(),
         fix: fix.into(),
     })
-}
-
-/// One file the bake read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Receipt {
-    /// As the model names it. Empty for the model itself.
-    pub name: String,
-    pub bytes: u64,
-    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -85,6 +65,15 @@ fn sha(bytes: &[u8]) -> String {
         out += &format!("{byte:02x}");
     }
     out
+}
+
+/// Notes what was read.
+pub fn receipt(name: &str, bytes: &[u8]) -> Receipt {
+    Receipt {
+        name: name.into(),
+        bytes: bytes.len() as u64,
+        sha256: sha(bytes),
+    }
 }
 
 fn array<'a>(json: &'a Value, key: &str) -> &'a [Value] {
@@ -491,11 +480,7 @@ pub fn read(
 ) -> Result<Source, Vec<Refusal>> {
     let one = |refusal: Refusal| vec![refusal];
     let (json, bin) = split(bytes).map_err(one)?;
-    let mut receipts = vec![Receipt {
-        name: String::new(),
-        bytes: bytes.len() as u64,
-        sha256: sha(bytes),
-    }];
+    let mut receipts = vec![receipt("", bytes)];
     let mut blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut fetch = |uri: &str| -> Option<Vec<u8>> {
         if let Some(rest) = uri.strip_prefix("data:") {
@@ -507,11 +492,7 @@ pub fn read(
             return Some(seen.clone());
         }
         let found = resolve(&name)?;
-        receipts.push(Receipt {
-            name: name.clone(),
-            bytes: found.len() as u64,
-            sha256: sha(&found),
-        });
+        receipts.push(receipt(&name, &found));
         blobs.insert(name, found.clone());
         Some(found)
     };

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 57;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -304,6 +304,8 @@ pub enum EditorMessage {
     WatchBlocks(BlockWatch),
     /// What the editor's Living world panel is looking at, if it is open.
     WatchLiving(LivingWatch),
+    /// What the editor's Detail panel wants to know and see, if it is open.
+    WatchDetail(blockloom_core::dense::view::Watch),
     /// The machine the editor's Machines panel shows, and what to draw of it.
     WatchMachine(MachineWatch),
     /// Puts the save's living world aside and begins a new one.
@@ -533,6 +535,8 @@ pub enum RuntimeMessage {
     /// What the blocks have done since the last one of these, sent when that
     /// changes and at most five times a second while [`BlockWatch`] is on.
     Blocks(blockloom_core::vm::BlockReport),
+    /// How streamed models are doing, while the editor watches them.
+    Detail(Box<blockloom_core::dense::view::Report>),
     /// The play session ended through Stop or a `stop all` block.
     Stopped,
     /// The preview sidecar is serving MJPEG on this loopback port. The

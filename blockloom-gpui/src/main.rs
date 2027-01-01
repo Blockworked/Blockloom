@@ -14,6 +14,7 @@ mod captures;
 mod commands;
 mod creatures;
 mod cutscenes;
+mod detail;
 mod devices;
 mod dialogs;
 mod first_script;
@@ -102,6 +103,7 @@ struct Editor {
     machines: Option<Entity<machines::MachinesPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
     creatures: Option<Entity<creatures::CreaturesPanel>>,
+    detail: Option<Entity<detail::DetailPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -268,6 +270,9 @@ impl Editor {
                             Some(backend::PanelReply::Creatures(token, result)) => {
                                 this.creatures_reply(token, result, cx);
                             }
+                            Some(backend::PanelReply::Detail(result)) => {
+                                this.detail_reply(result, cx);
+                            }
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
                             }
@@ -403,6 +408,7 @@ impl Editor {
                             this.living = None;
                             this.machines = None;
                             this.captures = None;
+                            this.detail = None;
                             // A repaint of the kit goes on in a copy with the same creatures.
                             let variants = this
                                 .creatures
@@ -430,6 +436,7 @@ impl Editor {
                         this.sync_living(cx);
                         this.sync_machines(cx);
                         this.sync_captures(cx);
+                        this.sync_detail(cx);
                         this.sync_creatures(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
@@ -493,6 +500,7 @@ impl Editor {
             living: None,
             machines: None,
             captures: None,
+            detail: None,
             creatures: None,
             watching_metrics: false,
             problems: None,
@@ -1129,6 +1137,9 @@ impl Render for Editor {
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(detail) = &self.detail {
+                detail.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(captures) = &self.captures {
                 captures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1281,6 +1292,7 @@ impl Render for Editor {
         self.show_living(cx);
         self.show_machines(cx);
         self.show_captures(cx);
+        self.show_detail(cx);
         self.show_creatures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)

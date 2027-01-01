@@ -58,6 +58,10 @@ struct Player {
     breaks: f64,
     /// Frames the card is behind.
     lag: u64,
+    /// How often the card has no place for a page.
+    full: f64,
+    /// Bytes the card can really place, of those it was given.
+    places: u64,
 }
 
 impl Player {
@@ -75,6 +79,8 @@ impl Player {
             slow: 3,
             breaks: 0.0,
             lag: 2,
+            full: 0.0,
+            places: u64::MAX,
         }
     }
 
@@ -116,6 +122,11 @@ impl Player {
         let (here, wait): (Vec<_>, Vec<_>) = self.sending.drain(..).partition(|(at, _)| *at <= now);
         self.sending = wait;
         for (_, key) in here {
+            let held = self.keeper.ledger();
+            if held.ready + held.leaving > self.places || self.dice.next() < self.full {
+                self.keeper.refused(key);
+                continue;
+            }
             self.card.insert(key, now);
             self.keeper.uploaded(key);
         }
@@ -265,6 +276,7 @@ fn nothing_breaks_whatever_goes_wrong() {
         player.slow = [0, 2, 12][seed as usize % 3];
         player.breaks = [0.0, 0.1, 0.4][seed as usize / 3 % 3];
         player.lag = 1 + seed % 4;
+        player.full = [0.0, 0.0, 0.05][seed as usize % 3];
         let mut latest = player.keeper.add_pack(PACKS[0].clone()).unwrap();
         let mut models = vec![player.stand(latest, DVec3::X * 1.3)];
         for _ in 0..500 {
@@ -472,4 +484,33 @@ fn a_tiny_budget_still_moves() {
     assert!(
         totals.squeezed > 100 && totals.pages_out > 5 && player.keeper.standing(model).open > 0
     );
+}
+
+/// Free bytes in many small gaps are no place for a page. It has to settle
+/// for less and not go on asking.
+#[test]
+fn a_card_that_is_full_sooner_than_it_says_comes_to_rest() {
+    let head = &PACKS[0];
+    let limits = Limits {
+        gpu: all_bytes(head) / 3,
+        ..limits(head, 1.0)
+    };
+    let mut player = Player::new(limits, 8);
+    player.places = limits.gpu * 7 / 10;
+    let pack = player.keeper.add_pack(head.clone()).unwrap();
+    let model = player.stand(pack, DVec3::X * 1.1);
+    for _ in 0..3000 {
+        player.step();
+    }
+    let before = player.keeper.totals();
+    for _ in 0..3000 {
+        player.step();
+    }
+    let after = player.keeper.totals();
+    println!("{before:?}\n{after:?}");
+    assert!(before.refused > 0, "it never happened");
+    assert!(after.refused - before.refused <= 3);
+    assert_eq!(player.behind(), 0);
+    assert!(player.keeper.ledger().ready > limits.gpu / 2);
+    assert!(player.keeper.standing(model).open > 0);
 }

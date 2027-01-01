@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium|weathered-coast",
                 required: false,
             },
             ArgSpec {
@@ -4384,6 +4384,153 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 required: true,
             },
         ],
+    },
+    CommandSpec {
+        name: "dense-models",
+        cmd: "dense_models",
+        aliases: &["dense_models"],
+        summary: "Detail streaming of every glTF model, or one: on or off, baked or why not, its settings and edits, and what its pack came to.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: false,
+        }],
+    },
+    CommandSpec {
+        name: "set-dense",
+        cmd: "set_dense",
+        aliases: &["set_dense"],
+        summary: "Turn detail streaming on or off for a glTF model. On bakes it into a pack that loads only the detail on screen.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "on",
+                ty: "bool",
+                required: true,
+            },
+            ArgSpec {
+                name: "settings",
+                ty: "object {cluster: triangles in a cluster, normals and textures: 0 to 10, thin: keep thin parts whole}",
+                required: false,
+            },
+            ArgSpec {
+                name: "wait",
+                ty: "boolean (wait for the bake, default: off)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-dense",
+        cmd: "edit_dense",
+        aliases: &["edit_dense"],
+        summary: "Move the surface of a streamed model inside a ball, in the model's own units. The push can be half the radius at most. Only the parts it touches bake again, and the model file stays as it is.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[x, y, z]",
+                required: true,
+            },
+            ArgSpec {
+                name: "radius",
+                ty: "number",
+                required: true,
+            },
+            ArgSpec {
+                name: "push",
+                ty: "[x, y, z]",
+                required: true,
+            },
+            ArgSpec {
+                name: "wait",
+                ty: "boolean (wait for the bake, default: off)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "undo-dense-edit",
+        cmd: "undo_dense_edit",
+        aliases: &["undo_dense_edit"],
+        summary: "Take back the last edits of a streamed model, or all of them without count.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: true,
+            },
+            ArgSpec {
+                name: "count",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "wait",
+                ty: "boolean (wait for the bake, default: off)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "bake-dense",
+        cmd: "bake_dense",
+        aliases: &["bake_dense"],
+        summary: "Bake a streamed model again, or every one that is out of date.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "asset path",
+                required: false,
+            },
+            ArgSpec {
+                name: "wait",
+                ty: "boolean (wait for the bake, default: off)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "watch-detail",
+        cmd: "watch_detail",
+        aliases: &["watch_detail"],
+        summary: "Follow streamed detail in the scene view: dense-models then has a run with memory, loading and why what is in the middle isn't finer. Can colour pieces or hold them still.",
+        args: &[
+            ArgSpec {
+                name: "on",
+                ty: "bool",
+                required: true,
+            },
+            ArgSpec {
+                name: "paint",
+                ty: "off|level|error|why",
+                required: false,
+            },
+            ArgSpec {
+                name: "frozen",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "cancel-dense",
+        cmd: "cancel_dense",
+        aliases: &["cancel_dense"],
+        summary: "Stop baking a model. Its last bake stays in use.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "asset path",
+            required: true,
+        }],
     },
     CommandSpec {
         name: "reimport-assets",

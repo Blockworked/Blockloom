@@ -199,6 +199,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Sketched valley",
             "Find the inn at the end of the road, in a new valley every time. The land, woods, houses and road grow from a graph matched to two pictures.",
         ),
+        "weathered-coast" => (
+            "Weathered coast",
+            "Walk a cliff, arches and a boardwalk of three million triangles that get finer as you come close.",
+        ),
         "" => ("Empty", ""),
         _ => (key, ""),
     }
@@ -611,6 +615,7 @@ mod tests {
                     | "captured-workshop"
                     | "captured-outcrop"
                     | "terrarium"
+                    | "weathered-coast"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -634,6 +639,7 @@ mod tests {
                         | "captured-workshop"
                         | "captured-outcrop"
                         | "terrarium"
+                        | "weathered-coast"
                 ) {
                     ""
                 } else {

@@ -1667,6 +1667,48 @@ impl Backend {
                 arg(&args, "path")?,
                 arg(&args, "ev")?,
             )?),
+            "dense_models" => to_json(commands::dense::dense_models(
+                state,
+                arg(&args, "path").ok().flatten(),
+            )?),
+            "set_dense" => to_json(commands::dense::set_dense(
+                state,
+                arg(&args, "path")?,
+                arg(&args, "on")?,
+                arg(&args, "settings").ok().flatten(),
+                arg(&args, "wait").unwrap_or(false),
+            )?),
+            "edit_dense" => to_json(commands::dense::edit_dense(
+                state,
+                arg(&args, "path")?,
+                blockloom_geometry::edit::Stroke {
+                    at: arg(&args, "at")?,
+                    radius: arg(&args, "radius")?,
+                    push: arg(&args, "push")?,
+                },
+                arg(&args, "wait").unwrap_or(false),
+            )?),
+            "undo_dense_edit" => to_json(commands::dense::undo_dense_edit(
+                state,
+                arg(&args, "path")?,
+                arg(&args, "count").ok().flatten(),
+                arg(&args, "wait").unwrap_or(false),
+            )?),
+            "bake_dense" => to_json(commands::dense::bake_dense(
+                state,
+                arg(&args, "path").ok().flatten(),
+                arg(&args, "wait").unwrap_or(false),
+            )?),
+            "watch_detail" => to_json(commands::dense::watch_detail(
+                state,
+                app,
+                blockloom_core::dense::view::Watch {
+                    on: arg(&args, "on")?,
+                    paint: arg(&args, "paint").unwrap_or_default(),
+                    frozen: arg(&args, "frozen").unwrap_or(false),
+                },
+            )?),
+            "cancel_dense" => to_json(commands::dense::cancel_dense(state, arg(&args, "path")?)?),
             "reimport_assets" => to_json(commands::reimport_assets(
                 state,
                 arg(&args, "paths").unwrap_or_default(),

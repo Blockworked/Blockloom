@@ -34,6 +34,14 @@ pub struct GameSettings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(skip)]
     pub screens: Vec<crate::ui_layers::UiLayer>,
+    /// What streamed models may take, and how much detail they show.
+    #[serde(skip_serializing_if = "is_default")]
+    #[schema(label = "Streamed detail")]
+    pub detail: crate::dense::DetailSettings,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl GameSettings {
@@ -48,6 +56,7 @@ impl GameSettings {
     pub fn normalize(&mut self) {
         self.quality.normalize();
         self.input.normalize();
+        self.detail.normalize();
     }
 }
 

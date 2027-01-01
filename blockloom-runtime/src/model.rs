@@ -27,6 +27,17 @@ pub struct ModelScene {
     reported: bool,
 }
 
+impl ModelScene {
+    /// The model file, as the actor's look names it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn gltf(&self) -> &Handle<Gltf> {
+        &self.gltf
+    }
+}
+
 /// On a loaded model scene: every animation in its file as one graph, once
 /// per region (the base, then each animation layer's bones), and the
 /// players it drives.
@@ -216,6 +227,26 @@ pub fn attach(
         tracing::warn!("{source}: only glTF and GLB models draw in the game; it shows as its box");
         return false;
     }
+    if crate::dense::attach(commands, entity, actor, source, *scale, dir) {
+        return false;
+    }
+    attach_scene(
+        commands, entity, actor, source, *scale, animation, dir, assets,
+    )
+}
+
+/// Draws `source` whole, the way Bevy loads it.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_scene(
+    commands: &mut Commands,
+    entity: Entity,
+    actor: &str,
+    source: &str,
+    scale: [f32; 3],
+    animation: &str,
+    dir: Option<&Path>,
+    assets: &AssetServer,
+) -> bool {
     let file = crate::worldgen::asset_path(crate::world::asset_path(dir, source));
     let gltf: Handle<Gltf> = assets.load(file.clone());
     let scene: Handle<WorldAsset> = assets.load(GltfAssetLabel::Scene(0).from_asset(file.clone()));
@@ -224,7 +255,7 @@ pub fn attach(
     let child = commands
         .spawn((
             WorldAssetRoot(scene),
-            scene_transform(*scale),
+            scene_transform(scale),
             ModelScene {
                 actor: entity,
                 id: actor.to_string(),
@@ -281,6 +312,21 @@ fn keep_loaded(
     });
 }
 
+/// Takes away the box that stood in for a model.
+pub fn drop_stand_in(commands: &mut Commands, actor: Entity) {
+    if let Ok(mut actor) = commands.get_entity(actor) {
+        actor.remove::<(
+            Mesh3d,
+            MeshMaterial3d<StandardMaterial>,
+            MeshMaterial3d<GraphMaterial3d>,
+            MeshMaterial3d<crate::materials::BoxMaterial>,
+            MeshMaterial3d<crate::batching::InstancedMaterial>,
+            bevy::mesh::MeshTag,
+            crate::batching::InstanceSlot,
+        )>();
+    }
+}
+
 /// The scene is in the world: drop the stand-in box, drop any camera the
 /// file brought (the world has one), and start the rig.
 #[allow(clippy::too_many_arguments)]
@@ -307,17 +353,7 @@ fn on_ready(
     let Ok(scene) = scenes.get(ready.entity) else {
         return;
     };
-    if let Ok(mut actor) = commands.get_entity(scene.actor) {
-        actor.remove::<(
-            Mesh3d,
-            MeshMaterial3d<StandardMaterial>,
-            MeshMaterial3d<GraphMaterial3d>,
-            MeshMaterial3d<crate::materials::BoxMaterial>,
-            MeshMaterial3d<crate::batching::InstancedMaterial>,
-            bevy::mesh::MeshTag,
-            crate::batching::InstanceSlot,
-        )>();
-    }
+    drop_stand_in(&mut commands, scene.actor);
     let surface = engine
         .actor(&scene.id)
         .and_then(|a| a.components.material())
@@ -745,7 +781,10 @@ pub fn dress(
     mut undressed: RemovedComponents<Dress>,
     actors: Query<(&ModelChild, Option<&Dress>)>,
     children: Query<&Children>,
-    parts: Query<(&MeshMaterial3d<StandardMaterial>, Option<&Undressed>)>,
+    parts: Query<
+        (&MeshMaterial3d<StandardMaterial>, Option<&Undressed>),
+        Without<crate::dense::DensePiece>,
+    >,
 ) {
     let again: std::collections::HashSet<Entity> = changed
         .iter()
@@ -828,6 +867,49 @@ pub fn pause_rigs(engine: NonSend<Engine>, mut players: Query<&mut AnimationPlay
             player.pause_all();
         } else if !paused && player.all_paused() {
             player.resume_all();
+        }
+    }
+}
+
+/// On a model scene whose size its actor's [`crate::culling::LodGroup`] knows.
+#[derive(Component)]
+pub struct Sized;
+
+/// A model is hidden when it is too small to see, which takes knowing how big
+/// its file really is and not only the scale it is drawn at.
+#[allow(clippy::type_complexity)]
+pub fn size_models(
+    mut commands: Commands,
+    scenes: Query<(Entity, &ModelScene), (With<RestPose>, Without<Sized>)>,
+    children: Query<&Children>,
+    parts: Query<(Option<&bevy::camera::primitives::Aabb>, &GlobalTransform), With<Mesh3d>>,
+    mut actors: Query<(&GlobalTransform, &mut crate::culling::LodGroup)>,
+) {
+    for (entity, scene) in &scenes {
+        let Ok((at, mut group)) = actors.get_mut(scene.actor) else {
+            continue;
+        };
+        let mut reach = 0.0f32;
+        let mut known = true;
+        for part in children.iter_descendants(entity) {
+            let Ok((bounds, place)) = parts.get(part) else {
+                continue;
+            };
+            let Some(bounds) = bounds else {
+                known = false;
+                break;
+            };
+            let middle = place.transform_point(bounds.center.into());
+            reach = reach.max(
+                (middle - at.translation()).length() + place.radius_vec3a(bounds.half_extents),
+            );
+        }
+        if known {
+            let scale = at.to_scale_rotation_translation().0.abs().max_element();
+            if reach > 0.0 && scale > 0.0 {
+                group.set_radius(reach / scale);
+            }
+            commands.entity(entity).insert(Sized);
         }
     }
 }

@@ -19,6 +19,8 @@ path = "src/bin/mcp.rs"
 blockloom-core = { path = "../blockloom-core" }
 # Downloads export platforms the way the Hub does.
 blockloom-hub-state = { path = "../blockloom-hub-state" }
+# Detail packs are baked in the editor alone. A game only reads them.
+blockloom-geometry = { path = "../blockloom-geometry", features = ["bake"] }
 # Matching a graph to references happens in the editor alone.
 blockloom-worldgen = { path = "../blockloom-worldgen", features = ["fit"] }
 # Photos and scans become pieces of a scene in the editor alone.
@@ -48,6 +50,7 @@ gltf = {version="1.4.1",default-features=false,features=["utils","names"]}
 rodio = { version = "0.22", default-features = false, features = ["hound", "lewton", "claxon", "mp3"] }
 glam.workspace = true
 sha2.workspace = true
+rayon = "1.12"
 tempfile.workspace = true
 # The emulator's own screen and touch service (see `screen::grpc`): a
 # client only, no codegen, no TLS.

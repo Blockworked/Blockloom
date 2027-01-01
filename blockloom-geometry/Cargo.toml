@@ -20,3 +20,23 @@ rayon = { version = "1.12", optional = true }
 bevy_mikktspace = { version = "1.0", default-features = false, optional = true }
 libm = { version = "0.2", optional = true }
 
+
+[[test]]
+name = "bake"
+required-features = ["bake"]
+
+[[test]]
+name = "budget"
+required-features = ["bake"]
+
+[[test]]
+name = "gltf"
+required-features = ["bake"]
+
+[[test]]
+name = "hostile"
+required-features = ["bake"]
+
+[[example]]
+name = "speed"
+required-features = ["bake"]

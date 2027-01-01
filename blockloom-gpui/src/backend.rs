@@ -15,6 +15,7 @@ pub enum PanelReply {
     Machines(u64, Result<Value, String>),
     Captures(u64, Result<Value, String>),
     Creatures(u64, Result<Value, String>),
+    Detail(Result<Value, String>),
     Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
     Scene(u64, Result<Value, String>),
@@ -300,6 +301,19 @@ pub fn start(
                         } else {
                             PanelReply::Plugins(token, result)
                         });
+                    }
+                }
+                Ok((name, mut args)) if args.get("_detail").is_some() => {
+                    args.as_object_mut().map(|a| a.remove("_detail"));
+                    if name == "dense_models" {
+                        // It reads the head of every pack.
+                        let (worker, sent) = (backend.clone(), published.clone());
+                        std::thread::spawn(move || {
+                            let result = worker.dispatch(name, args);
+                            let _ = sent.send(PanelReply::Detail(result));
+                        });
+                    } else {
+                        panel = Some(PanelReply::Detail(backend.dispatch(name, args)));
                     }
                 }
                 Ok((name, mut args)) if args.get("_captures").is_some() => {

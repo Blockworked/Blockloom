@@ -1,0 +1,316 @@
+--- a/src/mesh/allocator.rs
++++ b/src/mesh/allocator.rs
+@@ -12,6 +12,7 @@
+ };
+ use bevy_log::warn;
+ use bevy_mesh::Indices;
++use bevy_platform::collections::HashSet;
+ use bevy_shape::{Aabb2d, BoundingVolume};
+ use glam::Vec4;
+ use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
+@@ -70,6 +71,22 @@
+ 
+     /// Additional buffer usages to add to any vertex or index buffers created.
+     pub extra_buffer_usages: BufferUsages,
++
++    /// Meshes that live in slabs of their own, under a limit of their own.
++    pub pool: MeshPool,
++}
++
++/// A set of meshes whose buffers are made at a fixed size and never grow, so
++/// that what they take on the GPU is known and bounded. A mesh there is no room
++/// for gets no allocation and doesn't draw.
++#[derive(Default)]
++pub struct MeshPool {
++    /// How big to make each slab, in bytes.
++    pub slab_size: u64,
++    /// The most all of the slabs may come to, in bytes.
++    pub limit: u64,
++    /// The meshes that go in them.
++    pub meshes: HashSet<AssetId<Mesh>>,
+ }
+ 
+ impl Default for MeshAllocatorSettings {
+@@ -77,6 +94,7 @@
+         MeshAllocatorSettings {
+             slab_allocator_settings: SlabAllocatorSettings::default(),
+             extra_buffer_usages: BufferUsages::empty(),
++            pool: MeshPool::default(),
+         }
+     }
+ }
+@@ -91,6 +109,7 @@
+     size: size_of::<MorphAttributes>() as u64,
+     elements_per_slot: 1,
+     buffer_usages: ElementClass::MorphTarget.buffer_usages(true),
++    pool_slab_size: 0,
+ };
+ 
+ /// The ID of a single slab.
+@@ -192,6 +211,9 @@
+     elements_per_slot: u32,
+ 
+     buffer_usages: BufferUsages,
++
++    /// How big the slabs of a [`MeshPool`] are, or 0 for meshes outside of one.
++    pool_slab_size: u64,
+ }
+ 
+ impl Plugin for MeshAllocatorPlugin {
+@@ -425,6 +447,8 @@
+         render_device: &RenderDevice,
+         render_queue: &RenderQueue,
+     ) {
++        let pool = &mesh_allocator_settings.pool;
++        self.slab_allocator.fixed_slab_limit = pool.limit;
+         let mut allocation_stage = self.slab_allocator.stage_allocation();
+ 
+         // Loop over each mesh that was extracted this frame.
+@@ -455,7 +479,12 @@
+ 
+             // Allocate vertex data. Note that we can only pack mesh vertex data
+             // together if the platform supports it.
+-            let vertex_element_layout = ElementLayout::vertex(mesh_vertex_buffer_layouts, mesh);
++            let pooled = pool.meshes.contains(mesh_id) && self.general_vertex_slabs_supported;
++            let pool_slab_size = if pooled { pool.slab_size } else { 0 };
++            let vertex_element_layout = ElementLayout {
++                pool_slab_size,
++                ..ElementLayout::vertex(mesh_vertex_buffer_layouts, mesh)
++            };
+             if self.general_vertex_slabs_supported {
+                 allocation_stage.allocate(
+                     &MeshAllocationKey::new(*mesh_id, ElementClass::Vertex),
+@@ -477,7 +506,10 @@
+                 allocation_stage.allocate(
+                     &MeshAllocationKey::new(*mesh_id, ElementClass::Index),
+                     index_buffer_data.len() as u64,
+-                    index_element_layout,
++                    ElementLayout {
++                        pool_slab_size,
++                        ..index_element_layout
++                    },
+                     mesh_allocator_settings,
+                 );
+             }
+@@ -504,8 +536,12 @@
+                 continue;
+             }
+             self.copy_mesh_metadata(mesh_id, mesh, render_device, render_queue);
+-            self.copy_mesh_vertex_data(mesh_id, mesh, render_device, render_queue);
+-            self.copy_mesh_index_data(mesh_id, mesh, render_device, render_queue);
++            if self.mesh_id_to_vertex_slab(mesh_id).is_some() {
++                self.copy_mesh_vertex_data(mesh_id, mesh, render_device, render_queue);
++            }
++            if self.mesh_id_to_index_slab(mesh_id).is_some() {
++                self.copy_mesh_index_data(mesh_id, mesh, render_device, render_queue);
++            }
+             #[cfg(feature = "morph")]
+             self.copy_mesh_morph_target_data(mesh_id, mesh, render_device, render_queue);
+         }
+@@ -676,6 +712,7 @@
+             // `COPY_BUFFER_ALIGNMENT`-byte (4-byte) boundaries.
+             elements_per_slot,
+             buffer_usages: class.buffer_usages(true),
++            pool_slab_size: 0,
+         }
+     }
+ 
+@@ -685,6 +722,7 @@
+             size: size_of::<MeshMetadata>() as u64,
+             elements_per_slot: 1,
+             buffer_usages: ElementClass::Metadata.buffer_usages(storage_buffers_are_usable),
++            pool_slab_size: 0,
+         }
+     }
+ 
+@@ -725,6 +763,10 @@
+     fn buffer_usages(&self) -> BufferUsages {
+         self.buffer_usages
+     }
++
++    fn fixed_slab_size(&self) -> Option<u64> {
++        (self.pool_slab_size > 0).then_some(self.pool_slab_size)
++    }
+ }
+ 
+ impl ElementClass {
+--- a/src/slab_allocator.rs
++++ b/src/slab_allocator.rs
+@@ -1,6 +1,6 @@
+ //! A general-purpose allocator that manages a set of GPU buffer slabs.
+ 
+-use alloc::borrow::Cow;
++use alloc::{borrow::Cow, sync::Arc};
+ use bevy_derive::{Deref, DerefMut};
+ use bevy_log::error;
+ use bevy_platform::collections::{hash_map::Entry, HashMap, HashSet};
+@@ -10,6 +10,7 @@
+     hash::{Hash, Hasher},
+     marker::PhantomData,
+     ops::Range,
++    sync::atomic::{AtomicU64, Ordering as AtomicOrdering},
+ };
+ use nonmax::NonMaxU32;
+ use offset_allocator::{Allocation, Allocator};
+@@ -78,6 +79,15 @@
+     /// Keys that were resident in a slab whose [`Buffer`] was replaced by growth since
+     /// [`Self::clear_displaced_keys`] was last called.
+     displaced_keys: Vec<I::Key>,
++
++    /// The most that slabs of a fixed size may come to, in bytes.
++    pub fixed_slab_limit: u64,
++    /// Bytes of fixed slabs, counted from before their buffers exist.
++    fixed_slab_bytes: u64,
++    /// Bytes of fixed slabs let go this frame.
++    fixed_slab_freed: u64,
++    /// Bytes of fixed slabs let go that the GPU may still be reading.
++    fixed_slab_retiring: Arc<AtomicU64>,
+ }
+ 
+ /// Describes the type of the data that a [`SlabAllocator`] will store.
+@@ -125,6 +135,13 @@
+     /// `BufferUsages::COPY_DST` and `BufferUsages::COPY_SRC` are always
+     /// included, regardless of what you specify here.
+     fn buffer_usages(&self) -> BufferUsages;
++
++    /// Slabs of this layout are made this many bytes big and never grow.
++    /// Together they stay under [`SlabAllocator::fixed_slab_limit`], and an
++    /// object there is no room for gets no allocation.
++    fn fixed_slab_size(&self) -> Option<u64> {
++        None
++    }
+ }
+ 
+ /// Internal helper methods for [`SlabItemLayout`]s.
+@@ -470,6 +487,7 @@
+         // elsewhere. Do this before growing anything, so that we never create a
+         // buffer for a slab we're about to throw away.
+         self.allocator.free_empty_slabs(self.empty_slabs.drain());
++        self.allocator.retire_fixed_slabs(render_queue);
+ 
+         for (slab_id, slab_to_grow) in self.slabs_to_reallocate.drain() {
+             // The slab may have been freed just above.
+@@ -601,6 +619,10 @@
+             slab_layouts: HashMap::default(),
+             extra_buffer_usages: BufferUsages::empty(),
+             displaced_keys: Vec::new(),
++            fixed_slab_limit: u64::MAX,
++            fixed_slab_bytes: 0,
++            fixed_slab_freed: 0,
++            fixed_slab_retiring: Arc::default(),
+         }
+     }
+ }
+@@ -677,6 +699,23 @@
+         let data_slot_count = data_element_count.div_ceil(layout.elements_per_slot());
+         let padding = data_slot_count * layout.elements_per_slot() - data_element_count;
+ 
++        if let Some(size) = layout.fixed_slab_size() {
++            let settings = SlabAllocatorSettings {
++                min_slab_size: size,
++                max_slab_size: size,
++                ..*settings
++            };
++            self.allocate_general(
++                key,
++                data_slot_count,
++                padding,
++                layout,
++                slabs_to_grow,
++                &settings,
++            );
++            return;
++        }
++
+         // If the data is too large for a slab, give it a slab of its own.
+         if data_slot_count as u64 * layout.slot_size()
+             >= settings.large_threshold.min(settings.max_slab_size)
+@@ -749,6 +788,18 @@
+ 
+         // If we still have no allocation, make a new slab.
+         if data_allocation.is_none() {
++            if layout.fixed_slab_size().is_some() {
++                let bytes = GeneralSlab::<I>::capacity(settings.max_slab_size, &layout, data_slot_count)
++                    as u64
++                    * layout.slot_size();
++                let held = self.fixed_slab_bytes
++                    + self.fixed_slab_freed
++                    + self.fixed_slab_retiring.load(AtomicOrdering::Acquire);
++                if held + bytes > self.fixed_slab_limit {
++                    return;
++                }
++                self.fixed_slab_bytes += bytes;
++            }
+             let new_slab_id = self.next_slab_id;
+             self.next_slab_id.id =
+                 NonMaxU32::new(self.next_slab_id.id.get() + 1).unwrap_or_default();
+@@ -972,10 +1023,38 @@
+                     slab_ids.remove(idx);
+                 }
+             });
+-            self.slabs.remove(&empty_slab);
++            if let Some(Slab::General(slab)) = self.slabs.remove(&empty_slab)
++                && slab.element_layout.fixed_slab_size().is_some()
++            {
++                let bytes = slab.current_slot_capacity as u64 * slab.element_layout.slot_size();
++                self.fixed_slab_bytes -= bytes;
++                self.fixed_slab_freed += bytes;
++            }
+         }
+     }
+ 
++    /// Keeps counting fixed slabs that were let go until the GPU is done with
++    /// everything it has been given so far.
++    fn retire_fixed_slabs(&mut self, render_queue: &RenderQueue) {
++        let bytes = core::mem::take(&mut self.fixed_slab_freed);
++        if bytes > 0 {
++            self.fixed_slab_retiring
++                .fetch_add(bytes, AtomicOrdering::AcqRel);
++            let retiring = self.fixed_slab_retiring.clone();
++            render_queue.on_submitted_work_done(move || {
++                retiring.fetch_sub(bytes, AtomicOrdering::AcqRel);
++            });
++        }
++    }
++
++    /// Bytes of fixed slabs that exist, the ones the GPU is still letting go
++    /// of among them.
++    pub fn fixed_slab_bytes(&self) -> u64 {
++        self.fixed_slab_bytes
++            + self.fixed_slab_freed
++            + self.fixed_slab_retiring.load(AtomicOrdering::Acquire)
++    }
++
+     /// Get the number of allocated slabs
+     pub fn slab_count(&self) -> usize {
+         self.slabs.len()
+@@ -1095,11 +1174,10 @@
+         data_slot_count: u32,
+         padding: u32,
+     ) -> GeneralSlab<I> {
+-        let initial_slab_slot_capacity = (settings.min_slab_size.div_ceil(layout.slot_size())
+-            as u32)
+-            .max(offset_allocator::ext::min_allocator_size(data_slot_count));
+-        let max_slab_slot_capacity = (settings.max_slab_size.div_ceil(layout.slot_size()) as u32)
+-            .max(offset_allocator::ext::min_allocator_size(data_slot_count));
++        let initial_slab_slot_capacity =
++            Self::capacity(settings.min_slab_size, &layout, data_slot_count);
++        let max_slab_slot_capacity =
++            Self::capacity(settings.max_slab_size, &layout, data_slot_count);
+ 
+         let mut new_slab = GeneralSlab {
+             allocator: Allocator::new(max_slab_slot_capacity),
+@@ -1125,6 +1203,13 @@
+         new_slab
+     }
+ 
++    /// How many slots a slab of `size` bytes has, when it must hold an object
++    /// of `data_slot_count`.
++    fn capacity(size: u64, layout: &I::Layout, data_slot_count: u32) -> u32 {
++        (size.div_ceil(layout.slot_size()) as u32)
++            .max(offset_allocator::ext::min_allocator_size(data_slot_count))
++    }
++
+     /// Checks to see if the size of this slab is at least `new_size_in_slots`
+     /// and grows the slab if it isn't.
+     ///

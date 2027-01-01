@@ -664,6 +664,8 @@ pub struct Engine {
     pub block_watch: blockloom_protocol::BlockWatch,
     /// What the editor looks at in the living world.
     pub living_watch: blockloom_protocol::LivingWatch,
+    /// What the editor's Detail panel wants to know and see.
+    pub detail_watch: blockloom_core::dense::view::Watch,
     /// The machine the editor has open, and its lines.
     pub machine_watch: blockloom_protocol::MachineWatch,
     /// The editor asked for a new living world.
@@ -825,6 +827,7 @@ impl Engine {
             play_origin: None,
             block_watch: Default::default(),
             living_watch: Default::default(),
+            detail_watch: Default::default(),
             machine_watch: Default::default(),
             living_restart: false,
             pending_scene: None,

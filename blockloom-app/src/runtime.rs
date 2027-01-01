@@ -76,6 +76,7 @@ pub(crate) struct RuntimeHandle {
     /// Which canvas it was last asked to report the blocks of.
     pub(crate) watching: blockloom_protocol::BlockWatch,
     pub(crate) watching_living: blockloom_protocol::LivingWatch,
+    pub(crate) watching_detail: blockloom_core::dense::view::Watch,
     pub(crate) watching_machine: blockloom_protocol::MachineWatch,
 }
 
@@ -260,6 +261,7 @@ impl RuntimeHandle {
             headset,
             watching: Default::default(),
             watching_living: Default::default(),
+            watching_detail: Default::default(),
             watching_machine: Default::default(),
         })
     }
@@ -295,6 +297,7 @@ impl RuntimeHandle {
             headset: false,
             watching: Default::default(),
             watching_living: Default::default(),
+            watching_detail: Default::default(),
             watching_machine: Default::default(),
         })
     }
@@ -498,6 +501,10 @@ impl Backend {
             RuntimeMessage::Blocks(report) => {
                 s.block_run.take_report(report);
                 self.app.publish_blocks(&mut s);
+                return;
+            }
+            RuntimeMessage::Detail(report) => {
+                s.detail_report = Some(report);
                 return;
             }
             RuntimeMessage::Stopped => {
@@ -721,6 +728,7 @@ impl Backend {
         s.preview_port = None;
         s.pointer_locked = false;
         s.ray_tracing = None;
+        s.detail_report = None;
         s.scene_camera = None;
         s.headset = None;
         self.app.send(Event::RuntimeClosed);
@@ -860,6 +868,7 @@ mod script_status_tests {
                 headset: false,
                 watching: Default::default(),
                 watching_living: Default::default(),
+                watching_detail: Default::default(),
                 watching_machine: Default::default(),
                 link: Link::Embedded {
                     incoming,
@@ -996,6 +1005,7 @@ mod block_run_tests {
                 headset: false,
                 watching: Default::default(),
                 watching_living: Default::default(),
+                watching_detail: Default::default(),
                 watching_machine: Default::default(),
                 link: Link::Embedded {
                     incoming,
@@ -1113,6 +1123,7 @@ mod editor_phase4_tests {
                 headset: false,
                 watching: Default::default(),
                 watching_living: Default::default(),
+                watching_detail: Default::default(),
                 watching_machine: Default::default(),
                 link: Link::Embedded {
                     incoming,

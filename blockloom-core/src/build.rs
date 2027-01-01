@@ -835,6 +835,9 @@ pub fn build(
     } else {
         false
     };
+    if !options.dedicated {
+        ship_dense(project, project_dir, &game)?;
+    }
     crate::captured::leaks(project_dir, &game)?;
 
     if !options.dedicated {
@@ -1004,6 +1007,7 @@ fn build_web(
     copy_plugins(plugins, &game)?;
     copy_plugin_data(plugins, project_dir, &game)?;
     copy_extras(extras, &game)?;
+    ship_dense(project, project_dir, &game)?;
     crate::captured::leaks(project_dir, &game)?;
 
     let mut paths = Vec::new();
@@ -1202,6 +1206,7 @@ fn build_android_with_config(
     copy_plugin_data(&options.plugins, project_dir, &game)?;
     copy_extras(&options.extras, &game)?;
     let scripts = android::modules::Modules::plan(project)?.stage(project_dir, &game)?;
+    ship_dense(project, project_dir, &game)?;
     crate::captured::leaks(project_dir, &game)?;
     let mut native_libs =
         android_native_libs(project, project_dir, target, runtime_so, options.fast)?;
@@ -1584,6 +1589,9 @@ fn android_build_fingerprint(
             .hash(&mut hasher);
     }
     hash_file_meta(&mut hasher, runtime_so);
+    serde_json::to_string(&crate::dense::Shelf::load(project_dir))
+        .unwrap_or_default()
+        .hash(&mut hasher);
     let scripts = android::modules::Modules::plan(project)?;
     for relative in scripts.native {
         let library = script::library_path_for(project_dir, relative, Some(target.triple));
@@ -2192,6 +2200,55 @@ fn bake_sky(project: &Project, project_dir: &Path, game: &Path) -> Result<bool, 
         baked_any = true;
     }
     Ok(baked_any)
+}
+
+/// Puts the packs of streamed models in the build, and leaves out a model file
+/// that nothing but its pack and its cooked collision was made from.
+fn ship_dense(project: &Project, project_dir: &Path, game: &Path) -> Result<usize, String> {
+    let index = crate::resources::ResourceIndex::load(project_dir);
+    let wanted: Vec<String> = (index.resources.iter())
+        .filter(|(_, entry)| entry.dense.as_ref().is_some_and(|spec| spec.on))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if wanted.is_empty() {
+        return Ok(0);
+    }
+    crate::build_control::step("Packing streamed models")?;
+    let document = serde_json::to_string(project).map_err(|e| e.to_string())?;
+    let mut drawn: Vec<&str> = Vec::new();
+    for actor in project.scenes.iter().flat_map(|scene| &scene.actors) {
+        if let Some(crate::scene::Visual::Model { path, .. }) = actor.visual() {
+            drawn.push(path);
+        }
+        for collider in actor.components.colliders() {
+            if let Some(
+                crate::physics::ColliderShape::TriangleMesh { mesh }
+                | crate::physics::ColliderShape::ConvexHull { mesh },
+            ) = collider.shape()
+            {
+                drawn.push(mesh);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    distribution::collect_files(game, &mut files)?;
+    // Scripts, prefabs and the like, which may name a file to read it.
+    let naming: Vec<String> = files
+        .iter()
+        .filter(|path| {
+            let kind = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            !path.ends_with(pack::pack_path(Path::new("")))
+                && !crate::dense::is_media(&kind.to_lowercase())
+        })
+        .filter_map(|path| std::fs::read(path).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect();
+    let used = |path: &str| {
+        let quoted = serde_json::to_string(path).unwrap_or_default();
+        document.matches(&quoted).count() > drawn.iter().filter(|p| **p == path).count()
+            || naming.iter().any(|text| text.contains(path))
+    };
+    crate::dense::ship(project_dir, game, &wanted, &used)
 }
 
 /// Copies the light probes' bakes, so a built game lights the way the

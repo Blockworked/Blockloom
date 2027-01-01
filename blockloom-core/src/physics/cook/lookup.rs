@@ -127,7 +127,16 @@ impl FolderCollision {
         let path = self.dir.join(mesh);
         let bytes = crate::vfs::read(&path).map_err(|e| format!("{mesh}: {e}"))?;
         let id = request_id(mesh, kind, settings);
-        let key = content_key(&[&bytes, id.as_bytes()]);
+        // A dense model edited in Studio collides where it is drawn.
+        let strokes = crate::dense::strokes(&self.dir, mesh);
+        let moved = match strokes.is_empty() {
+            true => Vec::new(),
+            false => serde_json::to_vec(&strokes).unwrap_or_default(),
+        };
+        let key = match moved.is_empty() {
+            true => content_key(&[&bytes, id.as_bytes()]),
+            false => content_key(&[&bytes, id.as_bytes(), &moved]),
+        };
         if let Some(hit) = self.memory.lock().unwrap().get(&key) {
             self.note(&id, &key, mesh, kind);
             return Ok(hit.clone());
@@ -141,7 +150,13 @@ impl FolderCollision {
             None => {
                 let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
                 let resolve = |name: &str| crate::vfs::read(&parent.join(name)).ok();
-                let raw = load_mesh(mesh, &bytes, &resolve).map_err(|e| e.to_string())?;
+                let mut raw = load_mesh(mesh, &bytes, &resolve).map_err(|e| e.to_string())?;
+                for stroke in &strokes {
+                    for v in &mut raw.positions {
+                        let to = stroke.moved(v.map(f64::from).into());
+                        *v = to.to_array().map(|v| v as f32);
+                    }
+                }
                 let cooked = raw
                     .cook(
                         kind,

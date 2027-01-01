@@ -65,6 +65,7 @@ pub mod creature;
 pub mod creature_kit;
 pub mod creature_motion;
 pub mod decals;
+pub mod dense;
 pub mod destruction;
 mod distribution;
 pub mod encounter;

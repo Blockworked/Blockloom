@@ -10,6 +10,7 @@ use crate::project::{Actor, Project};
 use crate::scene::{Mode, Visual};
 
 pub mod captured;
+pub mod coast;
 mod corridor_valley;
 pub mod gatehouse;
 pub mod lily_pad;
@@ -21,7 +22,7 @@ pub mod terrarium;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 27] = [
+pub const SAMPLES: [&str; 28] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -49,6 +50,7 @@ pub const SAMPLES: [&str; 27] = [
     "captured-workshop",
     "captured-outcrop",
     "terrarium",
+    "weathered-coast",
 ];
 
 /// The dimensions a sample can be made in.
@@ -57,7 +59,7 @@ pub fn modes(sample: &str) -> &'static [Mode] {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
         | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
         | "corridor-valley" | "sketched-valley" | "gatehouse" | "captured-workshop"
-        | "captured-outcrop" | "terrarium" => &[Mode::ThreeD],
+        | "captured-outcrop" | "terrarium" | "weathered-coast" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -98,6 +100,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "captured-workshop" => captured::workshop(name, mode),
         "captured-outcrop" => captured::outcrop(name, mode),
         "terrarium" => terrarium::build(name, mode),
+        "weathered-coast" => coast::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")
@@ -110,6 +113,7 @@ pub fn files(sample: &str) -> Vec<(String, Vec<u8>)> {
     let fixed: Vec<(&str, Vec<u8>)> = match sample {
         "corridor-valley" => return corridor_valley::files(),
         "sketched-valley" => return sketched_valley::files(),
+        "weathered-coast" => return coast::files(),
         "third-person" => vec![(FIGURE, crate::human::GLB.to_vec())],
         "vr-starter" => vec![
             (

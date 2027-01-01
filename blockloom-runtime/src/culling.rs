@@ -75,6 +75,14 @@ impl LodGroup {
         }
     }
 
+    /// Says how big it really is, once that is known.
+    pub fn set_radius(&mut self, radius: f32) {
+        if self.radius != radius {
+            self.radius = radius;
+            self.settled = (0, 0.0);
+        }
+    }
+
     pub fn level(mut self, min_screen: f32, mesh: Option<Handle<Mesh>>) -> Self {
         self.levels.push(LodLevel { min_screen, mesh });
         self.levels
@@ -519,11 +527,15 @@ pub fn configure_cameras(
     policy: Res<OcclusionPolicy>,
     cameras: Query<(Entity, Has<OcclusionCulling>, Has<NoCpuCulling>), With<WorldCamera>>,
     meshes: Query<(), With<Mesh3d>>,
+    dense: Query<(), With<crate::dense::DenseModel>>,
 ) {
     let count = meshes.iter().len();
+    // It tests against the last frame's depth, where the coarse side of a
+    // streamed piece hides the fine one that takes its place.
+    let swaps = !dense.is_empty();
     for (entity, occlusion, gpu_frustum) in &cameras {
         let mut camera = commands.entity(entity);
-        let want = gpu_occlusion_wanted(&policy, count, occlusion);
+        let want = !swaps && gpu_occlusion_wanted(&policy, count, occlusion);
         match (want, occlusion) {
             (true, false) => {
                 camera.insert(OcclusionCulling);

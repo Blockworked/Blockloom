@@ -59,6 +59,7 @@ pub mod corridors;
 mod culling;
 mod decals;
 mod decals_deferred;
+mod dense;
 mod destruction;
 mod dim2;
 mod dim3;
@@ -373,6 +374,10 @@ pub fn run_process() {
             #[cfg(not(target_os = "android"))]
             if args.get(1).is_some_and(|a| a == "--try-creature") {
                 std::process::exit(living::bodies::trial::main(&args));
+            }
+            #[cfg(not(target_os = "android"))]
+            if args.get(1).is_some_and(|a| a == "--try-detail") {
+                std::process::exit(dense::trial::main(&args));
             }
             if args.iter().any(|a| a == "--test") {
                 std::process::exit(playtest::main(&args));
@@ -779,6 +784,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         web_rays::register(app);
         batching::register(app);
         culling::register(app);
+        dense::register(app);
         probes::register(app);
         doorways3::camera::register(app);
         light_probes::register(app);
@@ -811,6 +817,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 // `ModelChild` with its own visibility: at mid range it draws
                 // decimated meshes, and far out it hides with the group so
                 // distant models shed draws like culled boxes.
+                model::size_models.after(VisibilitySystems::CalculateBounds),
                 model::sync_model_lod
                     .after(culling::select_lod)
                     .before(VisibilitySystems::CheckVisibility),
