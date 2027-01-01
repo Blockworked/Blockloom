@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 /// Runs `edit` on the open project; on success files an undo step (coalesced
 /// under `session` when given), saves and tells the editor. A failed edit
 /// changes nothing and files nothing.
-fn edit<R>(
+pub(super) fn edit<R>(
     state: &SharedState,
     app: &AppHandle,
     session: Option<String>,

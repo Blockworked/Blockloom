@@ -42,6 +42,7 @@ impl Problem {
             "worldgen" => "World generation",
             "machines" => "Machines",
             "captures" => "Captures",
+            "curved" => "Curved world",
             "scripts" => "Script",
             "blocks" => "Block",
             "imports" => "Import",

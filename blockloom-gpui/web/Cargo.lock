@@ -877,6 +877,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-corridor",
+ "blockloom-curved",
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
@@ -922,6 +923,13 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "blockloom-curved"
+version = "0.0.1"
+dependencies = [
+ "libm",
 ]
 
 [[package]]

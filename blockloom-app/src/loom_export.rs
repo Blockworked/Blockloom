@@ -168,6 +168,12 @@ pub fn web_copy(project: &Project, root: Option<&Path>) -> Result<Value, String>
         if let Err(reason) = web_navigation(&scene.world.navigation) {
             errors.push(format!("{name}: {reason}"));
         }
+        if scene.world.geometry.is_on() {
+            errors.push(format!(
+                "{name}: curved worlds need the desktop player: set its Geometry to Off before exporting to Loom"
+            ));
+            expected["geometry"] = doc["world"]["geometry"].clone();
+        }
         if scene.world.soundscape.score.is_some() {
             errors.push(format!(
                 "{name}: adaptive scores need desktop Play: clear the score before exporting to Loom"

@@ -456,6 +456,9 @@ impl Panel {
                     "world generation worldgen procedural terrain land seed noise graph biome"
                 }
                 "Machine" => "door gate lift elevator lever switch button puzzle mechanism",
+                "Needle" => "curved world compass carry direction hyperbolic sphere",
+                "SpaceMover" => "player fly swim walk curved hyperbolic spherical space camera",
+                "SpaceProp" => "carry pick up drop throw float curved hyperbolic spherical space",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
                 "Render" => "visible visibility layer",
@@ -706,6 +709,15 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Machine" => {
             "Join doors, lifts, levers and other actors into one thing that works together."
         }
+        "Needle" => {
+            "Something to carry on a free pivot, so it keeps its direction. On curved ground the way it is carried turns it. Needs a scene whose Geometry is on."
+        }
+        "SpaceMover" => {
+            "Flies or walks through a scene whose whole space curves, with a size that bumps and slides, and a camera. Needs Geometry with What curves set to Space."
+        }
+        "SpaceProp" => {
+            "Drifts, spins and bounces in a scene whose whole space curves, and can be picked up. Carried, it keeps its direction, so the way taken turns it."
+        }
         "Captured" => {
             "Remembers which capture the actors under it came from, so a new look at the place brings them up to date."
         }
@@ -805,6 +817,9 @@ impl Panel {
                 "Corridor" => "route",
                 "Worldgen" => "mountain",
                 "Machine" => "cog",
+                "Needle" => "compass",
+                "SpaceMover" => "move-3d",
+                "SpaceProp" => "hand",
                 "Captured" => "camera",
                 _ => "box",
             };

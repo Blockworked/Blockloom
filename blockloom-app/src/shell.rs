@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|long-orchard|drowned-observatory",
                 required: false,
             },
             ArgSpec {
@@ -2710,6 +2710,172 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &["try_machine"],
         summary: "Play the shortest way through a machine in a world of its own, with real physics and someone who walks it. Changes nothing.",
         args: &[A],
+    },
+    CommandSpec {
+        name: "open-space",
+        cmd: "open_space",
+        aliases: &["open_space"],
+        summary: "Makes the open 3D scene fill hyperbolic, spherical or flat space, the same in every direction: sets its geometry, turns its player into a SpaceMover who flies, and what fell into SpaceProps.",
+        args: &[
+            ArgSpec {
+                name: "curve",
+                ty: "Hyperbolic | Spherical | Flat",
+                required: true,
+            },
+            ArgSpec {
+                name: "radius",
+                ty: "metres: smaller curves more (default 12)",
+                required: false,
+            },
+            ArgSpec {
+                name: "edge",
+                ty: "metres from the middle the space goes (default twice the radius)",
+                required: false,
+            },
+            ArgSpec {
+                name: "sight",
+                ty: "metres anyone sees (default four times the radius)",
+                required: false,
+            },
+            ArgSpec {
+                name: "walks",
+                ty: "true for a player who walks instead of flying",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-room",
+        cmd: "add_room",
+        aliases: &["add_room"],
+        summary: "Six walls round a room in a scene that fills curved space, sized so they meet there, with ways through any of them, floor and ceiling too.",
+        args: &[
+            ArgSpec {
+                name: "size",
+                ty: "[across, up, along] metres inside",
+                required: true,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "{position: [x, y, z], rotation: [x, y, z]} as a Place has them, or {from: actor, offset: [right, up, ahead]} (default: the middle)",
+                required: false,
+            },
+            ArgSpec {
+                name: "walls",
+                ty: "{right | left | ceiling | floor | back | front: {is: closed | gone} or {is: opening, size: [wide, high], at: [right, up]}}",
+                required: false,
+            },
+            ArgSpec {
+                name: "thick",
+                ty: "metres (default 0.2)",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "text",
+                required: false,
+            },
+            ArgSpec {
+                name: "dress",
+                ty: "{color: #rrggbb, material: a surface material}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-hall",
+        cmd: "add_hall",
+        aliases: &["add_hall"],
+        summary: "Four walls round the straight way from one spot to another in curved space, open at both ends.",
+        args: &[
+            ArgSpec {
+                name: "from",
+                ty: "{position: [x, y, z], rotation: [x, y, z]} as a Place has them, or {from: actor, offset: [right, up, ahead]}",
+                required: true,
+            },
+            ArgSpec {
+                name: "to",
+                ty: "the same",
+                required: true,
+            },
+            ArgSpec {
+                name: "inside",
+                ty: "[across, up] metres",
+                required: true,
+            },
+            ArgSpec {
+                name: "trim",
+                ty: "[at the start, at the end] metres to stop short",
+                required: false,
+            },
+            ArgSpec {
+                name: "thick",
+                ty: "metres (default 0.2)",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "text",
+                required: false,
+            },
+            ArgSpec {
+                name: "dress",
+                ty: "{color: #rrggbb, material: a surface material}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-traveller",
+        cmd: "add_traveller",
+        aliases: &["add_traveller"],
+        summary: "Somebody who goes through curved space: a player who flies or walks, or an actor blocks steer. Adds the input actions they need.",
+        args: &[
+            ArgSpec {
+                name: "at",
+                ty: "{position: [x, y, z], rotation: [x, y, z]} as a Place has them, or {from: actor, offset: [right, up, ahead]} (default: the middle)",
+                required: false,
+            },
+            ArgSpec {
+                name: "mover",
+                ty: "SpaceMover fields to change",
+                required: false,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "text",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "measure-space",
+        cmd: "measure_space",
+        aliases: &["measure_space"],
+        summary: "The straight way from actor to actor in curved space, each leg in metres and directions, and how something carried along them all ends up turned. Changes nothing.",
+        args: &[ArgSpec {
+            name: "stops",
+            ty: "[actor name or id, ...] in order",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "measure-walk",
+        cmd: "measure_walk",
+        aliases: &["measure_walk"],
+        summary: "How long a walk over the open scene's curved ground is and how far it turns a carried needle, going straight from stop to stop. End where you began for a loop. Changes nothing.",
+        args: &[
+            ArgSpec {
+                name: "stops",
+                ty: "[actor name or id, or [x, z], ...]",
+                required: true,
+            },
+            ArgSpec {
+                name: "start",
+                ty: "number: the bearing it points at first (default: a needle's at the first stop, or 0)",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "create-corridor",

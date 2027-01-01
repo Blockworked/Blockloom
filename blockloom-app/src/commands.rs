@@ -55,6 +55,7 @@ pub(crate) mod captures;
 mod cloth;
 pub(crate) mod coedit;
 pub(crate) mod corridors;
+pub(crate) mod curved;
 pub(crate) mod cutscenes;
 pub(crate) mod environments;
 pub(crate) mod layout;
