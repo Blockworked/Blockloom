@@ -8,6 +8,7 @@ members = [
     "blockloom-core",
     "blockloom-capture",
     "blockloom-corridor",
+    "blockloom-geometry",
     "blockloom-worldgen",
     "blockloom-ui",
     "blockloom-protocol",
@@ -45,6 +46,7 @@ default-members = [
     "blockloom-core",
     "blockloom-capture",
     "blockloom-corridor",
+    "blockloom-geometry",
     "blockloom-worldgen",
     "blockloom-ui",
     "blockloom-protocol",
@@ -122,6 +124,10 @@ opt-level = 3
 
 # The same goes for working a capture out.
 [profile.dev.package.blockloom-capture]
+opt-level = 3
+
+# And for baking a dense model.
+[profile.dev.package.blockloom-geometry]
 opt-level = 3
 
 # Reuse compiled work across the editor's release edit-run cycle.

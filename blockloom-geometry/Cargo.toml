@@ -1,0 +1,22 @@
+[package]
+name = "blockloom-geometry"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Dense models cut into clusters at many levels of detail: the baker, the pack file, the legal cuts through it and the book-keeping that keeps them inside a memory budget. No engine, no files, wasm-safe."
+
+[features]
+# The baker and the glTF reader. A player only reads packs.
+bake = ["dep:rayon", "dep:base64", "dep:bevy_mikktspace", "dep:libm"]
+
+[dependencies]
+flate2.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64 = { workspace = true, optional = true }
+rayon = { version = "1.12", optional = true }
+bevy_mikktspace = { version = "1.0", default-features = false, optional = true }
+libm = { version = "0.2", optional = true }
+

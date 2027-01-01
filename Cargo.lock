@@ -3030,6 +3030,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-geometry"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "bevy_mikktspace",
+ "flate2",
+ "glam 0.32.1",
+ "libm",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "blockloom-hub"
 version = "0.0.1"
 dependencies = [
