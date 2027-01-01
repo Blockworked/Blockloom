@@ -46,3 +46,6 @@ plans/
 # Local wrangler cache and generated script IDE scaffolds
 .wrangler/
 **/.blockloom/ide/
+
+# What an open example project keeps for itself
+examples/*/.blockloom/

@@ -59,6 +59,7 @@ pub(crate) mod corridors;
 pub(crate) mod creature_kit;
 pub(crate) mod creatures;
 pub(crate) mod cutscenes;
+pub(crate) mod ecology;
 pub(crate) mod environments;
 pub(crate) mod layout;
 pub(crate) mod machines;
@@ -3436,6 +3437,11 @@ pub(crate) fn set_actor_component(
     let Some(actor) = s.project_mut().and_then(|p| p.actor_mut(&actor_id)) else {
         return Err("That actor isn't in this scene: pick one from the actor list".to_string());
     };
+    if let ActorComponent::Terrain { terrain } = &mut component
+        && let Some(before) = actor.components.terrain()
+    {
+        terrain.follow_renames(before);
+    }
     let result = rename_or_replace(&mut actor.components, &name, component);
     auto_save(&mut s);
     sync_runtime(&mut s);
@@ -8704,12 +8710,14 @@ pub(crate) fn add_autotile(
 
 // ─── Terrain ───────────────────────────────────────────────────────────────
 
+const NO_PROJECT: &str = "No project is open: open or create one on the Dashboard";
+
 fn terrain_of(
     s: &AppState,
     actor_id: &str,
 ) -> Result<blockloom_core::terrain::TerrainSpec, String> {
     s.project()
-        .ok_or("No project is open: open or create one on the Dashboard")?
+        .ok_or(NO_PROJECT)?
         .actor(actor_id)
         .ok_or("That actor isn't in this scene: pick one from the actor list")?
         .components

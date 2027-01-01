@@ -82,6 +82,13 @@ impl LodGroup {
         self
     }
 
+    /// Culled until its level is first picked, so whoever fills it in hears
+    /// of that one too.
+    pub fn unseen(mut self) -> Self {
+        self.current = None;
+        self
+    }
+
     // Read by content that hooks in; nothing in the runtime does yet.
     #[allow(dead_code)]
     pub fn levels(&self) -> &[LodLevel] {

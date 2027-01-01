@@ -184,6 +184,11 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             .map(|(severity, line)| Problem::new("machines", severity, line)),
     );
     out.extend(
+        super::ecology::troubles(project)
+            .into_iter()
+            .map(|line| Problem::new("terrain", "warning", line)),
+    );
+    out.extend(
         super::creatures::troubles(project, s.project_dir())
             .into_iter()
             .map(|(severity, line)| Problem::new("creatures", severity, line)),

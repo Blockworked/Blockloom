@@ -165,6 +165,13 @@ finite materials, and holds the recipe of everybody who was born, so editing a
 family never changes who is alive. A project without creatures is saved, sent
 and packed as before.
 
+Protocol 58 carries the scene view's Probe tool and the spot it marks, for
+terrains with [ecology rules](ecology.md). Rebuild the editor and player
+together. A terrain without rules or masks is saved, placed and drawn as
+before. The save and pack versions stay as they were: a built game ships the
+player it was built with, and an older player reading such a project ignores
+the rules and grows every layer everywhere.
+
 LAN schema 14 tells a guest the solid of every part besides its look. It covers games
 without creatures too, because every actor's entry has the new field. Schema 13
 and 14 refuse each other when they connect, so rebuild the host and every guest. A family

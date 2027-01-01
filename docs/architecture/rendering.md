@@ -335,6 +335,10 @@ the world camera's final MSAA. `--check` holds each entry to its GPU
 class's `BUDGETS`.
 Summaries go to `tests/perf/<label>/`, one folder per machine.
 
+`BLOCKLOOM_FILM=<folder>` films a run instead (`film.rs`): each frame stands
+for one slice of time and is saved as a numbered picture, so the film is the
+same on a slow machine. Its other variables are described in that file.
+
 For a diagnostic run set `BLOCKLOOM_PROFILE_MESHES` to a new writable
 file alongside the profile. Each JSON line gives the frame and fixed
 timing, camera, draw and fixed motor poses, collider counts, plugin

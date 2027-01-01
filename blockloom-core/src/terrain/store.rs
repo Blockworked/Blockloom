@@ -486,6 +486,7 @@ pub fn names(spec: &super::TerrainSpec) -> impl Iterator<Item = &str> {
             .iter()
             .flat_map(|s| [s.density_map.as_str(), s.placed.as_str()]),
     )
+    .chain(spec.ecology.masks.iter().map(|m| m.map.as_str()))
     .filter(|name| !name.is_empty() && !name.starts_with(INLINE_PREFIX))
 }
 

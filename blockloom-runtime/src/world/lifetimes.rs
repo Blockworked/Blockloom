@@ -556,6 +556,11 @@ pub(crate) fn respawnable(
             return None;
         }
         for actor in &scene.actors {
+            if let (Some(before), Some(after)) = (&actor.before, &actor.after)
+                && crate::terrain::in_place(before, after)
+            {
+                continue;
+            }
             let sides = [&actor.before, &actor.after];
             if sides
                 .iter()

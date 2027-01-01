@@ -73,6 +73,8 @@ pub mod embed;
 mod encounters;
 mod engine;
 mod environment;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+mod film;
 mod finish;
 mod fog;
 mod fx;
@@ -549,6 +551,10 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
                 Last,
                 profile::sample.after(performance::publish_update_split),
             );
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    if let Some(film) = film::Film::from_env() {
+        film.install(app);
     }
     // The simulation first: its resources and the engine, which the
     // presentation systems below reach as a `NonSend` too.

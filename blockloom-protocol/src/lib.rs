@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 57;
+pub const PROTOCOL_VERSION: u32 = 58;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -306,6 +306,9 @@ pub enum EditorMessage {
     WatchLiving(LivingWatch),
     /// The machine the editor's Machines panel shows, and what to draw of it.
     WatchMachine(MachineWatch),
+    /// The spot of a terrain the editor is explaining, marked in the scene
+    /// view.
+    MarkTerrain(TerrainMark),
     /// Puts the save's living world aside and begins a new one.
     RestartLiving,
     /// Points the scene view's camera at the selected actor.
@@ -371,6 +374,20 @@ pub struct MachineWatch {
     pub machine: Option<String>,
     /// Drawn in the scene view while the game is stopped.
     pub strokes: Vec<blockloom_core::machine::draw::Stroke>,
+}
+
+/// A spot of a terrain and what its rules measured it to. Without an actor
+/// nothing is drawn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerrainMark {
+    pub actor: Option<String>,
+    /// In the terrain's own frame, as everything here.
+    pub spot: [f32; 3],
+    /// Whether something stands there.
+    pub full: bool,
+    /// The edges rules measured to, as X and Z.
+    pub to: Vec<[f32; 2]>,
 }
 
 /// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
@@ -599,6 +616,11 @@ pub enum RuntimeMessage {
         actor: String,
         stroke: blockloom_core::terrain::sculpt::Stroke,
     },
+    /// The Probe tool picked a spot of a terrain, as X and Z in its frame.
+    TerrainProbed {
+        actor: String,
+        at: [f32; 2],
+    },
     /// A tile stroke ended in the scene view, which has already drawn it:
     /// the brush and each cell-to-cell segment it ran, in order. The editor
     /// runs the same segments on the saved map.
@@ -717,6 +739,8 @@ pub enum SceneTool {
     /// Paint, erase, fill or pick on the selected tilemap with
     /// `SceneView::tile_brush`.
     Tiles,
+    /// Pick a spot of the selected terrain to hear why things grow there.
+    Probe,
     /// A tool a plugin added: a click casts through its module, see
     /// `SceneView::plugin_tool`.
     Plugin,

@@ -1964,6 +1964,19 @@ impl Backend {
                 arg(&args, "actorId")?,
                 arg(&args, "erosion").unwrap_or_default(),
             )?),
+            "ecology_report" => to_json(commands::ecology::report(state, arg(&args, "actorId")?)?),
+            "explain_terrain" => to_json(commands::ecology::explain(
+                state,
+                arg(&args, "actorId")?,
+                arg(&args, "at")?,
+                arg(&args, "layer").unwrap_or_default(),
+            )?),
+            "edit_ecology" => to_json(commands::ecology::edit(
+                state,
+                app,
+                arg(&args, "actorId")?,
+                arg(&args, "edit")?,
+            )?),
             "set_preview_enabled" => to_json(commands::set_preview_enabled(
                 state,
                 app,

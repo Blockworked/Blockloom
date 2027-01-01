@@ -278,6 +278,7 @@ mod tests {
                 watch_blocks: false,
                 living_watch: Default::default(),
                 machines: Default::default(),
+                ecology: Default::default(),
                 captures: Default::default(),
                 captures_moved: 0,
                 creatures: Default::default(),

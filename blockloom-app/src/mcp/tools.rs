@@ -780,6 +780,8 @@ const EDIT_COMMANDS: &[&str] = &[
     "bake-corridor",
     "discard-corridor-edit",
     "corridor-report",
+    "ecology-report",
+    "explain-terrain",
     "use-corridor-profile",
     "save-corridor-profile",
     "apply-corridor-profile",
@@ -932,6 +934,7 @@ const EDIT_COMMANDS: &[&str] = &[
     "paint-terrain",
     "import-terrain-heightmap",
     "erode-terrain",
+    "edit-ecology",
 ];
 
 fn command_allowed(name: &str) -> bool {

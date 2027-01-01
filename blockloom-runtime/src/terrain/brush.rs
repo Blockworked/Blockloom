@@ -140,6 +140,7 @@ pub fn paint(
             holes: geometry.holes.clone(),
             grass: built.grass_maps.clone(),
             scatter: built.scatter_maps.clone(),
+            masks: built.masks.clone(),
         },
         weights: built.weights.as_ref().clone(),
         surface: geometry.surface.clone(),
@@ -336,8 +337,9 @@ fn predict(
         splat: grids.splat,
         grass: grids.grass,
         scatter: grids.scatter,
+        masks: grids.masks,
         spots: built.spots.clone(),
     };
-    let predicted = paint_from(&spec, geometry, maps, &built.avoid);
+    let predicted = paint_from(&spec, geometry, maps, built.nearby());
     Some((spec, predicted))
 }

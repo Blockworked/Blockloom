@@ -176,7 +176,7 @@ fn follow(app: &mut App, player: &str, spots: &[Vec3], ground: impl Fn(Vec3) -> 
 
 #[test]
 fn a_world_nobody_looks_at_has_the_same_ground_and_trunks() {
-    use crate::terrain::{Geometry, TerrainCollider, paint};
+    use crate::terrain::{Geometry, Nearby, TerrainCollider, paint};
     use bevy_rapier3d::prelude as rp;
     let (dir, mut project) = project("unseen");
     let tree = ScatterLayer {
@@ -196,7 +196,7 @@ fn a_world_nobody_looks_at_has_the_same_ground_and_trunks() {
     terrain.scatter = vec![tree, bush];
     let terrain = terrain.clone();
     let geometry = std::sync::Arc::new(Geometry::build(Some(&dir), &terrain));
-    let drawn = paint(Some(&dir), &terrain, geometry, &[]).scatter;
+    let drawn = paint(Some(&dir), &terrain, geometry, Nearby::Actors(Vec::new())).scatter;
     assert!(drawn[0].len() > 50, "{}", drawn[0].len());
 
     let mut app = headless(engine(&dir, &project), Mode::ThreeD, true);
@@ -225,6 +225,63 @@ fn a_world_nobody_looks_at_has_the_same_ground_and_trunks() {
     assert_eq!(solids(&mut app), (1, 1));
     change(&mut app, &|t| t.collision = false);
     assert_eq!(solids(&mut app), (0, 0));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A server and a built game have to agree with the editor on every trunk, so
+/// all three grow rules from the same saved document.
+#[test]
+fn rules_grow_the_same_trunks_in_a_game_nobody_looks_at_and_in_a_pack() {
+    use bevy_rapier3d::prelude as rp;
+    use blockloom_core::pack::GamePack;
+    use blockloom_core::terrain::ecology::stands::Land;
+    use blockloom_core::terrain::ecology::{Around, EcologyRule, RulePreset, Stands};
+    let (dir, mut project) = project("rules");
+    let rocks = ScatterLayer {
+        name: "Rocks".into(),
+        spacing: 11.0,
+        collide: true,
+        seed: 5,
+        ..ScatterLayer::default()
+    };
+    let trees = ScatterLayer {
+        name: "Trees".into(),
+        spacing: 4.0,
+        seed: 6,
+        rules: vec![EcologyRule::preset(RulePreset::Shelter, "Rocks")],
+        ..rocks.clone()
+    };
+    let land = project.actor_mut("land").unwrap();
+    land.components.remove("Worldgen");
+    let Some(ActorComponent::Terrain { terrain }) = land.components.get_mut("Terrain") else {
+        unreachable!()
+    };
+    terrain.scatter = vec![rocks, trees];
+    let spec = terrain.clone();
+    let around = Around::of(&project.actors, "land", Some(&dir));
+    let stands = Stands::grow(&Land::load(Some(&dir), &spec, around).site(), None);
+    let full = |layer: usize| stands.scatter[layer].iter().filter(|p| !p.instances.is_empty());
+    let patches = full(0).count() + full(1).count();
+    assert!(full(1).count() > 3, "{}", full(1).count());
+
+    let count = |project: &Project| {
+        let mut app = headless(engine(&dir, project), Mode::ThreeD, true);
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        let root = world.non_send::<Engine>().entities["land"];
+        let mut all = world.query::<(&ChildOf, &rp::Collider)>();
+        let hung = all.iter(world).filter(|(of, _)| of.parent() == root);
+        // A compound's shapes: one for every trunk of its patch.
+        hung.filter_map(|(_, solid)| Some(solid.as_compound()?.shapes().count()))
+            .fold((0, 0), |(bodies, trunks), n| (bodies + 1, trunks + n))
+    };
+    let trunks = stands.instances(0).count() + stands.instances(1).count();
+    assert_eq!(count(&project), (patches, trunks));
+
+    let pack = serde_json::to_string(&GamePack::new(project.clone())).unwrap();
+    let pack: GamePack = serde_json::from_str(&pack).unwrap();
+    assert_eq!(count(&pack.project), (patches, trunks));
     std::fs::remove_dir_all(dir).ok();
 }
 

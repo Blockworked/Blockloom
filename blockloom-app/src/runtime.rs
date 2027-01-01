@@ -573,6 +573,9 @@ impl Backend {
                     s.push_log(LogLine::error("Blockloom".to_string(), message));
                 }
             }
+            RuntimeMessage::TerrainProbed { actor, at } => {
+                crate::commands::ecology::probed(&mut s, actor, at);
+            }
             RuntimeMessage::TileStroke {
                 actor,
                 brush,

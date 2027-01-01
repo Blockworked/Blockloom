@@ -787,8 +787,8 @@ fn press(
     let flat = matches!(lens, Lens::Flat { .. });
     match button {
         0 if alt && !flat => editor.nav = Some(Nav::Orbit),
-        // The Brush tool on a terrain paints rather than picks.
-        0 if editor.view.tool == SceneTool::Brush
+        // The Brush and Probe tools on a terrain work it rather than pick.
+        0 if matches!(editor.view.tool, SceneTool::Brush | SceneTool::Probe)
             && editor
                 .selected
                 .as_deref()
@@ -1310,7 +1310,7 @@ fn gizmo_hovered(
                 }
             }
         }
-        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin => return None,
+        SceneTool::Brush | SceneTool::Probe | SceneTool::Tiles | SceneTool::Plugin => return None,
         SceneTool::Rotate => {
             for &axis in offered(lens, false) {
                 let points: Option<Vec<Vec2>> = ring_points(&frame, axis)
@@ -2186,7 +2186,7 @@ pub fn draw(
                 tint(Handle::Free, Color::WHITE),
             );
         }
-        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin => {}
+        SceneTool::Brush | SceneTool::Probe | SceneTool::Tiles | SceneTool::Plugin => {}
         SceneTool::Rotate => {
             for &axis in offered(&lens, false) {
                 handles.linestrip(

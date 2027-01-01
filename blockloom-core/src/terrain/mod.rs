@@ -9,12 +9,14 @@
 //! - [`store`] keeps grids as content-addressed tiles, so an undo step is just
 //!   an older manifest name and a stroke only writes the tiles it touched.
 //! - [`sculpt`] is the brushes and erosion, [`mesh`] the chunked LOD meshes,
-//!   [`scatter`] where grass blades and trees stand.
+//!   [`scatter`] where grass blades and trees stand, [`ecology`] what they
+//!   make of each other, of paths, water and wind.
 //!
 //! Samples run along X by column and Z by row, row 0 at the north (-Z) edge,
 //! which is how a heightmap image reads with north up.
 
 use blockloom_schema_derive::Schema;
+pub mod ecology;
 pub mod mesh;
 pub mod scatter;
 pub mod sculpt;
@@ -23,6 +25,7 @@ pub mod store;
 use crate::material::SurfaceDetail;
 use serde::{Deserialize, Serialize};
 
+pub use ecology::{Ecology, EcologyMask, EcologyRule};
 pub use scatter::{GrassLayer, ScatterLayer, ScatterShape};
 
 /// Paint layers per terrain: one RGBA weight texel holds them all.
@@ -58,6 +61,9 @@ pub struct TerrainSpec {
     pub texturing: SurfaceDetail,
     pub grass: Vec<GrassLayer>,
     pub scatter: Vec<ScatterLayer>,
+    /// What the layers' rules share.
+    #[serde(skip_serializing_if = "Ecology::is_default")]
+    pub ecology: Ecology,
 }
 
 impl Default for TerrainSpec {
@@ -75,6 +81,7 @@ impl Default for TerrainSpec {
             texturing: SurfaceDetail::default(),
             grass: Vec::new(),
             scatter: Vec::new(),
+            ecology: Ecology::default(),
         }
     }
 }
@@ -104,6 +111,7 @@ impl TerrainSpec {
         for scatter in &mut self.scatter {
             scatter.normalize(self.layers.len());
         }
+        ecology::normalize(self);
     }
 
     pub fn shape(&self) -> Shape {

@@ -748,7 +748,7 @@ save's name without writing it.
 
 `sculpt.rs` is every edit: a `Brush` (raise, lower, smooth, flatten, noise,
 terrace, paint, erase) on a `BrushTarget` (heights, a layer, holes, a grass
-or scatter density map), a `Stroke` of stamps applied to an `Editable`, and
+or scatter density map, an ecology mask), a `Stroke` of stamps applied to an `Editable`, and
 `Erosion` (thermal or droplet hydraulic). The editor applies strokes
 (`paint_terrain`, or the scene view's `TerrainStroke`), imports heightmaps
 through `pipeline::load_heightmap` and erodes, each as one undo step.
@@ -769,8 +769,9 @@ blades (`scatter::grass_blades`) merged into one mesh per cell, bent by the
 trees and rocks once per build (`scatter::scatter_instances`: density,
 clumping noise, slope, altitude and actor-avoidance filters, tint and scale
 jitter); each instance is a holder `LodGroup` with a child per level (LOD0,
-LOD1, crossed-quad billboard), procedural shapes or glTF parts drawn
-instanced, and an optional trunk collider.
+LOD1, crossed-quad billboard or a far model of its own), procedural shapes or
+glTF parts drawn instanced, and an optional trunk collider. A layer with a
+`length` lies down along its model's X: it collides as a capsule.
 
 The scene view's Brush tool (`SceneTool::Brush`, `brush.rs`) stamps onto a
 working copy and redraws touched chunks, weights and the surface map in
@@ -778,6 +779,54 @@ place; on release it sends the stroke and files the predicted result in the
 cache under the spec the editor will send back, so the reload doesn't flash.
 `EditorMessage::PreviewErosion` shows an erosion filter without saving it.
 Triangle, chunk and instance counts reach the profiler as `terrain/*`.
+
+### Ecology
+
+Scatter and grass layers can carry `rules` (`terrain/ecology.rs`,
+`EcologyRule`): what a layer does near another layer's things, a named actor,
+a corridor, paint, a mask, the shore, a height over the water, or where the
+land upwind shelters it. `TerrainSpec::ecology` holds what they share: the
+prevailing wind, the switch for all of them, and the masks, which are painted
+like density maps and can keep ground clear. The order is fixed:
+
+1. Layers run first to last, all scatter and then all grass. A rule may only
+   look at scatter layers above its own, so nothing waits on itself. Names
+   find them; a `*` at the end takes every layer that starts so.
+2. A spot's chance starts as it always did: density, clumping, paint, density
+   map. The layer's rules then run top to bottom, each on what the one above
+   left.
+3. Holes, keep-clear masks, slope, altitude and actors' footprints have the
+   last word.
+
+Every spot keeps the place, size and roll its seed always gave it
+(`scatter::grown`, `scatter::blade`), so a rule only ever adds or takes away.
+A terrain without rules or masks (`TerrainSpec::has_ecology`) goes the old
+way, saves the same bytes and is drawn by the same code.
+
+`survey.rs` measures: footprints as capsules in buckets (`Near`), exact
+distance fields from paint and the waterline, and shelter. `Around::of` reads
+the scene's actors, corridors and water from the document, never from a
+running world, so a game that moves a boulder moves no tree. `stands.rs`
+places 32 m patches (`Stands::grow`). Each patch is kept under a sum of
+everything its rules could read within their reach (64 m at most), so an edit
+places again only patches whose sum it changed, in any order, with the same
+answer as growing all of it. `Stands::explain` runs the nearest spot again
+with a trace of every step.
+
+`patches.rs` draws those patches round the eye, nearest first, and takes them
+down past their cull distance. An instance holds only the level on show.
+Solids are one compound body a patch, there from the start, also in a server.
+An edit to layers, paint, masks or actors that leaves the ground alone is
+taken in place (`soft`, `renew_built`; `lifetimes.rs` then respawns nothing):
+patches and grass cells whose sum held stay as they are, and the others stay
+up until what replaces them is ready.
+
+The Ecology panel (`blockloom-gpui/src/ecology.rs`) edits it through
+`edit_ecology`, reads `ecology_report`, and asks `explain_terrain` about the
+spot its Probe tool picks (`SceneTool::Probe`, `RuntimeMessage::TerrainProbed`,
+`EditorMessage::MarkTerrain`). `examples/coastal-trail` is a worked example,
+written by `blockloom-core/examples/coastal_trail.rs`;
+`blockloom-core/examples/ecology_bench.rs` times it.
 
 ## Cloud layers
 

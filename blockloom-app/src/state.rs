@@ -134,6 +134,8 @@ pub(crate) struct AppState {
     /// The machine the Machines panel has open, and what was worked out for
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
+    /// The terrain last looked into, and the spot the Probe tool picked.
+    pub(crate) ecology: crate::commands::ecology::Bench,
     /// The capture that was last worked out.
     pub(crate) captures: crate::commands::captures::Shared,
     /// Goes up with every change of a capture's document.
@@ -556,6 +558,8 @@ pub(crate) struct StateDto {
     pub(crate) sync: SyncDto,
     /// The Tiles tool's last pick.
     pub(crate) picked_tile: Option<PickedTile>,
+    /// The Probe tool's last pick on a terrain.
+    pub(crate) terrain_probe: Option<crate::commands::ecology::Probe>,
     /// Where the scene view's camera stands, while a cutscene is open.
     pub(crate) scene_camera: Option<blockloom_protocol::SceneCamera>,
     /// Installed plugins, the ones that failed to load and the records that
@@ -716,6 +720,7 @@ pub(crate) fn state_dto_with(s: &AppState, project: Option<serde_json::Value>) -
             .map(|c| c.status()),
         sync: sync_dto(s),
         picked_tile: s.picked_tile.clone(),
+        terrain_probe: s.ecology.probe().cloned(),
         scene_camera: s.runtime.as_ref().and(s.scene_camera),
         plugins: crate::commands::plugins::summary(s),
     }

@@ -4,7 +4,8 @@
 //! and only under active streaming cells, built on `CellTasks`. Scatter is
 //! placed once per build: each instance is an entity with a `LodGroup`
 //! whose levels show its LOD0, LOD1 or billboard parts, so a model made of
-//! several meshes swaps as one.
+//! several meshes swaps as one. A terrain with ecology rules draws its
+//! scatter in patches instead (see [`super::patches`]).
 
 use super::material::{self, GrassMaterial};
 use super::{Built, TerrainJobs, Terrained};
@@ -22,16 +23,16 @@ use blockloom_core::material::hex_to_linear;
 use blockloom_core::terrain::scatter::{Instance, grass_blades, grass_mesh};
 use blockloom_core::terrain::store::Grid;
 use blockloom_core::terrain::{ScatterLayer, ScatterShape, TerrainSpec};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Metres a side of one grass cell.
 pub const GRASS_CELL: f32 = 32.0;
 /// Most blades one cell builds.
 const BLADES_PER_CELL: usize = 60_000;
 /// The field of view scatter distances are measured against.
-const REFERENCE_FOV: f32 = std::f32::consts::FRAC_PI_4;
+pub(super) const REFERENCE_FOV: f32 = std::f32::consts::FRAC_PI_4;
 
 /// Actor, grass layer, cell X and Z.
 pub type GrassKey = (String, u32, i32, i32);
@@ -90,6 +91,9 @@ pub fn stream_grass(
         let local_eye = affine.inverse().transform_point3(eye);
         let shape = built.geometry.shape;
         let half = [shape.size[0] * 0.5, shape.size[1] * 0.5];
+        let stands = built.stands.as_deref();
+        let sum =
+            |key: &GrassKey| stands.map_or(0, |s| s.grass_sum(key.1 as usize, [key.2, key.3]));
         let mut wanted = HashSet::new();
         for (layer, grass) in terrained.spec.grass.iter().enumerate() {
             let distance = grass.cull_distance
@@ -146,6 +150,28 @@ pub fn stream_grass(
                 Some(GrassSlot::Loading) => jobs.grass.cancel(&mut cells, &key),
                 _ => {}
             }
+            terrained.grass_sums.remove(&key);
+            if let Some(old) = terrained.outgrown.remove(&key) {
+                commands.entity(old).try_despawn();
+            }
+        }
+        // What an edit outdated stays on show until what replaces it lands.
+        if stands.is_some() {
+            let old = terrained.grass_sums.iter();
+            let old: Vec<GrassKey> = old
+                .filter(|(key, was)| sum(key) != **was)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in old {
+                terrained.grass_sums.remove(&key);
+                match terrained.grass_cells.remove(&key) {
+                    Some(GrassSlot::Drawn(entity)) => {
+                        terrained.outgrown.insert(key, entity);
+                    }
+                    Some(GrassSlot::Loading) => jobs.grass.cancel(&mut cells, &key),
+                    _ => {}
+                }
+            }
         }
         for key in wanted {
             if terrained.grass_cells.contains_key(&key) {
@@ -165,6 +191,9 @@ pub fn stream_grass(
             terrained
                 .grass_cells
                 .insert(key.clone(), GrassSlot::Loading);
+            if stands.is_some() {
+                terrained.grass_sums.insert(key.clone(), sum(&key));
+            }
             jobs.grass.spawn(&mut cells, key, world_cell, move || {
                 grass_cell(&built, &grass, layer as usize, min, max)
             });
@@ -186,7 +215,8 @@ fn grass_cell(
         .get(layer)
         .and_then(Option::as_ref)
         .and_then(Grid::mask);
-    let blades = grass_blades(&ground, grass, map, min, max, BLADES_PER_CELL);
+    let rules = built.stands.as_ref().and_then(|s| s.grass_rules(layer));
+    let blades = grass_blades(&ground, grass, rules, map, min, max, BLADES_PER_CELL);
     if blades.is_empty() {
         return None;
     }
@@ -238,6 +268,9 @@ pub fn land_grass(
             ),
             _ => GrassSlot::Empty,
         };
+        if let Some(old) = terrained.outgrown.remove(&key) {
+            commands.entity(old).try_despawn();
+        }
         terrained.grass_cells.insert(key, slot);
     }
 }
@@ -245,7 +278,7 @@ pub fn land_grass(
 // ─── Scatter ───────────────────────────────────────────────────────────────
 
 /// What each level of a scatter instance shows.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Part {
     Near,
     Far,
@@ -253,7 +286,7 @@ pub enum Part {
 }
 
 /// A scattered tree or rock: its parts by level.
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct ScatterInstance {
     pub levels: Vec<Part>,
     pub parts: Vec<(Part, Entity)>,
@@ -267,22 +300,39 @@ pub struct PendingModel {
     tint: f32,
 }
 
-/// What an instance of a layer collides as, and how far over its foot.
-fn solid(layer: &ScatterLayer) -> (rp::Collider, Vec3) {
-    let r = layer.radius.max(0.05);
-    let half = shape_height(layer.shape) * 0.5;
+/// What an instance of a layer collides as at a scale, and how far over its
+/// foot.
+fn solid(layer: &ScatterLayer, scale: f32) -> (rp::Collider, Vec3) {
+    let r = layer.radius.max(0.05) * scale;
+    let half = shape_height(layer.shape) * 0.5 * scale;
     let rock = layer.shape == ScatterShape::Rock;
-    let solid = if rock && layer.model.is_empty() {
+    let solid = if layer.length > 0.0 {
+        let reach = (layer.length * 0.5 * scale - r).max(0.0);
+        rp::Collider::capsule(Vec3::X * -reach, Vec3::X * reach, r)
+    } else if rock && layer.model.is_empty() {
         rp::Collider::ball(r)
     } else {
         rp::Collider::cylinder(half, r)
     };
-    (solid, Vec3::Y * if rock { r * 0.5 } else { half })
+    let lift = match (layer.length > 0.0, rock) {
+        (true, _) => r,
+        (_, true) => r * 0.5,
+        _ => half,
+    };
+    (solid, Vec3::Y * lift)
+}
+
+/// An instance's solid and where it lies, as one of many in a body.
+pub(super) fn solid_at(layer: &ScatterLayer, instance: &Instance) -> (Vec3, Quat, rp::Collider) {
+    let (solid, lift) = solid(layer, instance.scale);
+    let turn = Quat::from_array(instance.rotation);
+    let at = Vec3::from(instance.position) + turn * lift;
+    (at, turn, solid)
 }
 
 /// An instance as its solid alone, for a world nobody looks at.
 pub fn trunk(layer: &ScatterLayer, instance: &Instance) -> impl Bundle + use<> {
-    let (solid, lift) = solid(layer);
+    let (solid, lift) = solid(layer, 1.0);
     let at = Transform::from_translation(Vec3::from(instance.position))
         .with_rotation(Quat::from_array(instance.rotation))
         .with_scale(Vec3::splat(instance.scale));
@@ -311,15 +361,129 @@ pub fn spawn_scatter(
         if instances.is_empty() {
             continue;
         }
+        let look = Look::of(world, layer, dir);
+        for instance in instances {
+            let transform = Transform::from_translation(Vec3::from(instance.position))
+                .with_rotation(Quat::from_array(instance.rotation))
+                .with_scale(Vec3::splat(instance.scale));
+            let holder = world
+                .spawn((
+                    transform,
+                    Visibility::default(),
+                    look.group.clone(),
+                    ChildOf(root),
+                ))
+                .id();
+            let record = InstanceRecord {
+                tint: Vec4::new(instance.tint, instance.tint, instance.tint, 1.0),
+                ..InstanceRecord::IDENTITY
+            };
+            let mut parts = Vec::new();
+            for (part, source) in &look.sources {
+                let visibility = if look.order.first() == Some(part) {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                let entity = world
+                    .spawn((Transform::default(), visibility, ChildOf(holder)))
+                    .id();
+                match source {
+                    Source::Mesh(part) => {
+                        world.entity_mut(entity).insert(Mesh3d(part.mesh.clone()));
+                        let base = Some(part.base.clone());
+                        attach_instanced(world, entity, part.key.clone(), base, record);
+                    }
+                    Source::Model { gltf, key } => {
+                        world.entity_mut(entity).insert(PendingModel {
+                            gltf: gltf.clone(),
+                            key: key.clone(),
+                            tint: instance.tint,
+                        });
+                    }
+                }
+                parts.push((*part, entity));
+            }
+            if layer.collide {
+                let (solid, lift) = solid(layer, 1.0);
+                let lift = Transform::from_translation(lift);
+                world.spawn((rp::RigidBody::Fixed, solid, lift, ChildOf(holder)));
+            }
+            world.entity_mut(holder).insert(ScatterInstance {
+                levels: look.order.clone(),
+                parts,
+            });
+            spawned.push(holder);
+            count += 1;
+        }
+    }
+    (spawned, count)
+}
+
+/// One mesh of a level, and the material it wears.
+#[derive(Clone)]
+pub(super) struct ModelPart {
+    pub mesh: Handle<Mesh>,
+    pub transform: Transform,
+    /// What its material is shared under.
+    pub key: String,
+    pub base: StandardMaterial,
+}
+
+enum Source {
+    Mesh(Box<ModelPart>),
+    Model { gltf: Handle<Gltf>, key: String },
+}
+
+/// What a layer's instances draw as, level by level.
+pub(super) struct Look {
+    /// What it was made from.
+    worn: [String; 4],
+    distances: [f32; 3],
+    sources: Vec<(Part, Source)>,
+    pub group: LodGroup,
+    /// What each level of the group shows.
+    pub order: Vec<Part>,
+    /// Models taken apart, once they have loaded.
+    ready: Mutex<HashMap<Part, Arc<Vec<ModelPart>>>>,
+}
+
+impl Look {
+    fn made_from(layer: &ScatterLayer) -> ([String; 4], [f32; 3]) {
+        (
+            [
+                layer.model.clone(),
+                layer.model_lod1.clone(),
+                layer.billboard.clone(),
+                format!("{:?}{}", layer.shape, layer.color),
+            ],
+            [
+                layer.lod1_distance,
+                layer.billboard_distance,
+                layer.cull_distance,
+            ],
+        )
+    }
+
+    /// Whether a layer would look no different.
+    pub fn fits(&self, layer: &ScatterLayer) -> bool {
+        let (worn, distances) = Self::made_from(layer);
+        self.worn == worn && self.distances == distances
+    }
+
+    pub fn of(world: &mut World, layer: &ScatterLayer, dir: Option<&Path>) -> Look {
+        let (worn, distances) = Self::made_from(layer);
         let height = shape_height(layer.shape);
         let radius = height.max(1.0) * 0.6;
-        let near = level_parts(world, layer, dir, Part::Near);
-        let far = level_parts(world, layer, dir, Part::Far);
-        let billboard = billboard_part(world, layer, dir, height);
+        let mut sources = vec![
+            (Part::Near, level_parts(world, layer, dir, Part::Near)),
+            (Part::Far, level_parts(world, layer, dir, Part::Far)),
+        ];
         let screen = |distance: f32| radius / (distance.max(0.01) * (REFERENCE_FOV * 0.5).tan());
         let mut levels = vec![(screen(layer.lod1_distance), Part::Near)];
-        match &billboard {
-            Some(_) => {
+        match billboard_part(world, layer, dir, height) {
+            Some(billboard) => {
+                sources.push((Part::Billboard, billboard));
                 levels.push((screen(layer.billboard_distance), Part::Far));
                 levels.push((screen(layer.cull_distance), Part::Billboard));
             }
@@ -330,92 +494,79 @@ pub fn spawn_scatter(
         for (min_screen, _) in &levels {
             group = group.level(*min_screen, None);
         }
-        let order: Vec<Part> = levels.iter().map(|(_, part)| *part).collect();
-        for instance in instances {
-            let transform = Transform::from_translation(Vec3::from(instance.position))
-                .with_rotation(Quat::from_array(instance.rotation))
-                .with_scale(Vec3::splat(instance.scale));
-            let holder = world
-                .spawn((
-                    transform,
-                    Visibility::default(),
-                    group.clone(),
-                    ChildOf(root),
-                ))
-                .id();
-            let record = InstanceRecord {
-                tint: Vec4::new(instance.tint, instance.tint, instance.tint, 1.0),
-                ..InstanceRecord::IDENTITY
-            };
-            let mut parts = Vec::new();
-            for (part, source) in [(Part::Near, &near), (Part::Far, &far)] {
-                let visibility = if order.first() == Some(&part) {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
-                let entity = world
-                    .spawn((Transform::default(), visibility, ChildOf(holder)))
-                    .id();
-                match source {
-                    Source::Mesh { mesh, key, base } => {
-                        world.entity_mut(entity).insert(Mesh3d(mesh.clone()));
-                        attach_instanced(
-                            world,
-                            entity,
-                            key.clone(),
-                            Some((**base).clone()),
-                            record,
-                        );
-                    }
-                    Source::Model { gltf, key } => {
-                        world.entity_mut(entity).insert(PendingModel {
-                            gltf: gltf.clone(),
-                            key: key.clone(),
-                            tint: instance.tint,
-                        });
-                    }
-                }
-                parts.push((part, entity));
-            }
-            if let Some((mesh, key, base)) = &billboard {
-                let entity = world
-                    .spawn((
-                        Mesh3d(mesh.clone()),
-                        Transform::default(),
-                        Visibility::Hidden,
-                        ChildOf(holder),
-                    ))
-                    .id();
-                attach_instanced(world, entity, key.clone(), Some(base.clone()), record);
-                parts.push((Part::Billboard, entity));
-            }
-            if layer.collide {
-                let (solid, lift) = solid(layer);
-                let lift = Transform::from_translation(lift);
-                world.spawn((rp::RigidBody::Fixed, solid, lift, ChildOf(holder)));
-            }
-            world.entity_mut(holder).insert(ScatterInstance {
-                levels: order.clone(),
-                parts,
-            });
-            spawned.push(holder);
-            count += 1;
+        Look {
+            worn,
+            distances,
+            sources,
+            group,
+            order: levels.iter().map(|(_, part)| *part).collect(),
+            ready: Mutex::default(),
         }
     }
-    (spawned, count)
+
+    /// The meshes of a level, or `None` while its model loads.
+    pub fn parts(&self, world: &World, part: Part) -> Option<Arc<Vec<ModelPart>>> {
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(parts) = ready.get(&part) {
+            return Some(parts.clone());
+        }
+        let source = self.sources.iter().find(|(own, _)| *own == part);
+        let parts = match source.map(|(_, source)| source) {
+            None => Vec::new(),
+            Some(Source::Mesh(part)) => vec![(**part).clone()],
+            Some(Source::Model { gltf, key }) => {
+                let assets = world.resource::<AssetServer>();
+                if assets.load_state(gltf).is_failed() {
+                    Vec::new()
+                } else if assets.is_loaded_with_dependencies(gltf) {
+                    model_parts(
+                        world.resource::<Assets<Gltf>>().get(gltf)?,
+                        world.resource(),
+                        world.resource(),
+                        world.resource(),
+                        key,
+                    )
+                } else {
+                    return None;
+                }
+            }
+        };
+        let parts = Arc::new(parts);
+        ready.insert(part, parts.clone());
+        Some(parts)
+    }
 }
 
-enum Source {
-    Mesh {
-        mesh: Handle<Mesh>,
-        key: String,
-        base: Box<StandardMaterial>,
-    },
-    Model {
-        gltf: Handle<Gltf>,
-        key: String,
-    },
+/// A model's meshes. Nodes draw at their own transforms, so a nested
+/// hierarchy flattens.
+fn model_parts(
+    gltf: &Gltf,
+    nodes: &Assets<GltfNode>,
+    meshes: &Assets<GltfMesh>,
+    materials: &Assets<bevy::gltf::GltfMaterial>,
+    key: &str,
+) -> Vec<ModelPart> {
+    let mut out = Vec::new();
+    for (n, node) in gltf.nodes.iter().filter_map(|h| nodes.get(h)).enumerate() {
+        let Some(mesh) = node.mesh.as_ref().and_then(|h| meshes.get(h)) else {
+            continue;
+        };
+        for (p, primitive) in mesh.primitives.iter().enumerate() {
+            let base = primitive
+                .material
+                .as_ref()
+                .and_then(|h| materials.get(h))
+                .map(bevy::pbr::gltf::standard_material_from_gltf_material)
+                .unwrap_or_default();
+            out.push(ModelPart {
+                mesh: primitive.mesh.clone(),
+                transform: node.transform,
+                key: format!("{key}:{n}:{p}"),
+                base,
+            });
+        }
+    }
+    out
 }
 
 /// A level's parts: the layer's model (or its lighter one far away), or a
@@ -426,38 +577,49 @@ fn level_parts(world: &mut World, layer: &ScatterLayer, dir: Option<&Path>, part
         _ => &layer.model,
     };
     if !file.is_empty() {
-        let path = crate::world::asset_path(dir, file);
-        let gltf = world.resource::<AssetServer>().load::<Gltf>(path.clone());
-        return Source::Model {
-            gltf,
-            key: format!("scatter-model:{}", path.display()),
-        };
+        return model_source(world, dir, file);
     }
     let detail = if part == Part::Near { 1.0 } else { 0.45 };
     let mesh =
         world
             .resource_mut::<Assets<Mesh>>()
             .add(shape_mesh(layer.shape, &layer.color, detail));
-    Source::Mesh {
+    Source::Mesh(Box::new(ModelPart {
         mesh,
+        transform: Transform::default(),
         key: "scatter-shape".to_string(),
-        base: Box::new(StandardMaterial {
+        base: StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 0.85,
             ..default()
-        }),
+        },
+    }))
+}
+
+fn model_source(world: &World, dir: Option<&Path>, file: &str) -> Source {
+    let path = crate::world::asset_path(dir, file);
+    let gltf = world.resource::<AssetServer>().load::<Gltf>(path.clone());
+    Source::Model {
+        gltf,
+        key: format!("scatter-model:{}", path.display()),
     }
 }
 
-/// Crossed quads showing the layer's billboard image.
+/// The layer's far model, or crossed quads showing its image.
 fn billboard_part(
     world: &mut World,
     layer: &ScatterLayer,
     dir: Option<&Path>,
     height: f32,
-) -> Option<(Handle<Mesh>, String, StandardMaterial)> {
+) -> Option<Source> {
     if layer.billboard.is_empty() {
         return None;
+    }
+    let kind = Path::new(&layer.billboard)
+        .extension()?
+        .to_ascii_lowercase();
+    if kind == "glb" || kind == "gltf" {
+        return Some(model_source(world, dir, &layer.billboard));
     }
     let path = crate::world::asset_path(dir, &layer.billboard);
     let texture = world.resource::<AssetServer>().load::<Image>(path.clone());
@@ -465,10 +627,11 @@ fn billboard_part(
     let mesh = world
         .resource_mut::<Assets<Mesh>>()
         .add(crossed_quads(height * 0.75, height));
-    Some((
+    Some(Source::Mesh(Box::new(ModelPart {
         mesh,
-        format!("scatter-billboard:{}:{}", path.display(), layer.color),
-        StandardMaterial {
+        transform: Transform::default(),
+        key: format!("scatter-billboard:{}:{}", path.display(), layer.color),
+        base: StandardMaterial {
             base_color: tint,
             base_color_texture: Some(texture),
             alpha_mode: AlphaMode::Mask(0.5),
@@ -477,7 +640,7 @@ fn billboard_part(
             perceptual_roughness: 0.9,
             ..default()
         },
-    ))
+    })))
 }
 
 /// Shows the parts of whichever level an instance moved to.
@@ -508,7 +671,6 @@ pub fn swap_levels(
 }
 
 /// Fills part holders with a model's meshes once the file has loaded.
-/// Nodes draw at their own transforms, so a nested hierarchy flattens.
 pub fn attach_models(
     mut commands: Commands,
     assets: Res<AssetServer>,
@@ -533,29 +695,13 @@ pub fn attach_models(
             tint: Vec4::new(model.tint, model.tint, model.tint, 1.0),
             ..InstanceRecord::IDENTITY
         };
-        for (n, node) in gltf.nodes.iter().filter_map(|h| nodes.get(h)).enumerate() {
-            let Some(mesh) = node.mesh.as_ref().and_then(|h| gltf_meshes.get(h)) else {
-                continue;
-            };
-            for (p, primitive) in mesh.primitives.iter().enumerate() {
-                let base = primitive
-                    .material
-                    .as_ref()
-                    .and_then(|h| materials.get(h))
-                    .map(bevy::pbr::gltf::standard_material_from_gltf_material)
-                    .unwrap_or_default();
-                let key = format!("{}:{n}:{p}", model.key);
-                let child = commands
-                    .spawn((
-                        Mesh3d(primitive.mesh.clone()),
-                        node.transform,
-                        ChildOf(entity),
-                    ))
-                    .id();
-                commands.queue(move |world: &mut World| {
-                    attach_instanced(world, child, key, Some(base), record);
-                });
-            }
+        for part in model_parts(gltf, &nodes, &gltf_meshes, &materials, &model.key) {
+            let child = commands
+                .spawn((Mesh3d(part.mesh), part.transform, ChildOf(entity)))
+                .id();
+            commands.queue(move |world: &mut World| {
+                attach_instanced(world, child, part.key, Some(part.base), record);
+            });
         }
         commands.entity(entity).remove::<PendingModel>();
     }

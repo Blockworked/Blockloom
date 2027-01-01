@@ -52,6 +52,10 @@ pub enum BrushTarget {
     Scatter {
         layer: u8,
     },
+    /// A mask rules ask about, by index.
+    Mask {
+        layer: u8,
+    },
 }
 
 /// A brush's settings. Distances are metres.
@@ -372,6 +376,7 @@ pub struct Editable {
     pub holes: Option<Grid>,
     pub grass: Vec<Option<Grid>>,
     pub scatter: Vec<Option<Grid>>,
+    pub masks: Vec<Option<Grid>>,
 }
 
 impl Editable {
@@ -391,6 +396,12 @@ impl Editable {
                 .scatter
                 .iter()
                 .map(|s| grid_for(project, &s.density_map, side))
+                .collect(),
+            masks: spec
+                .ecology
+                .masks
+                .iter()
+                .map(|m| grid_for(project, &m.map, side))
                 .collect(),
         }
     }
@@ -430,6 +441,14 @@ impl Editable {
                     stroke,
                 )
             }
+            // Painted nowhere until somebody paints it.
+            BrushTarget::Mask { layer } => apply_mask(
+                self.masks
+                    .get_mut(layer as usize)?
+                    .get_or_insert_with(|| Grid::new(GridKind::Mask8, side)),
+                shape,
+                stroke,
+            ),
         }
     }
 
@@ -441,6 +460,7 @@ impl Editable {
             BrushTarget::Holes => self.holes.clone(),
             BrushTarget::Grass { layer } => self.grass.get(layer as usize)?.clone(),
             BrushTarget::Scatter { layer } => self.scatter.get(layer as usize)?.clone(),
+            BrushTarget::Mask { layer } => self.masks.get(layer as usize)?.clone(),
         }
     }
 }
@@ -459,6 +479,11 @@ pub fn set_target(spec: &mut super::TerrainSpec, target: BrushTarget, name: Stri
         BrushTarget::Scatter { layer } => {
             if let Some(scatter) = spec.scatter.get_mut(layer as usize) {
                 scatter.density_map = name;
+            }
+        }
+        BrushTarget::Mask { layer } => {
+            if let Some(mask) = spec.ecology.masks.get_mut(layer as usize) {
+                mask.map = name;
             }
         }
     }

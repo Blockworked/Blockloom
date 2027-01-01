@@ -10,6 +10,8 @@
 
 pub mod brush;
 pub mod material;
+pub mod patches;
+pub mod probe;
 pub mod vegetation;
 
 use crate::culling::LodGroup;
@@ -20,6 +22,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
+use blockloom_core::terrain::ecology::stands::{Site, Stands};
+use blockloom_core::terrain::ecology::survey::Around;
 use blockloom_core::terrain::mesh::{
     ChunkBounds, ChunkLayout, TerrainMesh, chunk_bounds, chunk_errors, chunk_mesh,
     collider_heights, lod_thresholds, skirt_depth,
@@ -43,8 +47,10 @@ pub fn register(app: &mut App) {
         .init_resource::<TerrainJobs>()
         .init_resource::<TerrainIndex>()
         .init_resource::<TerrainStats>()
+        .init_resource::<Surroundings>()
         .init_resource::<brush::LiveStroke>()
         .add_observer(vegetation::swap_levels)
+        .add_observer(patches::swap_level)
         .add_systems(
             Update,
             (
@@ -52,10 +58,13 @@ pub fn register(app: &mut App) {
                 land_terrains,
                 preview_erosion,
                 brush::paint,
+                probe::probe,
                 stream_chunks,
+                patches::stream_patches,
                 vegetation::stream_grass,
                 vegetation::land_grass,
                 vegetation::attach_models,
+                patches::show_waiting,
                 material::build_layer_arrays,
                 material::follow_rotation,
                 count_stats,
@@ -211,6 +220,24 @@ pub struct Built {
     pub scatter: Vec<Vec<Instance>>,
     /// Other actors' footprints, as scatter kept clear of them.
     pub avoid: Vec<Avoid>,
+    pub masks: Vec<Option<Grid>>,
+    /// What a terrain with ecology rules grew, patch by patch, in place of
+    /// `scatter`, and what it was grown round.
+    pub stands: Option<Arc<Stands>>,
+    pub around: Option<Arc<Around>>,
+}
+
+impl Built {
+    /// What the next build of this terrain grows round.
+    pub fn nearby(self: &Arc<Self>) -> Nearby {
+        match &self.around {
+            Some(around) => Nearby::Rules {
+                around: around.clone(),
+                before: Some(self.clone()),
+            },
+            None => Nearby::Actors(self.avoid.clone()),
+        }
+    }
 }
 
 /// Finished builds by what they were built from, so a rebuild that changed
@@ -219,6 +246,9 @@ pub struct Built {
 pub struct TerrainCache {
     built: HashMap<u64, Arc<Built>>,
     geometry: HashMap<u64, Arc<Geometry>>,
+    /// The last build of each terrain with rules, by actor: the next one
+    /// keeps its patches nothing changed for.
+    latest: HashMap<String, Arc<Built>>,
 }
 
 impl TerrainCache {
@@ -233,8 +263,66 @@ impl TerrainCache {
     pub fn predict(&mut self, dir: Option<&Path>, spec: &TerrainSpec, built: Built) {
         self.geometry
             .insert(geometry_key(dir, spec), built.geometry.clone());
-        self.built.insert(full_key(dir, spec), Arc::new(built));
+        let key = full_key(dir, spec, built.around.as_deref());
+        self.built.insert(key, Arc::new(built));
     }
+}
+
+/// What lies round each terrain with rules, read from the document again
+/// whenever that changes.
+#[derive(Resource, Default)]
+pub struct Surroundings {
+    document: u64,
+    around: HashMap<String, Arc<Around>>,
+}
+
+impl Surroundings {
+    fn of(&mut self, engine: &Engine, id: &str) -> Arc<Around> {
+        if self.document != engine.document {
+            self.document = engine.document;
+            self.around.clear();
+        }
+        let made = || {
+            let dir = engine.project_dir.as_deref();
+            Arc::new(Around::of(&engine.project.actors, id, dir))
+        };
+        self.around
+            .entry(id.to_string())
+            .or_insert_with(made)
+            .clone()
+    }
+}
+
+/// Whether an edit turned one terrain's layers, paint or rules into
+/// another's and left its ground alone, so a drawn one can take it in place.
+pub(crate) fn soft(before: &TerrainSpec, after: &TerrainSpec) -> bool {
+    let bare = |spec: &TerrainSpec| TerrainSpec {
+        splat: String::new(),
+        grass: Vec::new(),
+        scatter: Vec::new(),
+        ecology: Default::default(),
+        ..spec.clone()
+    };
+    before.has_ecology() && after.has_ecology() && bare(before) == bare(after)
+}
+
+/// Whether an actor's edit is one its terrain takes in place.
+pub(crate) fn in_place(
+    before: &blockloom_core::project::Actor,
+    after: &blockloom_core::project::Actor,
+) -> bool {
+    let (Some(was), Some(now)) = (before.components.terrain(), after.components.terrain()) else {
+        return false;
+    };
+    if !soft(was, now) {
+        return false;
+    }
+    let mut same = before.clone();
+    same.components
+        .insert(blockloom_core::components::ActorComponent::Terrain {
+            terrain: now.clone(),
+        });
+    same == *after
 }
 
 fn geometry_key(dir: Option<&Path>, spec: &TerrainSpec) -> u64 {
@@ -252,12 +340,15 @@ fn geometry_key(dir: Option<&Path>, spec: &TerrainSpec) -> u64 {
     hasher.finish()
 }
 
-fn full_key(dir: Option<&Path>, spec: &TerrainSpec) -> u64 {
+fn full_key(dir: Option<&Path>, spec: &TerrainSpec, around: Option<&Around>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     dir.hash(&mut hasher);
     serde_json::to_string(spec)
         .unwrap_or_default()
         .hash(&mut hasher);
+    if let Some(around) = around {
+        around.key().hash(&mut hasher);
+    }
     hasher.finish()
 }
 
@@ -301,11 +392,43 @@ pub struct Terrained {
     pub parts: Vec<Entity>,
     pub material: Handle<material::TerrainMaterial>,
     pub grass_cells: HashMap<vegetation::GrassKey, vegetation::GrassSlot>,
+    /// What each of them grew from, where rules decide that.
+    pub grass_sums: HashMap<vegetation::GrassKey, u64>,
+    /// Grass an edit outdated, on show until what replaces it lands.
+    pub outgrown: HashMap<vegetation::GrassKey, Entity>,
     pub grass_materials: Vec<Handle<material::GrassMaterial>>,
+    /// What grows by rules, where the terrain has any.
+    pub patches: patches::Patches,
+    /// An edit on its way in place of `spec`, under its key.
+    pub next: Option<(u64, TerrainSpec)>,
     pub triangles: usize,
     pub instances: usize,
     /// Whether streaming has counted the cells active when it landed.
     pub seeded: bool,
+}
+
+impl Terrained {
+    /// One with nothing hanging off it yet.
+    fn fresh(spec: TerrainSpec, key: u64) -> Self {
+        Self {
+            spec,
+            key,
+            built: None,
+            chunks: Vec::new(),
+            fine: HashMap::new(),
+            parts: Vec::new(),
+            material: Handle::default(),
+            grass_cells: HashMap::new(),
+            grass_sums: HashMap::new(),
+            outgrown: HashMap::new(),
+            grass_materials: Vec::new(),
+            patches: patches::Patches::default(),
+            next: None,
+            triangles: 0,
+            instances: 0,
+            seeded: false,
+        }
+    }
 }
 
 /// One chunk of a terrain's ground.
@@ -389,7 +512,13 @@ pub(crate) fn mount_grounds(
         let shape = spec.shape();
         let ground = ground_bundle(root, shape, &field, holes.as_ref());
         let mut parts = vec![commands.spawn(ground).id()];
-        if spec.scatter.iter().any(|layer| layer.collide) {
+        if spec.scatter.iter().any(|layer| layer.collide) && spec.has_ecology() {
+            let around = Around::of(&engine.project.actors, &id.0, dir);
+            let built = paint_ecology(dir, &spec, &field, holes.as_ref(), &around);
+            for (_, solid) in patches::solids(&spec, &built) {
+                parts.push(commands.spawn((solid, ChildOf(root))).id());
+            }
+        } else if spec.scatter.iter().any(|layer| layer.collide) {
             let ground = Ground {
                 field: &field,
                 shape: &shape,
@@ -406,6 +535,39 @@ pub(crate) fn mount_grounds(
         }
         commands.entity(root).insert(Mounted { spec, parts });
     }
+}
+
+/// What a terrain's rules grow, for a world that draws none of it.
+fn paint_ecology(
+    dir: Option<&Path>,
+    spec: &TerrainSpec,
+    field: &Heightfield,
+    holes: Option<&Grid>,
+    around: &Around,
+) -> Stands {
+    let side = spec.resolution;
+    let painted = store::grid_for(dir, &spec.splat, side);
+    let painted = painted.as_ref().and_then(Grid::to_weights);
+    let shape = spec.shape();
+    let weights = bake_weights(field, &shape, &spec.layers, painted.as_deref());
+    let maps = Maps::load(dir, spec);
+    Stands::grow(
+        &Site {
+            spec,
+            ground: Ground {
+                field,
+                shape: &shape,
+                weights: Some(&weights),
+                holes: holes.and_then(Grid::mask),
+            },
+            scatter_maps: &maps.scatter,
+            grass_maps: &maps.grass,
+            masks: &maps.masks,
+            spots: &maps.spots,
+            around,
+        },
+        None,
+    )
 }
 
 /// Whether a running material field stands on this terrain.
@@ -465,25 +627,59 @@ pub fn sync_terrains(
     mut jobs: ResMut<TerrainJobs>,
     mut cells: ResMut<StreamingCells>,
     mut index: ResMut<TerrainIndex>,
-    actors: Query<(Entity, &ActorId, &Transform, Option<&Terrained>)>,
+    mut surroundings: ResMut<Surroundings>,
+    mut actors: Query<(Entity, &ActorId, &Transform, Option<&mut Terrained>)>,
     placed: Query<(&ActorId, &Transform)>,
 ) {
     let dir = engine.project_dir.clone();
-    for (entity, id, transform, current) in &actors {
+    for (entity, id, transform, mut current) in &mut actors {
         let spec = wanted(&engine, &id.0);
-        let key = spec.as_ref().map(|spec| full_key(dir.as_deref(), spec));
-        if current.map(|current| current.key) == key {
+        // What a game moves as it runs moves no tree.
+        let around = spec
+            .as_ref()
+            .filter(|spec| spec.has_ecology())
+            .map(|_| surroundings.of(&engine, &id.0));
+        let key = spec
+            .as_ref()
+            .map(|spec| full_key(dir.as_deref(), spec, around.as_deref()));
+        if let Some(current) = current.as_deref_mut()
+            && let (Some(spec), Some(key), Some(around)) = (&spec, key, &around)
+            && let Some(built) = current.built.clone()
+            && (current.key != key || current.next.is_some())
+            && soft(&current.spec, spec)
+        {
+            if current.key == key {
+                current.next = None;
+                jobs.builds.cancel(&mut cells, &id.0);
+                continue;
+            }
+            if current.next.as_ref().is_some_and(|(next, _)| *next == key) {
+                continue;
+            }
+            jobs.builds.cancel(&mut cells, &id.0);
+            current.next = Some((key, spec.clone()));
+            if let Some(built) = cache.built.get(&key) {
+                commands.queue(renew_built(id.0.clone(), entity, built.clone()));
+                continue;
+            }
+            let (spec, around, dir) = (spec.clone(), around.clone(), dir.clone());
+            let cell = StreamingCells::cell_at(transform.translation);
+            jobs.builds.spawn(&mut cells, id.0.clone(), cell, move || {
+                let geometry = built.geometry.clone();
+                let maps = Maps::load(dir.as_deref(), &spec);
+                let near = Nearby::Rules {
+                    around,
+                    before: Some(built),
+                };
+                (key, paint_from(&spec, geometry, maps, near))
+            });
+            continue;
+        }
+        if current.as_ref().map(|current| current.key) == key {
             continue;
         }
         if let Some(current) = current {
-            for &part in current.chunks.iter().chain(&current.parts) {
-                commands.entity(part).try_despawn();
-            }
-            for slot in current.grass_cells.values() {
-                if let vegetation::GrassSlot::Drawn(part) = *slot {
-                    commands.entity(part).try_despawn();
-                }
-            }
+            take_down(&mut commands, &current);
             commands.entity(entity).remove::<Terrained>();
             index.terrains.remove(&id.0);
         }
@@ -491,20 +687,9 @@ pub fn sync_terrains(
         let (Some(spec), Some(key)) = (spec, key) else {
             continue;
         };
-        commands.entity(entity).insert(Terrained {
-            spec: spec.clone(),
-            key,
-            built: None,
-            chunks: Vec::new(),
-            fine: HashMap::new(),
-            parts: Vec::new(),
-            material: Handle::default(),
-            grass_cells: HashMap::new(),
-            grass_materials: Vec::new(),
-            triangles: 0,
-            instances: 0,
-            seeded: false,
-        });
+        commands
+            .entity(entity)
+            .insert(Terrained::fresh(spec.clone(), key));
         if let Some(built) = cache.built.get(&key) {
             commands.queue(spawn_built(id.0.clone(), entity, built.clone()));
             continue;
@@ -513,13 +698,45 @@ pub fn sync_terrains(
             .geometry
             .get(&geometry_key(dir.as_deref(), &spec))
             .cloned();
-        let avoid = avoid_list(&engine, &id.0, transform, &placed);
+        let near = match around {
+            Some(around) => Nearby::Rules {
+                around,
+                before: cache.latest.get(&id.0).cloned(),
+            },
+            None => Nearby::Actors(avoid_list(&engine, &id.0, transform, &placed)),
+        };
         let cell = StreamingCells::cell_at(transform.translation);
         let dir = dir.clone();
         jobs.builds.spawn(&mut cells, id.0.clone(), cell, move || {
-            (key, build(dir.as_deref(), &spec, geometry, &avoid))
+            (key, build(dir.as_deref(), &spec, geometry, near))
         });
     }
+}
+
+/// What a terrain's layers keep clear of, or grow by.
+pub enum Nearby {
+    Actors(Vec<Avoid>),
+    Rules {
+        around: Arc<Around>,
+        /// The build whose patches may still hold.
+        before: Option<Arc<Built>>,
+    },
+}
+
+/// Everything that hangs off a terrain's root, gone.
+fn take_down(commands: &mut Commands, terrained: &Terrained) {
+    for &part in terrained.chunks.iter().chain(&terrained.parts) {
+        commands.entity(part).try_despawn();
+    }
+    for slot in terrained.grass_cells.values() {
+        if let vegetation::GrassSlot::Drawn(part) = *slot {
+            commands.entity(part).try_despawn();
+        }
+    }
+    for &part in terrained.outgrown.values() {
+        commands.entity(part).try_despawn();
+    }
+    terrained.patches.take_down(commands);
 }
 
 /// Footprints of the other actors with something to draw, in the
@@ -552,10 +769,10 @@ fn build(
     dir: Option<&Path>,
     spec: &TerrainSpec,
     geometry: Option<Arc<Geometry>>,
-    avoid: &[Avoid],
+    near: Nearby,
 ) -> Built {
     let geometry = geometry.unwrap_or_else(|| Arc::new(Geometry::build(dir, spec)));
-    paint(dir, spec, geometry, avoid)
+    paint(dir, spec, geometry, near)
 }
 
 /// Everything above the geometry: weights, grass maps, scatter.
@@ -563,32 +780,9 @@ pub fn paint(
     dir: Option<&Path>,
     spec: &TerrainSpec,
     geometry: Arc<Geometry>,
-    avoid: &[Avoid],
+    near: Nearby,
 ) -> Built {
-    let side = spec.resolution;
-    let splat = store::grid_for(dir, &spec.splat, side);
-    let grass_maps = spec
-        .grass
-        .iter()
-        .map(|grass| store::grid_for(dir, &grass.density_map, side))
-        .collect();
-    let scatter_maps = spec
-        .scatter
-        .iter()
-        .map(|layer| store::grid_for(dir, &layer.density_map, side))
-        .collect();
-    let spots = spec
-        .scatter
-        .iter()
-        .map(|layer| store::spots_for(dir, &layer.placed).map(Arc::new))
-        .collect();
-    let maps = Maps {
-        splat,
-        grass: grass_maps,
-        scatter: scatter_maps,
-        spots,
-    };
-    paint_from(spec, geometry, maps, avoid)
+    paint_from(spec, geometry, Maps::load(dir, spec), near)
 }
 
 /// What a terrain is painted from.
@@ -596,20 +790,34 @@ pub struct Maps {
     pub splat: Option<Grid>,
     pub grass: Vec<Option<Grid>>,
     pub scatter: Vec<Option<Grid>>,
+    pub masks: Vec<Option<Grid>>,
     pub spots: Vec<Option<Arc<Vec<Spot>>>>,
 }
 
+impl Maps {
+    fn load(dir: Option<&Path>, spec: &TerrainSpec) -> Maps {
+        let grid = |name: &str| store::grid_for(dir, name, spec.resolution);
+        Maps {
+            splat: grid(&spec.splat),
+            grass: spec.grass.iter().map(|g| grid(&g.density_map)).collect(),
+            scatter: spec.scatter.iter().map(|l| grid(&l.density_map)).collect(),
+            masks: spec.ecology.masks.iter().map(|m| grid(&m.map)).collect(),
+            spots: spec
+                .scatter
+                .iter()
+                .map(|layer| store::spots_for(dir, &layer.placed).map(Arc::new))
+                .collect(),
+        }
+    }
+}
+
 /// [`paint`] from grids already in hand.
-pub fn paint_from(
-    spec: &TerrainSpec,
-    geometry: Arc<Geometry>,
-    maps: Maps,
-    avoid: &[Avoid],
-) -> Built {
+pub fn paint_from(spec: &TerrainSpec, geometry: Arc<Geometry>, maps: Maps, near: Nearby) -> Built {
     let Maps {
         splat,
         grass: grass_maps,
         scatter: scatter_maps,
+        masks,
         spots,
     } = maps;
     let painted = splat.as_ref().and_then(Grid::to_weights);
@@ -619,16 +827,39 @@ pub fn paint_from(
         &spec.layers,
         painted.as_deref(),
     );
-    let scatter = spec
-        .scatter
-        .iter()
+    let (avoid, around, stands) = match near {
+        Nearby::Actors(avoid) => (avoid, None, None),
+        Nearby::Rules { around, before } => {
+            let site = Site {
+                spec,
+                ground: geometry.ground(Some(&weights)),
+                scatter_maps: &scatter_maps,
+                grass_maps: &grass_maps,
+                masks: &masks,
+                spots: &spots,
+                around: &around,
+            };
+            let before = before.as_ref().and_then(|b| b.stands.as_deref());
+            let began = web_time::Instant::now();
+            let stands = Stands::grow(&site, before);
+            tracing::debug!(
+                "grew {} patches and kept {} in {:.1} ms",
+                stands.placed,
+                stands.kept,
+                began.elapsed().as_secs_f64() * 1000.0
+            );
+            (Vec::new(), Some(around), Some(Arc::new(stands)))
+        }
+    };
+    let plain = spec.scatter.iter().filter(|_| stands.is_none());
+    let scatter = plain
         .enumerate()
         .map(|(k, layer)| {
             let map = scatter_maps.get(k).and_then(Option::as_ref);
             let spots = spots.get(k).and_then(Option::as_ref);
             let spots = spots.map(|s| s.as_slice());
             let ground = geometry.ground(Some(&weights));
-            scattered(&ground, layer, map, spots, avoid)
+            scattered(&ground, layer, map, spots, &avoid)
         })
         .collect();
     Built {
@@ -639,7 +870,10 @@ pub fn paint_from(
         scatter_maps,
         spots,
         scatter,
-        avoid: avoid.to_vec(),
+        avoid,
+        masks,
+        stands,
+        around,
     }
 }
 
@@ -664,7 +898,8 @@ pub fn land_terrains(
         let Ok(root) = roots.get(entity) else {
             continue;
         };
-        if root.key != key {
+        let renews = root.next.as_ref().is_some_and(|(next, _)| *next == key);
+        if root.key != key && !renews {
             continue;
         }
         let built = Arc::new(built);
@@ -673,9 +908,20 @@ pub fn land_terrains(
             built.geometry.clone(),
         );
         cache.built.insert(key, built.clone());
-        commands.queue(spawn_built(id, entity, built));
+        if built.stands.is_some() {
+            cache.latest.insert(id.clone(), built.clone());
+        }
+        if renews {
+            commands.queue(renew_built(id, entity, built));
+        } else {
+            commands.queue(spawn_built(id, entity, built));
+        }
     }
-    let live: HashSet<u64> = roots.iter().map(|root| root.key).collect();
+    let live: HashSet<u64> = roots
+        .iter()
+        .flat_map(|root| [Some(root.key), root.next.as_ref().map(|n| n.0)])
+        .flatten()
+        .collect();
     let live_geometry: HashSet<u64> = roots
         .iter()
         .map(|root| geometry_key(dir.as_deref(), &root.spec))
@@ -724,6 +970,7 @@ fn spawn_built(id: String, root: Entity, built: Arc<Built>) -> impl FnOnce(&mut 
         let (scatter_parts, instances) =
             vegetation::spawn_scatter(world, root, &spec, &built, dir.as_deref());
         parts.extend(scatter_parts);
+        patches::prepare(world, root, &spec, &built, dir.as_deref());
         let grass_materials = vegetation::grass_materials(world, &spec);
         if let Some(mut terrained) = world.get_mut::<Terrained>(root) {
             terrained.built = Some(built.clone());
@@ -743,6 +990,45 @@ fn spawn_built(id: String, root: Entity, built: Arc<Built>) -> impl FnOnce(&mut 
     }
 }
 
+/// Gives a drawn terrain an edit of its paint, layers or rules in place: the
+/// ground stays up, and only patches that grew another way change.
+fn renew_built(id: String, root: Entity, built: Arc<Built>) -> impl FnOnce(&mut World) {
+    move |world: &mut World| {
+        let Some(mut terrained) = world.get_mut::<Terrained>(root) else {
+            return;
+        };
+        let Some((key, spec)) = terrained.next.take() else {
+            return;
+        };
+        let old = terrained.built.replace(built.clone());
+        let regrassed = terrained.spec.grass != spec.grass;
+        terrained.key = key;
+        terrained.spec = spec.clone();
+        let handle = terrained.material.clone();
+        if old.is_none_or(|old| old.weights != built.weights) {
+            let materials = world.resource::<Assets<material::TerrainMaterial>>();
+            let weights = materials.get(&handle).map(|m| m.extension.weights.clone());
+            if let Some(weights) = weights
+                && let Some(mut image) = world.resource_mut::<Assets<Image>>().get_mut(&weights)
+            {
+                image.data = Some(built.weights.iter().flatten().copied().collect());
+            }
+        }
+        if regrassed {
+            let made = vegetation::grass_materials(world, &spec);
+            if let Some(mut terrained) = world.get_mut::<Terrained>(root) {
+                terrained.grass_materials = made;
+            }
+        }
+        let dir = world.non_send::<Engine>().project_dir.clone();
+        patches::prepare(world, root, &spec, &built, dir.as_deref());
+        world
+            .resource_mut::<TerrainIndex>()
+            .terrains
+            .insert(id, (root, built));
+    }
+}
+
 /// Takes a terrain's chunks, collider, grass and scatter down and spawns
 /// them again from `built`, for an erosion preview and putting it back.
 pub fn respawn(
@@ -752,17 +1038,13 @@ pub fn respawn(
     terrained: &mut Terrained,
     built: Arc<Built>,
 ) {
-    for &part in terrained.chunks.iter().chain(&terrained.parts) {
-        commands.entity(part).try_despawn();
-    }
-    for slot in terrained.grass_cells.values() {
-        if let vegetation::GrassSlot::Drawn(part) = *slot {
-            commands.entity(part).try_despawn();
-        }
-    }
+    take_down(commands, terrained);
+    terrained.patches = patches::Patches::default();
     terrained.chunks.clear();
     terrained.parts.clear();
     terrained.grass_cells.clear();
+    terrained.grass_sums.clear();
+    terrained.outgrown.clear();
     terrained.fine.clear();
     terrained.built = None;
     commands.queue(spawn_built(id, root, built));
@@ -805,9 +1087,10 @@ pub fn preview_erosion(
                 splat: built.splat.clone(),
                 grass: built.grass_maps.clone(),
                 scatter: built.scatter_maps.clone(),
+                masks: built.masks.clone(),
                 spots: built.spots.clone(),
             };
-            paint_from(&spec, Arc::new(geometry), maps, &built.avoid)
+            paint_from(&spec, Arc::new(geometry), maps, built.nearby())
         });
     }
     for (id, preview) in jobs.preview.poll(&mut cells) {
@@ -1082,10 +1365,13 @@ pub struct TerrainStats {
     pub grass_cells: usize,
     pub grass_blades: usize,
     pub instances: usize,
+    /// Patches of scatter on show, and instances placed in all.
+    pub patches: usize,
+    pub placed: usize,
 }
 
 impl TerrainStats {
-    pub fn metrics(&self) -> [(&'static str, usize); 6] {
+    pub fn metrics(&self) -> [(&'static str, usize); 8] {
         [
             ("terrain/terrains", self.terrains),
             ("terrain/chunks", self.chunks),
@@ -1093,6 +1379,8 @@ impl TerrainStats {
             ("terrain/grass_cells", self.grass_cells),
             ("terrain/grass_blades", self.grass_blades),
             ("terrain/instances", self.instances),
+            ("terrain/patches", self.patches),
+            ("terrain/placed", self.placed),
         ]
     }
 }
@@ -1107,7 +1395,17 @@ fn count_stats(
         next.terrains += 1;
         next.chunks += root.chunks.len();
         next.triangles += root.triangles;
-        next.instances += root.instances;
+        next.instances += root.instances + root.patches.standing();
+        next.patches += root.patches.drawn();
+        let stands = root.built.as_ref().and_then(|b| b.stands.as_ref());
+        next.placed += stands.map_or(root.instances, |stands| {
+            stands
+                .scatter
+                .iter()
+                .flatten()
+                .map(|p| p.instances.len())
+                .sum()
+        });
     }
     for cell in &grass {
         next.grass_cells += 1;

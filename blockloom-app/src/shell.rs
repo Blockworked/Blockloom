@@ -5179,7 +5179,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         name: "paint-terrain",
         cmd: "paint_terrain",
         aliases: &["paint_terrain", "sculpt-terrain"],
-        summary: "Apply one brush stroke to a terrain, as one undo step. stroke is {\"brush\": {\"op\": Raise, Lower, Smooth, Flatten, Noise, Terrace, Paint or Erase, \"target\": {\"kind\": \"Heights\"} or {\"kind\": \"Layer\", \"layer\": 1} (also Holes, Grass, Scatter), \"radius\", \"strength\", \"falloff\"}, \"stamps\": [[x, z], ...]} in metres from the terrain's centre.",
+        summary: "Apply one brush stroke to a terrain, as one undo step. stroke is {\"brush\": {\"op\": Raise, Lower, Smooth, Flatten, Noise, Terrace, Paint or Erase, \"target\": {\"kind\": \"Heights\"} or {\"kind\": \"Layer\", \"layer\": 1} (also Holes, Grass, Scatter, Mask), \"radius\", \"strength\", \"falloff\"}, \"stamps\": [[x, z], ...]} in metres from the terrain's centre.",
         args: &[
             A,
             ArgSpec {
@@ -5228,6 +5228,46 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
                 name: "erosion",
                 ty: "object {\"kind\", ...}",
                 required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "ecology-report",
+        cmd: "ecology_report",
+        aliases: &["ecology_report"],
+        summary: "Tell what grows on a terrain and by which rules: every layer in the order they grow, how many stand, each rule in words, rules that follow something that isn't there, its masks, and the actors, corridors, water and paint layers a rule can follow.",
+        args: &[A],
+    },
+    CommandSpec {
+        name: "explain-terrain",
+        cmd: "explain_terrain",
+        aliases: &["explain_terrain"],
+        summary: "Tell why something grows at a place on a terrain or doesn't. at is [x, z] in metres from the terrain's centre. Answers, for one layer ({\"kind\": \"Scatter\", \"layer\": 0} or Grass) or for all of them, the nearest spot it tries, its chance after every rule, what it drew, and what decided it. One layer's spot is marked in the scene view.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "at",
+                ty: "[x, z]",
+                required: true,
+            },
+            ArgSpec {
+                name: "layer",
+                ty: "object {\"kind\", \"layer\"}",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "edit-ecology",
+        cmd: "edit_ecology",
+        aliases: &["edit_ecology"],
+        summary: "Change a terrain's ecology, as one undo step. edit is {\"kind\": AddRule with \"layer\", \"preset\" (Shelter, Understory, Cluster, KeepOff, Debris, PathEdge, Exposed or Painted) and \"of\" (the layer, paint layer, water or mask it follows), SetRule with \"rule\" and \"value\", MoveRule or MoveLayer with \"to\", RemoveRule, AddMask with \"name\" and \"keep_clear\", SetMask, RemoveMask, RenameLayer, or Settings with \"enabled\" and \"wind\"}. Rules run top to bottom, and only look at scatter layers above their own.",
+        args: &[
+            A,
+            ArgSpec {
+                name: "edit",
+                ty: "object {\"kind\", ...}",
+                required: true,
             },
         ],
     },
