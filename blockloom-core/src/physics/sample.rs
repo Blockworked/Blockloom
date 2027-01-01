@@ -17,10 +17,11 @@ mod living;
 mod simulation;
 mod sketched_valley;
 mod sluice;
+pub mod terrarium;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 26] = [
+pub const SAMPLES: [&str; 27] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -47,6 +48,7 @@ pub const SAMPLES: [&str; 26] = [
     "gatehouse",
     "captured-workshop",
     "captured-outcrop",
+    "terrarium",
 ];
 
 /// The dimensions a sample can be made in.
@@ -55,7 +57,7 @@ pub fn modes(sample: &str) -> &'static [Mode] {
         "third-person" | "first-person" | "vr-starter" | "vr-co-op" | "two-villages"
         | "sluice-yard" | "lift-tower" | "shifting-ground" | "ferry-crossing"
         | "corridor-valley" | "sketched-valley" | "gatehouse" | "captured-workshop"
-        | "captured-outcrop" => &[Mode::ThreeD],
+        | "captured-outcrop" | "terrarium" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -95,6 +97,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "gatehouse" => gatehouse::build(name, mode),
         "captured-workshop" => captured::workshop(name, mode),
         "captured-outcrop" => captured::outcrop(name, mode),
+        "terrarium" => terrarium::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")

@@ -53,11 +53,16 @@ pub mod captured;
 pub mod change;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod checkout;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub mod checkpoint;
+pub mod checkpoint_room;
 pub mod codegen;
 pub mod components;
 pub mod corridor;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+pub mod creature;
+pub mod creature_kit;
 pub mod creature_motion;
 pub mod decals;
 pub mod destruction;
@@ -68,6 +73,7 @@ pub mod export;
 pub mod fields;
 pub mod figure;
 pub mod files;
+pub mod finish;
 pub mod fog;
 pub mod foot_plant;
 pub mod gaze;

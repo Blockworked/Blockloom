@@ -37,6 +37,14 @@ pub(super) fn dispatch(backend: &Backend, args: Value) -> Result<Value, String> 
         .map_err(|_| "Choose a readable material file inside this project.")?;
     let file = material_asset::read(root, &link.source.path)?;
     let actor = &args["actorId"];
+    if args["reload"] == true {
+        let mut next = sheet.source.clone();
+        let own = serde_json::from_value(next["material"].clone())
+            .map_err(|_| "Reopen Material to refresh its properties.")?;
+        next["material"] = json!(material_asset::rebuild(&own, &file, &link));
+        let (name, args) = sheet.write_command(next);
+        return backend.dispatch(name, args);
+    }
     if args["apply"] == true {
         let own = serde_json::from_value(sheet.source["material"].clone())
             .map_err(|_| "Reopen the material to refresh its properties.")?;

@@ -207,7 +207,7 @@ pub(crate) fn alpha_mode(blend: MeshBlend) -> AlphaMode {
     match blend {
         MeshBlend::Opaque => AlphaMode::Opaque,
         MeshBlend::Cutout => AlphaMode::Mask(0.5),
-        MeshBlend::Translucent => AlphaMode::Blend,
+        MeshBlend::Translucent | MeshBlend::Guide => AlphaMode::Blend,
     }
 }
 
@@ -484,6 +484,16 @@ pub fn sync(
         let fresh = created.take();
         match op {
             MeshOp::BeforeSolve { .. } => continue,
+            MeshOp::PreloadTiles(paths) => {
+                for path in paths {
+                    textures.image(
+                        engine.project_dir.as_deref(),
+                        &mut state.materials,
+                        &path,
+                        true,
+                    );
+                }
+            }
             MeshOp::Mass { plugin, mass } => {
                 mass::apply(&mut commands, &state, plugin, mass, fresh);
             }
@@ -649,6 +659,7 @@ pub fn sync(
                     old.remove::<MeshMaterial3d<crate::plugin_arrays::ArrayMaterial>>()
                         .remove::<MeshMaterial3d<StandardMaterial>>()
                         .remove::<MeshMaterial3d<crate::plugin_quads::QuadMaterial>>()
+                        .remove::<bevy::light::NotShadowCaster>()
                         .remove::<bevy::camera::primitives::Aabb>();
                     old
                 } else {
@@ -856,6 +867,22 @@ pub fn sync(
                     });
                 }
             }
+            MeshOp::Uvs { plugin, change } => {
+                let name = change.name.clone();
+                let target = state
+                    .assets
+                    .get(&(plugin.clone(), name.clone()))
+                    .filter(|drawn| drawn.parts.is_empty())
+                    .map(|drawn| drawn.main.mesh.id());
+                if !target.is_some_and(|id| draw::set_uvs(&mut meshes, id, &change)) {
+                    bridge::send(&RuntimeMessage::Error {
+                        actor: String::new(),
+                        message: format!(
+                            "{plugin}: new UVs for {name} need a drawn, textured mesh with one surface and the same vertex count: send the mesh again"
+                        ),
+                    });
+                }
+            }
             MeshOp::Pose { plugin, pose } => {
                 if let Some(&entity) = state.live.get(&(plugin, pose.name.clone())) {
                     commands
@@ -1006,9 +1033,7 @@ pub fn sync(
                 #[cfg(feature = "plugins")]
                 handoff::probe::begin();
                 state.materials = default();
-                if let Some(arrays) = textures.arrays.as_mut() {
-                    arrays.clear();
-                }
+                textures.clear(engine.plugins.previewing());
                 state.quads.clear();
                 #[cfg(feature = "plugins")]
                 for key in state.members.keys() {
@@ -1849,6 +1874,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn depth_guides_dont_cast_shadows_or_change_ordinary_glass() {
+        let mut app = app();
+        let mut data = cube("wire", [0.; 3], false);
+        for (blend, guide) in [
+            (MeshBlend::Translucent, false),
+            (MeshBlend::Guide, true),
+            (MeshBlend::Opaque, false),
+        ] {
+            data.blend = blend;
+            push(&mut app, vec![put(data.clone())]);
+            let world = app.world();
+            let root = world.resource::<PluginMeshes>().live[&("p".into(), "wire".into())];
+            assert_eq!(
+                world.get::<bevy::light::NotShadowCaster>(root).is_some(),
+                guide
+            );
+            let handle = &world
+                .get::<MeshMaterial3d<StandardMaterial>>(root)
+                .unwrap()
+                .0;
+            let material = world
+                .resource::<Assets<StandardMaterial>>()
+                .get(handle)
+                .unwrap();
+            assert_eq!(material.unlit, guide);
+            assert_eq!(material.alpha_mode, alpha_mode(blend));
+        }
+    }
+
+    #[test]
     fn blend_modes_get_their_own_alpha_materials() {
         let mut app = app();
         let mut glass = cube("glass", [0.0; 3], false);
@@ -1991,6 +2046,77 @@ pub(crate) mod tests {
                 .unwrap(),
             Visibility::Inherited
         );
+    }
+
+    #[test]
+    fn new_uvs_keep_the_mesh_its_copies_and_everything_else() {
+        let mut app = app();
+        let mut textured = cube("a", [0.0; 3], true);
+        let vertices = textured.positions.len() / 3;
+        textured.uvs = vec![0.0; vertices * 2];
+        let copies = MeshOp::Instances {
+            plugin: "p".into(),
+            set: serde_json::from_value(serde_json::json!({
+                "name":"set","mesh":"a","positions":[1.0, 0.0, 0.0]}))
+            .unwrap(),
+        };
+        push(&mut app, vec![put(textured.clone()), copies]);
+        let handles = |app: &mut App| {
+            let mut found = app
+                .world_mut()
+                .query::<(Entity, &Mesh3d)>()
+                .iter(app.world())
+                .map(|(e, m)| (e, m.0.id()))
+                .collect::<Vec<_>>();
+            found.sort();
+            found
+        };
+        let before = handles(&mut app);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].1, before[1].1);
+        let read = |app: &App| {
+            app.world()
+                .resource::<Assets<Mesh>>()
+                .get(before[0].1)
+                .unwrap()
+                .clone()
+        };
+        let old = read(&app);
+        let uvs = |count: usize| MeshOp::Uvs {
+            plugin: "p".into(),
+            change: blockloom_plugin_api::mesh::MeshUvs {
+                name: "a".into(),
+                uvs: (0..count * 2).map(|i| i as f32).collect(),
+            },
+        };
+        // A wrong length changes nothing.
+        push(&mut app, vec![uvs(vertices - 1)]);
+        assert_eq!(
+            read(&app)
+                .attribute(Mesh::ATTRIBUTE_UV_0)
+                .unwrap()
+                .get_bytes(),
+            old.attribute(Mesh::ATTRIBUTE_UV_0).unwrap().get_bytes()
+        );
+        push(&mut app, vec![uvs(vertices)]);
+        let new = read(&app);
+        assert_eq!(handles(&mut app), before);
+        assert_eq!(count::<With<rp::Collider>>(&mut app), 1);
+        // The result is the mesh a full submission would have made.
+        textured.uvs = (0..vertices * 2).map(|i| i as f32).collect();
+        let data = MeshSubmission::from(textured);
+        let whole = draw::draws(&data).next().unwrap().geometry();
+        for attribute in [
+            Mesh::ATTRIBUTE_POSITION,
+            Mesh::ATTRIBUTE_NORMAL,
+            Mesh::ATTRIBUTE_COLOR,
+            Mesh::ATTRIBUTE_UV_0,
+        ] {
+            assert_eq!(
+                new.attribute(attribute).unwrap().get_bytes(),
+                whole.attribute(attribute).unwrap().get_bytes()
+            );
+        }
     }
 
     #[test]

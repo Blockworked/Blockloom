@@ -33,6 +33,44 @@ MCP and the attach socket still read whole `state_dto` snapshots. Instruction
 `==` ignores ids, so the diff hashes them as well (`same_actor`). A document
 read off disk (live reload) is committed with nothing owed to the disk.
 
+## Offline checkpoint forks
+
+Ordinary save slots and Workbench variations keep their own variable files.
+A failed native read disables writes to that slot, including script stops,
+encounters and machines, until a successful reload. A missing file still
+starts fresh. Living restart and scene reentry retain their own semantics.
+
+`blockloom_core::checkpoint` owns stopped rooms under a separate profile.
+Every branch has a non-reused number in one family. A checkpoint is a complete
+saved turn. Forking one copies its value into a new head without changing the
+source. Replacing one checksummed document commits the selection, independent
+heads, saved turns and the latest retry receipt together. A deleted parent
+loses its head but keeps its name, ancestry and referenced turns. Invalid
+history blocks open and writes. Recovery never chooses a staging file.
+
+A room is opt-in. The guarded systems object stores `scripts` and
+`checkpoint` together. Old readers expecting a list or a simulation graph
+must reject this shape. A project with both a simulation graph and a room
+is invalid. Ordinary projects keep the old list and omission rules.
+
+Branch birth, saved recording, payout, observation import and custody
+transitions have distinct accepted revisions in one family. A marked cut
+is located by its family, branch and local turn. Display names can repeat.
+A recording seals the read and import grants at that event. An observation
+retains its source recording and recipient turn. Validation checks all
+live and retired ancestry and pinned recordings on read and again before
+publication. A fresh ticket fences every change. Only the last exact
+request can be retried for its old result, with current permission.
+
+The opted-in 2D scene uses `blockloom/authored/1`. Each full copy owns
+every actor's visible flag and color, the selected dialogue key and the
+scene version. The project supplies fixed shapes and key rules. The
+version covers the project and scene IDs, ordered actor IDs, components
+and per-key actions. Editing a label, moving blocks on the canvas or
+changing permissions keeps the same family. Changing the shape layout or
+rules selects a separate version directory and leaves old families alone.
+The selection of a reply never grants permission to read it.
+
 ## Checking a checkout
 
 `blockloom_core::checkout::validate` reads the saved folder without calling
@@ -499,3 +537,57 @@ Each review carries the normalized request digest, verifier version, scene
 digest, measured solid bounds, the actual crossing graph, reserved player
 radius and winning route. Reopening recomputes the evidence from the saved
 project. Only a live preview reports whether its preference search finished.
+
+## Creature authoring
+
+`creature_kit::Rig` binds a family-scoped role path, socket and function
+to an actor ID in a single saved scene. Its motion and behavior names
+describe the baked strands. They never select runtime code. The offline
+checker rejects duplicate bindings, missing sockets, cycles, dimension
+mismatches and missing collision. The primitive cubic controls store
+solid runs of eighth-metre cells. These runs do not specify subcells.
+The other controls use native round shapes or a separate 2D chart.
+
+An optional surface book in `surfaces.json` describes role-local
+layers, material regions, stencils, pins and contact envelopes.
+Layered cubic parts use a 3.125 cm lattice in each rigid part's
+own frame. The baker writes its exposed faces into an ordinary mesh.
+Only the optional occupancy trial groups those cells into 8 by 8 by 8
+masks for the VOXEL provider. Smooth parts use textured single-scene
+models. Planar parts use separate sprites and outlines.
+
+`looks.json` pins an immutable index under `assets/creatures/editions`
+by family, profile and digest. Its files are content-addressed.
+[A part reference](../creature-references.md) resolves against a specific
+edition. Physics, poses and actor IDs remain with the consuming project.
+That project [asks by slot, side and size](../creature-wearing.md).
+A part reference alone does not identify a live occurrence.
+
+The [kit](../../blockloom-core/examples/creature_kit/README.md) keeps its
+recipe, binding manifest and review ancestry beside the editable project.
+Play reads only the normal saved actors. No optional authoring file changes
+project loading, the pack schema or the runtime ABI.
+
+The planar family editor uses the same kit. Its version 1 recipe gives the
+family a UUID and parts monotonic numbers. Each plate has a named parent
+face, a tangent offset and a fixed or sliding joint. An eye and telescoping
+grip enable input and delivery. Inlays inherit their host's motion and
+mirror in local coordinates. Size locks include pulse travel. Face locks
+include ink and pattern. Selection only changes the chosen unlocked
+parameters. It cannot add roles, wire actions or invent a new graph.
+
+The compiler checks socket cycles, travel, overlap throughout the stroke,
+the three coordinates used by DistanceTo and the carried item's swept
+envelope. Its output is an ordinary two-scene project. The contact,
+parent, save slot, input and scene blocks in the resulting project own
+the encounter. Loading a project never invokes the compiler. A new
+family revision is a separate project with its own save namespace.
+
+### Surface finishes
+
+An absent `SurfaceMaterial.finishes` is the legacy surface. A nonempty
+list is one linked override, saved inside the resolved material and the
+format 1 asset. Each entry targets a glTF material name or the whole
+surface (empty name). Exact names take priority even at strength zero.
+This is optional decoration. A reader ignoring it displays base PBR and
+can drop the recipe on save. Use a current editor for editing.

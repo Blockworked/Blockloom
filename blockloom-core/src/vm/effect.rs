@@ -543,6 +543,11 @@ pub enum Effect {
         name: String,
         position: [f32; 3],
     },
+    /// An actor the host put together by itself, for the worlds that follow
+    /// it. The host has it already.
+    Arrive {
+        made: Box<crate::project::Actor>,
+    },
     /// Takes an actor out of the world for the rest of the run.
     DeleteActor {
         actor: String,

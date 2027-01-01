@@ -8,6 +8,7 @@
 use crate::watched::{Dirt, Watched};
 use bevy::prelude::*;
 use blockloom_core::components::CameraAttach;
+use blockloom_core::physics::spec::ColliderShape;
 use blockloom_core::project::{Actor, Project};
 use blockloom_core::save::SaveData;
 use blockloom_core::scene::Mode;
@@ -415,6 +416,7 @@ pub struct Dimension(pub Mode);
 /// document changes (`Engine::publish_document`).
 #[derive(Resource, Default, Clone)]
 pub struct SceneDocument {
+    pub allow_finishes: bool,
     pub world: std::sync::Arc<blockloom_core::scene::World>,
     pub settings: std::sync::Arc<blockloom_core::settings::GameSettings>,
     pub dir: Option<PathBuf>,
@@ -471,6 +473,8 @@ pub struct Engine {
     /// Per-player values for this project's explicitly saved variables.
     pub save_data: SaveData,
     pub save_path: PathBuf,
+    /// Keep a failed load read-only until a slot loads successfully.
+    pub save_read_failed: bool,
     /// Which save slot this run writes to, by normalized name. A slot name
     /// doubles as a profile name, so "Slot 1" and a player name are the
     /// same file either way.
@@ -603,6 +607,9 @@ pub struct Engine {
     /// `create actor` block conjured. Looked up before the project, so the
     /// rest of the runtime asks one question to find any actor at all.
     pub spawned: Watched<Actor>,
+    /// Those of them the host put together by itself, like the parts of a
+    /// creature, and the solid each is to a world that follows this one.
+    pub arrived: HashMap<String, ColliderShape>,
     /// Authored actors as `set property` left them this run, looked up
     /// before the document. Cleared on every rebuild.
     live: Watched<Actor>,
@@ -722,6 +729,7 @@ impl Engine {
     /// The open scene's settings as a `SceneDocument`.
     pub fn document(&self) -> SceneDocument {
         SceneDocument {
+            allow_finishes: crate::finish::enabled(&self.project),
             world: std::sync::Arc::new(self.project.world.clone()),
             settings: std::sync::Arc::new(self.project.settings.clone()),
             dir: self.project_dir.clone(),
@@ -746,6 +754,7 @@ impl Engine {
             dicts,
             save_data: SaveData::default(),
             save_path: PathBuf::new(),
+            save_read_failed: false,
             save_slot: blockloom_core::save::DEFAULT_SLOT.to_string(),
             save_branch: None,
             save_serial: 0,
@@ -799,6 +808,7 @@ impl Engine {
             document: 0,
             attached: Default::default(),
             spawned: Default::default(),
+            arrived: Default::default(),
             live: Default::default(),
             specs: Default::default(),
             clones: Default::default(),
@@ -906,6 +916,7 @@ impl Engine {
     /// Retiring an ID also retires the actor's cached component snapshot.
     pub(crate) fn forget_live_actor(&mut self, id: &str) {
         self.spawned.remove(id);
+        self.arrived.remove(id);
         self.live.remove(id);
         self.specs.get_mut().remove(id);
     }

@@ -183,6 +183,11 @@ pub(crate) fn problems(state: &SharedState) -> Result<Vec<Problem>, String> {
             .into_iter()
             .map(|(severity, line)| Problem::new("machines", severity, line)),
     );
+    out.extend(
+        super::creatures::troubles(project, s.project_dir())
+            .into_iter()
+            .map(|(severity, line)| Problem::new("creatures", severity, line)),
+    );
     for action in &project.settings.input.actions {
         let path = &action.touch_image;
         let missing = !path.is_empty()

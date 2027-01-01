@@ -54,6 +54,10 @@ enum Link {
         child: Child,
         stdin: ChildStdin,
     },
+    Checkpoint {
+        child: Child,
+        stdin: Option<ChildStdin>,
+    },
     Embedded {
         incoming: Sender<EditorMessage>,
         world: Option<Box<dyn Send>>,
@@ -129,23 +133,92 @@ impl RuntimeHandle {
             });
         #[cfg(not(target_os = "linux"))]
         let in_view = false;
+        Self::spawn_child(command, id, mode, backend, in_view, headset, None)
+    }
+
+    pub(crate) fn checkpoint(
+        backend: Backend,
+        dir: &std::path::Path,
+        project: &str,
+        revision: u64,
+        receipt: &str,
+    ) -> Result<Self, String> {
+        let mut command = blockloom_core::process::background_command(runtime_path());
+        command
+            .arg("--checkpoint-preview")
+            .arg(dir)
+            .arg(project)
+            .arg(revision.to_string())
+            .arg(receipt);
+        let id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
+        Self::spawn_child(
+            command,
+            id,
+            Mode::TwoD,
+            backend,
+            false,
+            false,
+            Some(receipt.to_owned()),
+        )
+    }
+
+    pub(crate) fn is_checkpoint(&self) -> bool {
+        matches!(self.link, Link::Checkpoint { .. })
+    }
+
+    fn spawn_child(
+        mut command: Command,
+        id: u64,
+        mode: Mode,
+        backend: Backend,
+        in_view: bool,
+        headset: bool,
+        preview: Option<String>,
+    ) -> Result<Self, String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // The runtime's own logs belong in the terminal, not in the editor.
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("Couldn't start {}: {e}", path.display()))?;
+            .map_err(|e| {
+                format!(
+                    "Couldn't start {} ({e}): rebuild the game runtime",
+                    command.get_program().to_string_lossy()
+                )
+            })?;
         let stdin = child.stdin.take().ok_or("the runtime has no stdin")?;
         let stdout = child.stdout.take().ok_or("the runtime has no stdout")?;
+        let checkpoint = preview.is_some();
+        let (ready, reply) = channel();
 
         std::thread::Builder::new()
             .name("runtime-reader".to_string())
             .spawn(move || {
-                for line in BufReader::new(stdout).lines() {
+                let mut lines = BufReader::new(stdout).lines();
+                if let Some(receipt) = preview {
+                    let first = lines.next().and_then(Result::ok).unwrap_or_default();
+                    let result = if first == format!("checkpoint-preview-v1 {receipt}") {
+                        Ok(())
+                    } else if let Some(Ok(RuntimeMessage::Error { message, .. })) = decode(&first) {
+                        Err(message)
+                    } else {
+                        Err("Incompatible checkpoint player: rebuild the editor and runtime together".into())
+                    };
+                    let failed = result.is_err();
+                    if ready.send(result).is_err() || failed {
+                        return;
+                    }
+                }
+                for line in lines {
                     let Ok(line) = line else { break };
                     match decode::<RuntimeMessage>(&line) {
-                        Some(Ok(message)) => backend.on_runtime_message(id, message),
+                        Some(Ok(message))
+                            if !checkpoint || matches!(message, RuntimeMessage::Error { .. }) =>
+                        {
+                            backend.on_runtime_message(id, message)
+                        }
+                        Some(Ok(_)) => {}
                         Some(Err(e)) => tracing::warn!("Bad message from the runtime: {e}"),
                         None => {}
                     }
@@ -154,10 +227,33 @@ impl RuntimeHandle {
                 // go or crashed.
                 backend.on_runtime_exit(id);
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                let _ = child.kill();
+                let _ = child.wait();
+                format!("Cannot watch the player ({e}): restart Blockloom")
+            })?;
 
+        if checkpoint {
+            let opened = reply
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .unwrap_or_else(|_| {
+                    Err("No checkpoint preview response: rebuild the local player and retry".into())
+                });
+            if let Err(error) = opened {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
         Ok(Self {
-            link: Link::Child { child, stdin },
+            link: if checkpoint {
+                Link::Checkpoint {
+                    child,
+                    stdin: Some(stdin),
+                }
+            } else {
+                Link::Child { child, stdin }
+            },
             id,
             mode,
             in_view,
@@ -215,6 +311,14 @@ impl RuntimeHandle {
                 let line = encode(message);
                 stdin.write_all(line.as_bytes()).is_ok() && stdin.flush().is_ok()
             }
+            // The checkpoint player owns its input. Never feed it world commands.
+            Link::Checkpoint { stdin, .. } => {
+                if matches!(message, EditorMessage::Stop | EditorMessage::Shutdown) {
+                    stdin.take();
+                    return false;
+                }
+                true
+            }
             Link::Embedded { incoming, .. } => incoming.send(message.clone()).is_ok(),
         }
     }
@@ -259,6 +363,18 @@ impl Drop for RuntimeHandle {
             // Ask first, then insist: a clean exit closes the window without
             // orphans, but a wedged renderer still has to go.
             Link::Child { child, .. } => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Link::Checkpoint { child, .. } => {
+                // Give the active turn time to publish after stdin closes.
+                for _ in 0..100 {
+                    match child.try_wait() {
+                        Ok(Some(_)) => return,
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        Err(_) => break,
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
             }

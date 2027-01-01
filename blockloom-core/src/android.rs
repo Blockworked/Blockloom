@@ -37,7 +37,7 @@ pub const EMULATOR_TRIPLE: &str = "x86_64-linux-android";
 pub const PLAYER_ABI: [u32; 4] = [
     script::abi::ABI_VERSION,
     crate::codegen::LOGIC_ABI_VERSION,
-    crate::pack::PACK_VERSION,
+    crate::pack::CROSS_PACK_VERSION,
     blockloom_plugin_api::versions::PLUGIN_ABI,
 ];
 

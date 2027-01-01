@@ -449,6 +449,9 @@ impl Render for Form {
                         .child(page.note.clone()),
                 )
             });
+        if let Some(strip) = self.finish_strip() {
+            body = body.child(strip);
+        }
         for (i, (p, input)) in page.fields.iter().zip(&self.controls).enumerate() {
             body = body.child(
                 div()
@@ -508,6 +511,9 @@ impl Render for Form {
                             }),
                     ),
             );
+            if p.path.starts_with("/_finishes/") && p.path.ends_with("/slot") {
+                body = body.child(self.slot_choices(i, cx));
+            }
             if self.authoring.swatches == Some(i) {
                 body = body.child(self.swatches(i, stack, cx));
             }

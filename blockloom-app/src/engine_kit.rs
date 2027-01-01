@@ -94,6 +94,8 @@ pub fn capture(root: &Path, platform: Option<&Platform>) -> Result<Kit, String> 
     cargo
         .current_dir(&dir)
         .args(["build", "-v", "--offline", "--message-format=json"])
+        // A later rustc link cannot enable features on the kit's compiled dependencies.
+        .args(["--features", "blockloom-engine/stock-voxel"])
         .arg("--manifest-path")
         .arg(dir.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target)
@@ -1085,12 +1087,15 @@ edition = "2024"
 [features]
 desktop = []
 portable = []
+stock-voxel = []
 "#,
         )
         .unwrap();
         std::fs::write(
             engine.join("src/lib.rs"),
-            r#"pub fn run(f: impl FnOnce()) { f() }
+            r#"#[cfg(not(feature = "stock-voxel"))]
+               compile_error!("kit capture must enable stock-voxel");
+               pub fn run(f: impl FnOnce()) { f() }
                pub fn add_engine_module(marker: u32) { assert_eq!(marker, 42); }"#,
         )
         .unwrap();

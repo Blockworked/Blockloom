@@ -301,7 +301,8 @@ after closing. For a timing control, repeat with O in place of every
 edit key including U, and W in place of the up arrow. Keep jump and R
 unchanged. Pass that second file with `--control /tmp/control.jsonl` to compare the approach to
 the wall. The checker reads the fixed capsule, its drawn position and
-the camera independently.
+the camera independently. The drawn capsule must track the fixed height while
+supported, during the cleared-block wait, and after landing on the lower floor.
 
 ## Check navigation after a cut
 

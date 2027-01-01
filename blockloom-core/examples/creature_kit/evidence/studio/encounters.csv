@@ -1,0 +1,257 @@
+form,habitat,sample,generation_us,validation_us,reason,reference,decision,encounter,native_ms,ticks,replay,proposed_sha256
+Smooth,original,control,2114,2770,,,agree,completed,1191.503,329,identical,4bb1edb81bdab38b9e373f2706e6c8d2db1ccab82d3b459925cdaa54ed1cab8a
+Smooth,original,0,3085,2880,,,agree,completed,1275.525,329,identical,cd5a5c59587c6650b98b2847b71177a59adc5cba38ecae02c1152e0cf384e446
+Smooth,original,1,2445,3060,,,agree,completed,1289.515,329,identical,68b2bc6e869ac8f8afb23ad9e003c66efd2ef71233903f1cac186fceb212a950
+Smooth,original,2,2673,3434,,,agree,completed,1267.221,329,identical,e259c72eb094472654186ebb1d89ca5f1c5b5f89d7c92f44bb1377d6dc710f38
+Smooth,original,3,2462,3327,,,agree,completed,1257.389,329,identical,bbce87bb551b81551d0888b753c30d1d75926712989644f79ce4ce8f73503862
+Smooth,original,4,2517,1645,key strikes gate at tick 160: widen the port or reduce the load,key / port 0 at 160,agree,not admitted,,,identical,9a92b8e918b606372e2c4952c53abc95b1c048daecd832df53579bb507b32cb7
+Smooth,original,5,2395,2938,,,agree,completed,1153.496,329,identical,26c4bb2514692bd71ab52a5048cd36ef0460fdda14b7b183112ece02f1991394
+Smooth,original,6,2303,1653,key strikes gate at tick 160: widen the port or reduce the load,key / port 0 at 160,agree,not admitted,,,identical,736fa5cc60f38b08ca6a06347b99db5e146dc997896c4bf872828a1004badf92
+Smooth,original,7,2242,1442,key strikes gate at tick 155: widen the port or reduce the load,key / port 0 at 155,agree,not admitted,,,identical,89f99555e9af41ed70c06a3fd1e1956016a5f5e98867bd81638b1e740ca36bdc
+Smooth,original,8,2167,2597,,,agree,completed,1114.682,329,identical,22f05d470f9bce50a7b87a836e42b34510e51831978a958fdb903e06e4c7667a
+Smooth,original,9,2033,1400,key strikes gate at tick 160: widen the port or reduce the load,key / port 0 at 160,agree,not admitted,,,identical,246548c68b5ebcc9066fb2851141ca585c341dd006658de3874d60b9553bede8
+Smooth,original,10,2356,1643,key strikes gate at tick 155: widen the port or reduce the load,key / port 0 at 155,agree,not admitted,,,identical,3b22d2dbdc48db1b67e9b4f661265d6926a2e479facb635813a930bd7ddb3742
+Smooth,original,11,2279,2772,,,agree,completed,1122.682,329,identical,8113880737eed1bd5585887a2165689b259356970cd2ea39dddfbc7ddb6c10d4
+Smooth,inlet,control,2100,2855,,,agree,completed,1070.415,329,identical,be3315f834e81f2ee1d8c3ec64cc6358a5b1fb0c3dc27b332413732050bef7b1
+Smooth,inlet,0,2233,2961,,,agree,completed,1177.325,329,identical,5c15ffb9f77916438928ca453b7634dc59a3f09dfbe93ebed8696693b61fef09
+Smooth,inlet,1,2302,3243,,,agree,completed,1293.684,329,identical,69bdc66b3fad90152444d3d089bd98722551ba47472853cd86cd71fdc133dce8
+Smooth,inlet,2,2538,3464,,,agree,completed,1409.163,329,identical,7b15e949bfa082e63ab7c591865d6c5dfd214cc82766b64a285abc0a27f3c7f3
+Smooth,inlet,3,2468,3280,,,agree,completed,1394.705,329,identical,f57eb4b41d502615e3d6afbf2c54c938af6ab6fcfdafd66d258e663cf5b85f3a
+Smooth,inlet,4,2281,2180,key strikes gate at tick 210: widen the port or reduce the load,key / port 1 at 210,agree,not admitted,,,identical,d2753f1f6feb629d57da30ae2c4689b97ccc54392cb033867b8e20dc94eb0b91
+Smooth,inlet,5,2427,3090,,,agree,completed,1264.069,329,identical,22804959d24c96bc0a2957fa7d15f6dff41b1d4a2d76618d321500eb28e3dc05
+Smooth,inlet,6,2541,2019,key strikes gate at tick 210: widen the port or reduce the load,key / port 1 at 210,agree,not admitted,,,identical,bcb7ed2b0a89513badea5ce339ca9799f5b4bbe5c0ecedc33f5ba1457e96caff
+Smooth,inlet,7,2134,1443,key strikes gate at tick 163: widen the port or reduce the load,key / port 0 at 163,agree,not admitted,,,identical,cbbc2bbb866d40714dadf4a4ba32fe0a17d6d1ab67a9cfca0a613d10ee15e93c
+Smooth,inlet,8,2339,2804,,,agree,completed,1306.952,329,identical,76b8fbae73829ad19beaa8ba43bfbd9914077ce56a8c7d27b88f0088bb40bf21
+Smooth,inlet,9,2107,1791,key strikes gate at tick 210: widen the port or reduce the load,key / port 1 at 210,agree,not admitted,,,identical,a53e302b0ea9deefd6ee56a71461de650d18ce696234654df451770837913cb1
+Smooth,inlet,10,2612,1786,key strikes gate at tick 163: widen the port or reduce the load,key / port 0 at 163,agree,not admitted,,,identical,254e27a0bdfe70ae8a4f8affbc6636c790422e3ca551e02f150ffea29811f130
+Smooth,inlet,11,2380,2752,,,agree,completed,1188.044,329,identical,c6ffe41125b690b80c48a4da148d5ca38e7607de5c6b91d8267854a8f57954a4
+Cubic,original,control,2041,2614,,,agree,completed,1024.23,329,identical,68c3b850fc2886179817b875cb114fcd364aae589d73c1b1173106fa02b90e92
+Cubic,original,0,2339,1993,key strikes gate at tick 203: widen the port or reduce the load,key / port 1 at 203,agree,not admitted,,,identical,2a998c6be062d44b182125c6fefc911bb3f6341bc422e88bdf9f33db36c92a46
+Cubic,original,1,2308,3166,,,agree,completed,1170.451,329,identical,ced503e496b9c43b359aeab298179a632d84bfd2b2a6a35798f7077a0c0bebe3
+Cubic,original,2,2551,3585,,,agree,completed,1236.953,329,identical,9b809eb8c0f73eb9476b53094e7bf9d9f18f7c3ce977b6f97ea510f4d1b2fb4a
+Cubic,original,3,2519,3245,,,agree,completed,1237.007,329,identical,c5a63cf663187607b19a52dfe85621151affd8efa7cd2d91a6bdf8fe77ad7c23
+Cubic,original,4,2261,1373,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,0d2cd196b65901bfe139e7f5c3533b23f0161eaf32f4ff2227298a6ee0f97100
+Cubic,original,5,2219,1963,key strikes gate at tick 203: widen the port or reduce the load,key / port 1 at 203,agree,not admitted,,,identical,142f74c24deb7f867ccb3829c1a81ba0f13e044ec012470087b02b00028fc5fd
+Cubic,original,6,2258,1363,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,99be2bb6e0670ca68f452ed782476f2eab864a24e7f30a7df930ed4399c29ad8
+Cubic,original,7,1979,1195,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,6c1bc51f6d253de891f8a8320e16de595617cdee7789b2c0cce0e992748652e9
+Cubic,original,8,2196,2707,,,agree,completed,1051.721,329,identical,09aa96a17cd8c502d10a7211bdd98dc5b245df81a2a60ed4c88517b7a0aa30a9
+Cubic,original,9,2212,1219,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,a16e0f088cf6dd5318e826a4e2e62e498b988bba8211c10c922d0db62456d4fb
+Cubic,original,10,2236,1500,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,a80ccc22afe4566e22bfc5ae93142cbe2fdec71cff25a4e00abdf6f520767767
+Cubic,original,11,2192,2663,,,agree,completed,1032.59,329,identical,cb848fc975b7a4cf64149568442161cc3f5d33f7732854d51f00140447ccfa4e
+Cubic,inlet,control,1958,2926,,,agree,completed,1063.034,329,identical,198e370fa7baf5a5264205c18bc3b00f5a96f803d7498d16e41b10b988cc64b9
+Cubic,inlet,0,2488,2005,key strikes gate at tick 208: widen the port or reduce the load,key / port 1 at 208,agree,not admitted,,,identical,15b9a73eef4e8adf589a3ba2725606f02027f82d16e902a855ee60588e126cd5
+Cubic,inlet,1,2530,3091,,,agree,completed,1152.388,329,identical,2b6807eb7c1ae36382fd27f4fcaf7b1013977afb78a5271868790b1551ae99e1
+Cubic,inlet,2,2439,3264,,,agree,completed,1212.889,329,identical,06e24c3a8682632b447f4b43f139f8d3fc1a1330af525b65ff2fcec99b441101
+Cubic,inlet,3,2428,3258,,,agree,completed,1234.19,329,identical,5578a1eef5a2a69c99e7a5a42d9dd20d69f50bb5cfcb5aab83d250b9545915e1
+Cubic,inlet,4,2309,2067,key strikes gate at tick 203: widen the port or reduce the load,key / port 1 at 203,agree,not admitted,,,identical,406e45a129e80adb183ce71f76797bd84dc10d907217b46e1173a0889368ee99
+Cubic,inlet,5,2183,1931,key strikes gate at tick 208: widen the port or reduce the load,key / port 1 at 208,agree,not admitted,,,identical,ad716663ff169fbeb1909693bf96648d967c15e957f802e17cc96391288d2f7f
+Cubic,inlet,6,2200,1988,key strikes gate at tick 203: widen the port or reduce the load,key / port 1 at 203,agree,not admitted,,,identical,a459148ebd2e8367e5913ca633f909ecb95cbdd84aca556559cfd5a8aebc932d
+Cubic,inlet,7,2105,1218,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,99fc8e99d722578835dee2d8690d96e7c7bd0c018643d9e7f88055a56750d71a
+Cubic,inlet,8,2102,2708,,,agree,completed,1134.38,329,identical,c3909ebd3af1f09dd9eba7897dd30e88df81a2bf13fc5ef8085d656d57f1a42b
+Cubic,inlet,9,2059,1757,key strikes gate at tick 203: widen the port or reduce the load,key / port 1 at 203,agree,not admitted,,,identical,82926c7f250190555a568a41160d80f29c3b7c8bf418a2711d5415fe93d29ef0
+Cubic,inlet,10,2295,1443,key strikes gate at tick 139: widen the port or reduce the load,key / port 0 at 139,agree,not admitted,,,identical,c914d4a94a1cf0b811055574db2b6fb3445590e53af739f1add6973fea634fd3
+Cubic,inlet,11,2244,2627,,,agree,completed,1062.598,329,identical,f6f26c37f97b23a11fc116cd2e0183c485e388e901917fd8a85ea0424436d12b
+Planar,original,control,2205,2810,,,agree,completed,988.862,329,identical,f3fa71d1066cc53652af4501678f65a6c4ff6f44f7bfcd8cfed83806f76bb619
+Planar,original,0,2270,3692,,,agree,completed,1051.531,329,identical,8d99f3f42478c01c10cd2f4e164a37f43186782ea1776b4b9d18057e8c331bde
+Planar,original,1,2453,3133,,,agree,completed,1095.571,329,identical,404f24c2b190b9366899493f66b3ded5e26f93dd547a93d1761f9658468e3568
+Planar,original,2,2958,3846,,,agree,completed,1135.808,329,identical,abfc8842cf643b84c2c522e0c7584bcc8d4a45bf0cb3f3ad1862077e80a5a3cb
+Planar,original,3,2984,3355,,,agree,completed,1258.783,329,identical,c0d7b7c3b9a8fce6ae8e956a7af4b77417ac17950c4c05d4332270bd66bc2386
+Planar,original,4,2355,1662,key strikes gate at tick 160: widen the port or reduce the load,key / port 0 at 160,agree,not admitted,,,identical,1ce973e09e54db54eb57bbac5d7efef97e7a8c64122a975088f4af0bdf6e0f38
+Planar,original,5,2348,3063,,,agree,completed,1308.29,329,identical,325ebb501c4c853cbc41a3ca9fecbb34f8b3207d7297b3b4165ee1dd8ce9bb8c
+Planar,original,6,2379,1672,key strikes gate at tick 160: widen the port or reduce the load,key / port 0 at 160,agree,not admitted,,,identical,f8eeb4882b04ec9d6dba92bd73ba781616d10bc2ff7729bd8c3dd84617331076
+Planar,original,7,2429,1669,key strikes gate at tick 155: widen the port or reduce the load,key / port 0 at 155,agree,not admitted,,,identical,87bd706b382c46dd9ecbf2406f11996e16de39c6bef4b4badf439dddf0fc3c28
+Planar,original,8,2367,2913,,,agree,completed,1011.018,329,identical,89bfc113385c26a959590f064427330cb1e423ab4a9f70674338b4a632fb5d20
+Planar,original,9,2154,1730,key strikes gate at tick 160: widen the port or reduce the load,key / port 0 at 160,agree,not admitted,,,identical,f611a37b9db9953b08152a7d727107310fc562b9f7de3483151a91828965470c
+Planar,original,10,2339,2044,key strikes gate at tick 155: widen the port or reduce the load,key / port 0 at 155,agree,not admitted,,,identical,ce72c1325b3d7712b59a98a3404f15155094b2a68b28563d53d8af2352f967dd
+Planar,original,11,2435,3262,,,agree,completed,1037.108,329,identical,27995b17161461af17ce4b7408fc4f2de48d49718dfa76fda9b04a25c32ede3a
+Planar,inlet,control,2204,3312,,,agree,completed,1039.546,329,identical,d50dbdda75c242e1835be2a3d0c4e50d0ac1ec5761e70c58fee997b78a84778b
+Planar,inlet,0,2485,3116,,,agree,completed,1084.185,329,identical,44866c8962295fc647d1029cdfe46e73af3d382a635533982d5f82f16776f44c
+Planar,inlet,1,2292,3372,,,agree,completed,1287.108,329,identical,c8609d1a22ebb1ae6f37ce56ed42d5aaf87d7df728dc32e7d8c8b98ea2e05282
+Planar,inlet,2,2856,3426,,,agree,completed,1616.163,329,identical,42107b3c5d06d5ced529ffd84f4ebac4691e39bd9399212df8a269df465333a5
+Planar,inlet,3,3259,4107,,,agree,completed,1184.849,329,identical,1cd9a5c39159602367186aede23438f7fa3767aa02532f64614b298bc1e90a2f
+Planar,inlet,4,2277,2149,key strikes gate at tick 210: widen the port or reduce the load,key / port 1 at 210,agree,not admitted,,,identical,6c987d6e74017f4d28a3f140a92a4a2d4012b15e90ee9306cf0aa1139b07ead3
+Planar,inlet,5,2287,3218,,,agree,completed,1090.123,329,identical,e75f0763abade36ea8d691afda599f25d811cb026fd2541d18b4d9f764525b24
+Planar,inlet,6,2312,2504,key strikes gate at tick 210: widen the port or reduce the load,key / port 1 at 210,agree,not admitted,,,identical,746aa3a35500f0b194808ca91c8d2ba66f99a40768a6f8339861f540e1d8a818
+Planar,inlet,7,2094,1526,key strikes gate at tick 163: widen the port or reduce the load,key / port 0 at 163,agree,not admitted,,,identical,bdf480adde63047142a7ee7379b8b72f8c51b1007eb905d33e371cae618be19b
+Planar,inlet,8,2186,2881,,,agree,completed,1070.529,329,identical,7812bc17e5a449e79ab4489ee71254953129b422283e4d92902f50b87d7fcac2
+Planar,inlet,9,2032,1832,key strikes gate at tick 210: widen the port or reduce the load,key / port 1 at 210,agree,not admitted,,,identical,9f4ef705452ce827dafa9b6616a1ca63835f221575ebdfcf81b55160707f3080
+Planar,inlet,10,2375,2099,key strikes gate at tick 163: widen the port or reduce the load,key / port 0 at 163,agree,not admitted,,,identical,d906c2f9096f5dbbdffd835e0b23291b94e0f15e46f44aa3b31654c008a98881
+Planar,inlet,11,2134,2802,,,agree,completed,964.439,329,identical,92647e7d5bb3f0561f22354f5da0654bab20d5d4aef16b2abe16ab93e00a424c
+Crawler,original,control,2935,31920,,,agree,completed,1661.4,512,identical,aa7bc73d9cecfb73ee5e3b9e0459cf6833b70f19a27279e66254b407460e9e2a
+Crawler,original,0,3841,47427,,,agree,completed,2046.563,512,identical,9c12343a36629dae1ebdd8827410ba672b998fe5aeafa75fdae11de63e8ce768
+Crawler,original,1,2346,26452,,,agree,completed,1487.079,512,identical,a6201d80ac86fa92b198d009e347161d60e29522292d109979cd495fbc7c11b6
+Crawler,original,2,3063,36467,,,agree,completed,1551.691,512,identical,5910ff21d65380879280fd6e6f658f59d8763f1a1c53bec46b945fb043d08641
+Crawler,original,3,2900,34540,,,agree,completed,1548.836,512,identical,f681ac57157186433e666a35b7268828c9428f094e37883e80a50c6d3e6052f9
+Crawler,original,4,3874,16346,Crawler Crown hits Shelf at tick 129: lower hip or narrow width,Crown / Shelf at 128,agree,not admitted,,,identical,cd19bc6d5c487e434a59a5b77720a0e282e39701a94689daab98986d714b34c5
+Crawler,original,5,3236,37786,,,agree,completed,1698.463,512,identical,3f1717cebdff29db5307daee9d25ac0fff595b70e563bfc74f1bb5e4efe8446e
+Crawler,original,6,3598,14289,Crawler Crown hits Shelf at tick 120: lower hip or narrow width,Crown / Shelf at 119,agree,not admitted,,,identical,41fb52ba524e85e49893bfa6213bc0c6996c03fae15fa9d08e33691d8b49257b
+Crawler,original,7,2764,29834,,,agree,completed,1550.394,512,identical,7e80aec0195bf4f7cd2d0be7f50a3723da5c686ad7707f966e2da332ed94264f
+Crawler,original,8,3147,34538,,,agree,completed,1692.725,512,identical,4b41f8ed990f2895a8c8a6507064f8444f4ac4b286ce449c75471067bce82fa6
+Crawler,original,9,3988,50297,,,agree,completed,2044.88,512,identical,a4ed82be69b3e8f1a16de1b398e98293dad42d2214dc383c755c900a46429a92
+Crawler,original,10,3125,33600,,,agree,completed,1692.484,512,identical,3fa09fe0e711b572ec2131532442640ae9fbb43b5bd21aa990605b73b29525d6
+Crawler,original,11,2965,31090,,,agree,completed,1588.97,512,identical,ddced0f78d8f75e974599feebf69e27474cc3e6566bcf82f4452efc0ef2abc72
+Crawler,original,12,3599,39488,,,agree,completed,2262.813,512,identical,bdd4b010814de5620ea6ac36297b8d7b569201533f92207e6f6de646e3702e71
+Crawler,original,13,3293,36862,,,agree,completed,2091.915,512,identical,3822ada22baea4e5daea9f41c3e74f7a2cf33e617729f78374eb29419ec7db95
+Crawler,original,14,2882,28476,,,agree,completed,1871.102,512,identical,59a524162aa3df696725d6df71262fee17fd5dcebc831afcb1d8a13759be9bb9
+Crawler,original,15,2494,28250,,,agree,completed,1882.742,512,identical,fda3a2cdf214d68540b7930cab50b3ffc5b61133855f9039a8af4acdf0e4c85e
+Crawler,original,16,4306,19293,Crawler Mark 1 hits Shelf at tick 147: lower hip or narrow width,Mark 1 / Shelf at 146,agree,not admitted,,,identical,1a9c319cde12a16e624bacba0545b0551ce5368d5f54ffe4da03b363eafdfe74
+Crawler,original,17,7032,19196,Crawler Crown hits Shelf at tick 129: lower hip or narrow width,Crown / Shelf at 128,agree,not admitted,,,identical,79239c20489a570492d1f12c43cafc8df54c109163e50090a1ae44d4aec832e1
+Crawler,original,18,2700,31589,,,agree,completed,2185.843,512,identical,72e0f73c41a5dfd9ca93792a8f3b592b491fe8b292badb694764b1631de25522
+Crawler,original,19,3555,43928,,,agree,completed,2559.78,512,identical,ccc0ccd842cc48f1d119b87311e763806c9e059d7990b48c7337bcde3ef67cbe
+Crawler,original,20,3846,36336,,,agree,completed,2281.884,512,identical,b00df08634ee72bc3b88fa9fb3bb321f5d3586d4c91702ae39f3a3b6f663f649
+Crawler,original,21,4162,17391,Crawler Crown hits Shelf at tick 131: lower hip or narrow width,Crown / Shelf at 130,agree,not admitted,,,identical,91f84c2fb6c7108e33eaf2abfc6ceeec3782ee90e7f78e020fe0f41492f66a9c
+Crawler,original,22,3585,14455,Crawler Crown hits Shelf at tick 111: lower hip or narrow width,Crown / Shelf at 110,agree,not admitted,,,identical,30c78f6cf5a5e1df5b8a1ed055400e98671c370fd2addce216e9ce6773a2d0c4
+Crawler,original,23,4316,49494,,,agree,completed,2683.681,512,identical,f4b17199e28566125867fb118b9285303f151e7b981ddc205a13c4e556daca91
+Crawler,inlet,control,3036,37151,,,agree,completed,1903.319,512,identical,0f03571ed6ee57cf218c3066f93e828f4ebbafb755b1663522847fa126ef666c
+Crawler,inlet,0,4679,50938,,,agree,completed,2741.874,512,identical,f6008e7aad360e8f62ad62f0455b39233d7f6d90d8637562d1a01394d89b5863
+Crawler,inlet,1,2512,30269,,,agree,completed,1757.444,512,identical,4573588149e9514c0b0cd35573c144b9a17d409519507efdeb95b751e49c3526
+Crawler,inlet,2,3146,37708,,,agree,completed,1848.448,512,identical,a928e9298d47beceba763b840093386f04d636e64f7595b15d4889f4658b1e17
+Crawler,inlet,3,3117,36017,,,agree,completed,1866.303,512,identical,497c0475dcd5d1c3d0a6cc8009276fcac723f2408c0f9dac354fd733b029e53b
+Crawler,inlet,4,3889,20039,Crawler Mark 0 hits Shelf at tick 175: lower hip or narrow width,Mark 0 / Shelf at 174,agree,not admitted,,,identical,6f6e8e9898a71547171c0b18e0b227f937bf6c6c1ca50025dfe00017820fc552
+Crawler,inlet,5,3312,38726,,,agree,completed,1813.702,512,identical,2eaaf96ac4777fa1f2014b3d7d076265d930d6b2b2d014d9462bb8fa28b5a4fd
+Crawler,inlet,6,3651,47120,,,agree,completed,2071.488,512,identical,d30eb176d2b86f3d92f6b4d6bfd299c381fcafdfdb4d54b7376694ac4617db20
+Crawler,inlet,7,2756,33763,,,agree,completed,1629.723,512,identical,d617ff534b370e78a36cf7e7a99c94db79642b104e1c9e44b8739e63f2056617
+Crawler,inlet,8,3535,38306,,,agree,completed,1798.465,512,identical,4f41b521482d08bf1fbfbe9200a52e73b139a8549b89266144cb9547cc50b6d4
+Crawler,inlet,9,4160,51977,,,agree,completed,2146.527,512,identical,ca6f164fbebc5476d3bbc415bae64b9873466d6974c2ad34bf0b271e7e889b10
+Crawler,inlet,10,3120,37956,,,agree,completed,1703.61,512,identical,3ea2928ca93ee0918aa0169804015f4170ad67b9c9fbf4bb4564301512e5002f
+Crawler,inlet,11,2797,29770,,,agree,completed,1716.441,512,identical,fceb77f7f1633bdcd985a5b5ea3a7b6e315cd91e0dd2ceb05fb56a074c36d8a6
+Crawler,inlet,12,3827,40841,,,agree,completed,2015.871,512,identical,afda9e3483fbaa6e1641fbe4b5d0195640422e90c3b3ece5cddf85f2c6e6b598
+Crawler,inlet,13,3255,39786,,,agree,completed,1731.743,512,identical,212d1ac0e6eeeca42029845b06774c674da2c7150b749c7aa7f5ba0e954af2d8
+Crawler,inlet,14,2410,29531,,,agree,completed,1578.227,512,identical,de22f9116b1d7f030c172f265e4a9dce8a7e26bea9b862ef4fdd840146887fc6
+Crawler,inlet,15,2448,24727,,,agree,completed,1596.245,512,identical,edce258af144b50f5c93f7011cf435149c0c73fc2db304b4c5037584e6d77648
+Crawler,inlet,16,3796,42649,,,agree,completed,2184.78,512,identical,d20f411fe92eedaf23342109dc926b53f25ca0f6431489830922c1c94a974696
+Crawler,inlet,17,3953,20027,Crawler Mark 2 hits Shelf at tick 169: lower hip or narrow width,Mark 2 / Shelf at 168,agree,not admitted,,,identical,0d9be1a39454ef6755eb0be3f75f3a50974c4f43726c99a9ed3a316221b06494
+Crawler,inlet,18,2624,32963,,,agree,completed,1702.236,512,identical,fbf11adbb8f331c60326343a35cdeae058ac18a0be3fa46c0c80a7849d25c770
+Crawler,inlet,19,3616,40340,,,agree,completed,2282.004,512,identical,9fb3d62809a58ed5dab67ffd519f969d85a14a4bb2b886dc14793a9a2dd154a5
+Crawler,inlet,20,3087,34538,,,agree,completed,1814.856,512,identical,76614e6b4cbe9c97e004f58ccec249799309c163b3c87ae0f4e526d5f009f687
+Crawler,inlet,21,4207,20674,Crawler Mark 2 hits Shelf at tick 169: lower hip or narrow width,Mark 2 / Shelf at 168,agree,not admitted,,,identical,67cf7d7cb09344cf4ab6c66b9529edb11b44b97ce77e8b8b2c4837ee4bdf3e2e
+Crawler,inlet,22,3265,16807,Crawler Mark 1 hits Shelf at tick 145: lower hip or narrow width,Mark 1 / Shelf at 144,agree,not admitted,,,identical,565e18d28cdf41b3d27e579fe2db930aeae32508baeafd602d0a3a289349eb00
+Crawler,inlet,23,3355,41765,,,agree,completed,1814.708,512,identical,27a1c9f7605987e938008f399abdca8e67b9007c8ae0dbbb14d4b2c4d97c2907
+Wader,original,control,2102,37092,,,agree,completed,1845.448,512,identical,c68717ede222ca757677c6017afd51925acab0aef9f7e2237d25ffb306c010b6
+Wader,original,0,2223,9317,Wader Far Front Toe hits Reef -1 at tick 94: increase lift,Far Front Toe / Reef -1 at 93,agree,not admitted,,,identical,3e7152041ee9fd0a4966beffe3ea4b3ba7af08c88214993f2f473b89d1663d0b
+Wader,original,1,1863,28208,,,agree,completed,1731.553,512,identical,403b025ebd9f8483c80e9b2cdc148bb971f15af9b1d0e744d8342d584250ae71
+Wader,original,2,1928,27099,,,agree,completed,2030.587,512,identical,abbb88ef825c46296c9f04c9242fe9f5edfb84fdf517a1869e9d6eec9f1b4b35
+Wader,original,3,2064,32898,,,agree,completed,1916.538,512,identical,492510c6e0fb607d7a2c2bf95a3afe10a4707ae1700f338c3726a6809ae16fc3
+Wader,original,4,2645,10982,Wader Far Front Toe hits Reef -1 at tick 97: increase lift,Far Front Toe / Reef -1 at 96,agree,not admitted,,,identical,98c45de7c2b8a86d60e5025e6a3361b92f133d92dfd364bd77097630b6236178
+Wader,original,5,1906,10916,Wader Near Front Toe hits Reef -1 at tick 87: increase lift,Near Front Toe / Reef -1 at 86,agree,not admitted,,,identical,73077c5d17a4393a25e28663ac74640ba40eeb5933d54fd7bd2b7c1359544375
+Wader,original,6,2266,35433,,,agree,completed,1800.96,512,identical,b223c25228ed9ae5877b1c12ef9dee874fdef49cd155dd37a0e947ba0518db98
+Wader,original,7,2511,11189,Wader Far Front Toe hits Reef -1 at tick 92: increase lift,Far Front Toe / Reef -1 at 91,agree,not admitted,,,identical,aeaf1fb25be71f490f5465c4efff5a4ab59b47910e419860e6ba2e2827ef8688
+Wader,original,8,2699,39819,,,agree,completed,2013.518,512,identical,b6ddf4ef3bdd2b32a68e13f6a894edeb13a7711da7d0d8b3d1df67b414c1c30a
+Wader,original,9,1744,7914,Wader Far Front Toe hits Reef -1 at tick 69: increase lift,Far Front Toe / Reef -1 at 68,agree,not admitted,,,identical,bf15a664f68963420cfed84220ac01d203e0d09445612bac342eecee785d37c4
+Wader,original,10,2241,13868,Wader Far Front Toe hits Reef -1 at tick 86: increase lift,Far Front Toe / Reef -1 at 85,agree,not admitted,,,identical,e09213f5c309906c48ea797f0a5afa71255232b506433c8fd21975c64c892e49
+Wader,original,11,2109,9318,Wader Far Front Toe hits Reef -1 at tick 82: increase lift,Far Front Toe / Reef -1 at 81,agree,not admitted,,,identical,4476b11e7e3b19f64754a6ad452d2a3e18c1b61c9b653c7152753fc420d6e768
+Wader,original,12,2754,44203,,,agree,completed,2084.296,512,identical,8f9d91edeb5d1d4ff2890fd0dcd16785e62ee380cd7c0f616153741cef0c28c7
+Wader,original,13,2690,14544,Wader Near Front Toe hits Reef -1 at tick 124: increase lift,Near Front Toe / Reef -1 at 123,agree,not admitted,,,identical,a721b214d891b02562a382d838ae4e26f955de65fdd95266fb09a47c87cb0576
+Wader,original,14,2033,11905,Wader Far Front Toe hits Reef -1 at tick 84: increase lift,Far Front Toe / Reef -1 at 83,agree,not admitted,,,identical,a9e0eb542d5c5ac517143c00b67ed8d7e687fb74a9d038e5c59cd80e997c7e21
+Wader,original,15,1934,8834,Wader Far Front Toe hits Reef -1 at tick 69: increase lift,Far Front Toe / Reef -1 at 68,agree,not admitted,,,identical,558b573a492343dea1ebe5eb06bec5f760c39f47802fd97eac6c9a2f9ccedf4b
+Wader,original,16,2276,13749,Wader Far Front Toe hits Reef -1 at tick 82: increase lift,Far Front Toe / Reef -1 at 81,agree,not admitted,,,identical,69b95a2ed82db6ed230640d8ec2c8497a4b054fa50783220f9946781998f5f21
+Wader,original,17,2413,38061,,,agree,completed,1958.019,512,identical,ffa067c8f727042fa8591dc8edc587691cbf69c706220787038e0f5576dd7056
+Wader,original,18,1895,31660,,,agree,completed,1772.604,512,identical,07cb96caf262abe9900b5465702f67561e11aee97c9814612df5bbf987a7c7f9
+Wader,original,19,2065,11882,Wader Far Front Toe hits Reef -1 at tick 74: increase lift,Far Front Toe / Reef -1 at 73,agree,not admitted,,,identical,031565196d03fd2a5083de9d3b6936f8c585163813565e27e36d2ec2efaa9dea
+Wader,original,20,1938,8560,Wader Far Front Toe hits Reef -1 at tick 76: increase lift,Far Front Toe / Reef -1 at 75,agree,not admitted,,,identical,1a911e2f9bb4a246d6beed15a200bba7253e9d389373c272f06eb99651226b4e
+Wader,original,21,2162,12979,Wader Far Front Toe hits Reef -1 at tick 91: increase lift,Far Front Toe / Reef -1 at 90,agree,not admitted,,,identical,707a96e7cda873012f27a7e16fb4a83b49b14ddd079c6313ebab66d7b1875006
+Wader,original,22,2156,32686,,,agree,completed,1823.721,512,identical,45dbe2695b086e5a1d894825f9c461f5a60a2e94eafad6627d0ba4cce3d00dc9
+Wader,original,23,2046,8116,Wader Far Front Toe hits Reef -1 at tick 74: increase lift,Far Front Toe / Reef -1 at 73,agree,not admitted,,,identical,788163b79673f8fe35583960745fae1fda8444bbddafc26e70dee1fd746361d9
+Wader,inlet,control,2105,32866,,,agree,completed,1718.902,512,identical,3324f1f94a97152b6ed67409acbc7fcadb6378ad823ff4bc115d7e20631c8975
+Wader,inlet,0,2182,8944,Wader Far Front Toe hits Reef -1 at tick 97: increase lift,Far Front Toe / Reef -1 at 96,agree,not admitted,,,identical,709f2f43d9eedacb318435bcc365bd16ea80cfbd2d07b8bc849c9338f712667c
+Wader,inlet,1,1698,24011,,,agree,completed,1610.711,512,identical,43dddc67d6491cc3c611472ff6d32ca8f576be1ae444641e72d5c4cdcf684664
+Wader,inlet,2,1849,30095,,,agree,completed,1879.058,512,identical,c3c8d236c51d1770490f03f7ff22899142b82fba9653585665a28a59b4022b58
+Wader,inlet,3,1948,29500,,,agree,completed,1886.371,512,identical,707677f34c12f4a2e4997a1ab0b25a60f8b56fd686df2b7cff6f8510b0910727
+Wader,inlet,4,2668,11057,Wader Far Front Toe hits Reef -1 at tick 99: increase lift,Far Front Toe / Reef -1 at 98,agree,not admitted,,,identical,07549e4344e2be0c0dcfdf94b3870c89996a0d401919edd4d1f396b646328924
+Wader,inlet,5,1966,36020,,,agree,completed,1892.621,512,identical,64f8432abd430cd082cb02dd3a012e591ed94a1237afae969e0acc031129fd52
+Wader,inlet,6,2433,32191,,,agree,completed,1679.614,512,identical,017952c102af49cab3f8d65de4b77b488af01aa12d2456c9690e4a80899dfd72
+Wader,inlet,7,2472,13300,Wader Far Front Toe hits Reef -1 at tick 92: increase lift,Far Front Toe / Reef -1 at 91,agree,not admitted,,,identical,e037ba7e09ab1a9ff3b58bb85e4c55eeab3fe280dd1cd23c99fd8663b64ab399
+Wader,inlet,8,2583,37066,,,agree,completed,1987.999,512,identical,5179e5d62f89a7a573e3cbb3f3c5b8c70a737964ece353dcdc33ac0590a4ac7f
+Wader,inlet,9,1867,7204,Wader Far Front Toe hits Reef -1 at tick 70: increase lift,Far Front Toe / Reef -1 at 69,agree,not admitted,,,identical,17952929222e99dc2a4821eadd4bf47aa78e2a8e44a5f82c94301f7d7c519227
+Wader,inlet,10,2247,9937,Wader Far Front Toe hits Reef -1 at tick 88: increase lift,Far Front Toe / Reef -1 at 87,agree,not admitted,,,identical,2d198497583ace717d76138a6620bbe704ffc27545a9126a28e06ff0fe032f55
+Wader,inlet,11,2113,8969,Wader Far Front Toe hits Reef -1 at tick 83: increase lift,Far Front Toe / Reef -1 at 82,agree,not admitted,,,identical,ad872a34b6dc215056b8abb7fcc2c5b77baa71dc416fece2858e9dab3e43ccbf
+Wader,inlet,12,2862,43343,,,agree,completed,2224.78,512,identical,cc10006fa1b5af4ccf062866ebb4edc94f5f977d13d9aef920db8c1552c74ba8
+Wader,inlet,13,2712,42339,,,agree,completed,2031.457,512,identical,a7f8e0f26cc888be6664c126bd9045fb3689085fb28806c0aec2e545c6510654
+Wader,inlet,14,2338,10000,Wader Far Front Toe hits Reef -1 at tick 84: increase lift,Far Front Toe / Reef -1 at 83,agree,not admitted,,,identical,6fbcd0b9287c9e36141b3fe63cac64124785653a28bf291e27b92fd14ebcc73c
+Wader,inlet,15,2010,13385,Wader Far Front Toe hits Reef -1 at tick 70: increase lift,Far Front Toe / Reef -1 at 69,agree,not admitted,,,identical,80bedeabd89abe1be2e2fb85fc7d45a534131a4e3487b5a47f49cc676398af89
+Wader,inlet,16,2243,11195,Wader Far Front Toe hits Reef -1 at tick 84: increase lift,Far Front Toe / Reef -1 at 83,agree,not admitted,,,identical,785dc850ca2ea00abbe685aeac131445dd8c8d3db40aec2c825e459b02ea2b70
+Wader,inlet,17,2230,43183,,,agree,completed,2045.42,512,identical,a95dde99aa18940c2877cd99db0fe1318495e628c707d09edbc9147efb37d51e
+Wader,inlet,18,1961,27027,,,agree,completed,1835.043,512,identical,4cdb80ce06096a806d9cdf5fdf91c8ce26ddb40f17d9e0f3d68a760d91bfe5f4
+Wader,inlet,19,2095,9431,Wader Far Front Toe hits Reef -1 at tick 76: increase lift,Far Front Toe / Reef -1 at 75,agree,not admitted,,,identical,dcb1eb04b04da80a510ab7a4a0d5ed4a970e58a6d7b7c847013d4d3d3f7905a4
+Wader,inlet,20,1908,10319,Wader Far Front Toe hits Reef -1 at tick 78: increase lift,Far Front Toe / Reef -1 at 77,agree,not admitted,,,identical,30f491df5467033460c87d0b5f23eba6c0f2a285d62a206d26b8b73930b7757f
+Wader,inlet,21,2249,36578,,,agree,completed,2011.061,512,identical,2aeccd60dacad3228e7c920a4ad49c437ddb4f4ccc0ee929b245909fdc6883c2
+Wader,inlet,22,2166,31538,,,agree,completed,2019.551,512,identical,50aa2f3a17a3642baf215ec6cd47b1eb7567b8cf4de3176c31c64858d1e081f7
+Wader,inlet,23,2117,8475,Wader Far Front Toe hits Reef -1 at tick 76: increase lift,Far Front Toe / Reef -1 at 75,agree,not admitted,,,identical,43f537db8f4052fd145a48db606bce3a69b3dc25c6765a2563a7c4e2b54da963
+Lift,original,control,0,1536,,,agree,completed,449.825,175/165,identical,d2c6b15cd756d584ccbaad526e322c5ef29355de1b34f220161facdf6ccc6ee7
+Lift,original,0,165,122,Iris overlaps East frond: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,75894173b6c7835b49ccd8c931055b5f36bb3e9b36d2af47147f8844bd787cf1
+Lift,original,1,142,114,,,agree,completed,434.147,175/165,identical,7da0cedbae2e0901254319c66cb51b1640f57f7b9cbf6e91bec5ac13ec65c4b2
+Lift,original,2,194,117,East frond overlaps Pollen lift: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,1bb5e854007f4ea8f10b542f5af738e02febf5e367064967058923f35e276019
+Lift,original,3,108,85,East bell overlaps Stalk: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,43b60ba3efe4501a4eb9f4aeca13e1742cc8a4a2966047f0b06d515d56125b72
+Lift,original,4,136,118,,,agree,completed,441.716,175/165,identical,1759409a96f8021e3edcb0a837c298a9c6f284fa50fab4e3632e254c3e437922
+Lift,original,5,166,151,,,agree,completed,446.444,175/165,identical,ef607cb6ccf3bf0b3c4b98a00621aa0dc86348f1c5b17db0cb38e419a41892d9
+Lift,original,6,168,124,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,546dd7840e816e41a9687f0061704ffe5b4c7bea2c1c41474ef14bca7d11e1ee
+Lift,original,7,124,103,,,agree,completed,439.111,175/165,identical,949f0a9e9508b6ba5a06a25b5cd132f6fe82e2c08eb08bd9e17ff34ef7c4945b
+Lift,original,8,164,140,,,agree,completed,447.037,175/165,identical,8859b50bce7112bbd8bc9203a20252ac0de574a92f79c9f89946a945e91315c4
+Lift,original,9,172,137,,,agree,completed,461.679,175/165,identical,49c5007856a1f05a8ae984bc3dabd11402c73d4a7dfe1bddfc4bc369e3a3ee61
+Lift,original,10,162,116,West frond overlaps Pollen lift: separate these sockets or shorten their travel,6 / 3,agree,not admitted,,,identical,8a73fc44ceb640e4b645aed6542bd1b06f402ac2eda018d3cb44756614ab5e34
+Lift,original,11,139,96,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,4222db24fa3ceca64a1e402c25c390572c5d224b5e8381208d314833a840d7a7
+Lift,inlet,control,0,173,,,agree,completed,457.694,175/165,identical,0e903b0cb0102b62cb6adb4ceb7c073cc0a0c8f1eb4120e37e38d8912933a793
+Lift,inlet,0,162,124,Iris overlaps East frond: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,c2278c00e6ef616938581b604862cf9e314b7969714b30204a68ae11838ec6ee
+Lift,inlet,1,116,93,,,agree,completed,440.495,175/165,identical,c7d2d9b7506f3058bccc424111a5328efcc827ed6348c1c1789d6496366f3392
+Lift,inlet,2,168,114,East frond overlaps Pollen lift: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,b46cdb0e706465a4a9565d8a3c5e7a18ec32a6f880463e6f6aff10556c40cf90
+Lift,inlet,3,155,116,East bell overlaps Stalk: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,93d715465cb6b01f5184cf4e0297cb09961388553a12b0237e32760f4bab37c9
+Lift,inlet,4,141,119,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,1ed032e585ef3c0dd403bd8814bf1fc2b8966ca8b0b0f6b6118e72e88b15db45
+Lift,inlet,5,126,95,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,9d5a38567d85b7fd02e48280d27fc29b78fbc8b4f185dd5a5222a846570a0f06
+Lift,inlet,6,119,94,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,7053ee08dbe9b22663b1e37efd799fbc7126c72b6e047a731e691a055c51fc7c
+Lift,inlet,7,116,96,,,agree,completed,494.848,175/165,identical,e72f4774981129d95e6abb543ff5a03df7f28bf3951df80c194ca16762d12132
+Lift,inlet,8,193,195,,,agree,completed,439.163,175/165,identical,745e3a3b2d8e6c2c96b5967531730f81abb0962c33bb32b0e1e2334320d80bde
+Lift,inlet,9,193,167,,,agree,completed,448.025,175/165,identical,ef92934982b2103284e9afa31d86bfef1fb60fc873c14a6080773be5139f0d44
+Lift,inlet,10,193,130,Pollen lift strikes East arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,9dbfae8c9d45ec0454560d8ca2a53de2fc95a010736289ea1f98c95f6b4e49c0
+Lift,inlet,11,161,115,Pollen lift strikes East arch during extension: widen the gap or narrow the part,3 / 5,agree,not admitted,,,identical,3aa01f85c3ed2b34586a7a9b9cf68f6c941c878574cceeafd311732250f6edb8
+Lift,narrows,control,0,198,,,agree,completed,441.095,175/165,identical,60e298e8194cd616148ddc4c75f45c4ae441868698827365c664fa86b1ca9584
+Lift,narrows,0,162,133,Iris overlaps East frond: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,2a75851895d2d109c578062f186bad1d31da7b4ca3b42c8d8a988bdf29b49e47
+Lift,narrows,1,126,112,,,agree,completed,442.842,175/165,identical,6a10778173bd732be5deca7c25ad584347f80008c88977851b4d463f4b534ceb
+Lift,narrows,2,163,122,East frond overlaps Pollen lift: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,94dffbd0d4f4250a3315cdcca156820224fb6075e4e093177d618b061ff525b4
+Lift,narrows,3,114,86,East bell overlaps Stalk: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,6976a16407e4ea71779105bf2c43a4da8bb08578b74f9742bb9fadfa2a95f3a3
+Lift,narrows,4,136,97,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,3f51a176e984a3262c995f7ffa24d1a5285bed3825ee04555b82a793e91fe351
+Lift,narrows,5,129,91,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,79f22f764b21ddd6af27d545374a8aa689beed5830722b081666216d968094bc
+Lift,narrows,6,142,106,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,5676eb88095a65e43ed920bddb5357082ad841c6aef662cf627c6f4f9f26e817
+Lift,narrows,7,128,111,,,agree,completed,448.229,175/165,identical,1d825d8b691b97cd6d115f2b9d719159a77f13e5685e006c7939c2741e4199b0
+Lift,narrows,8,182,143,,,agree,completed,456.693,175/165,identical,d628ef7e7a95190ded1aeb214ed310cb8b9d4c4b17beade89032595f6bbea167
+Lift,narrows,9,171,152,,,agree,completed,463.569,175/165,identical,0f1f99bab5fab920c4376287c626e81b5afea34d1fa93d0ba588ba6a62d6980f
+Lift,narrows,10,173,113,Pollen lift strikes West arch during extension: widen the gap or narrow the part,6 / arch,agree,not admitted,,,identical,4eab93557e4c8a4f5b4096675c220fb187d5f0ca48ec2b8fefcbbaf346aabc7b
+Lift,narrows,11,145,97,Pollen lift strikes West arch during extension: widen the gap or narrow the part,3 / 5,agree,not admitted,,,identical,83e02cc15ef31d4e89cf30277c164e086f45ac3ac46272236b81f3232d2026fe
+Store,original,control,0,203,,,agree,completed,455.674,177/167,identical,47aaf760ef5363fb3a12f3297a9e1ce35140b379f9a0076e59ba0a6952601ddd
+Store,original,0,168,131,Iris overlaps East frond: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,e5c91d509e82c998cc4115126dccdd2e7ddd3729445848480e751d2282888be5
+Store,original,1,148,118,,,agree,completed,450.686,177/167,identical,25186f8d87bc84d8e9e58aa80eb3bbd3a33ccc9a479b612ce265c8d5a87fe802
+Store,original,2,173,121,East frond overlaps Pollen lift: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,2ef2c93bd651e2dc130c91dc7da1a3b5fd2c2c824868e67e137db82c693883b5
+Store,original,3,118,90,East bell overlaps Stalk: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,9e6cf4e1e52ca4c2acec7b753ffbb90ca5043958160062b89a404c36d783fcb2
+Store,original,4,113,103,,,agree,completed,454.118,177/167,identical,4c8c484990f26a3339323bb59c94d157383a7d9465950864d6a762bdedc1f421
+Store,original,5,163,141,,,agree,completed,473.107,177/167,identical,cf7b20390a38549f3c66e6e304c534d5bc310ff3b4f92b192db2ef201111f8b0
+Store,original,6,179,137,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,56654b8531ed3b1eff71d53fbfe5945a42aee3b9195713228e23f277e025ffe3
+Store,original,7,141,115,,,agree,completed,488.464,177/167,identical,8d3358044c0e73a3e199d02b1fae86bd36e9f78e9317ccf4ac2ba4eb2a8159af
+Store,original,8,170,139,,,agree,completed,484.026,177/167,identical,5f7aa7aead2a790b93fa9af7b6d866ff334ba32269096282ee4f65225078e339
+Store,original,9,183,161,,,agree,completed,473.785,177/167,identical,c04123b10439c6e88ee7f155064412d1e3a942a5638e9faedb8037dce0721035
+Store,original,10,168,120,West frond overlaps Pollen lift: separate these sockets or shorten their travel,6 / 3,agree,not admitted,,,identical,ca420fc3aee7f8127f5236a642d21dd61ea22bb389f9d6937b6b9d8b32a1e31e
+Store,original,11,128,94,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,6facff699d0d6fe531cb9ed8c4569e8be621967fa2d418c011ea6a81d0508fd3
+Store,inlet,control,0,169,,,agree,completed,460.852,177/167,identical,9d0cdf4d98c2d33b9320698136ee1f2f84174a0343c4584cdc4d36ada3153282
+Store,inlet,0,167,128,Iris overlaps East frond: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,8de36dcd8c78567ef0d6233f061dc3d219ff7f7e54cda45859600945b72a6be7
+Store,inlet,1,125,109,,,agree,completed,436.301,177/167,identical,3f10e99a4fab807ccdf2b97d569e7fd2727769f5e8ba33fe8e15b3702d4e14a4
+Store,inlet,2,167,117,East frond overlaps Pollen lift: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,d58d8a416337abeb10bcb78253437dc0552c298ebe0d68fa22114bfce9627bdc
+Store,inlet,3,118,91,East bell overlaps Stalk: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,3bcae6db77f2f0a640ea597349e878549966404c54d48a77aadee81395a93592
+Store,inlet,4,174,137,,,agree,completed,460.975,177/167,identical,15905e28c2f37fae61075153a9f2625e6628533515098b79fd6ebea4f9e82c1d
+Store,inlet,5,164,139,,,agree,completed,486.17,177/167,identical,fdd81bbc95f4818f87485d88ccfcd2a6c7ac2c632e87b70c87ee74b6146ea815
+Store,inlet,6,210,140,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,f9f2cdc881beafee4173b5277f49318bcd392ecfba7ad6d6b33c9e66b05f7159
+Store,inlet,7,168,137,,,agree,completed,497.938,177/167,identical,1191801339cb37986e2fb1cdfdc9f7d78ffd4749cbce8d60d23c426b70084f7d
+Store,inlet,8,168,132,,,agree,completed,550.456,177/167,identical,3b1e1359f110cf589fc20a2b36256270754add325a4b69e2eb76b6f18e8558c0
+Store,inlet,9,199,167,,,agree,completed,716.203,177/167,identical,61f05a3ff1108497fbb53a701a99f6085bdb295be0fe17fe7fecaa4bdad15856
+Store,inlet,10,185,129,West frond overlaps Pollen lift: separate these sockets or shorten their travel,6 / 3,agree,not admitted,,,identical,5c19126c7355bff5d2f2c7073192aaff566ef185913b49f25cb2dff93fa6cd38
+Store,inlet,11,284,323,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,dff74ad2badc46ab94c120ad042045613714faaca99bb984a2e3386c0eeebafb
+Store,narrows,control,0,248,,,agree,completed,664.017,177/167,identical,bf80305b1808d77a153ff07aa9764f8cf75b0327dc0cde7545339631df85ac6b
+Store,narrows,0,206,221,Iris overlaps East frond: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,8dd18ee12e583b98a1051a9b2d432063d6f6e10c71688e7d78d8e5be0472382b
+Store,narrows,1,175,153,,,agree,completed,631.495,177/167,identical,e688589fd5049851f0c1a9f44577fea6b12dbb2fe85a5aea43dc09bd0c7fe9b7
+Store,narrows,2,173,131,East frond overlaps Pollen lift: separate these sockets or shorten their travel,4 / 5,agree,not admitted,,,identical,3733fd7157cf11a2d5d8501e67c070d67c1bdc56a981074e9283c2a98bc7ec18
+Store,narrows,3,184,143,East bell overlaps Stalk: separate these sockets or shorten their travel,2 / 8,agree,not admitted,,,identical,536cde88969c4f56a5caa3c2bb62b319b2cf70cfc580f6291897cf19e069d2c0
+Store,narrows,4,169,109,,,agree,completed,600.516,177/167,identical,559a3109c973a0a05f21e64d973531bb7f9692d3c387873a5613ae40936e869e
+Store,narrows,5,186,159,,,agree,completed,614.862,177/167,identical,b6d355c0b096136aeac4057dab340eb21eb6a6b8bd5b64554ed79d81bcdb24ec
+Store,narrows,6,178,133,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,949c856722505a60c4f9b86fad7ffb2a1e8b5fc735312f011c301e5f2d57b6f8
+Store,narrows,7,175,140,,,agree,completed,600.365,177/167,identical,87b571230fe3f04a5ff002dcc5398458f807d32c0eae47c8a5e3754c9cfeef35
+Store,narrows,8,182,158,,,agree,completed,675.864,177/167,identical,bfe67afe14b3c5cda47ab3c09927fc6eeb6bd192e1f7b0fae92b8bd28d699558
+Store,narrows,9,177,152,,,agree,completed,586.978,177/167,identical,8d8b4e9646579bc3022c744da72a6c2c85a65aea2c2337e829ce0b946582b499
+Store,narrows,10,165,127,West frond overlaps Pollen lift: separate these sockets or shorten their travel,6 / 3,agree,not admitted,,,identical,f553e5dfb22a42ab9e6ecd662657dbac335bf97db1f8a026dfdd8ccebc2b54bd
+Store,narrows,11,254,122,West frond overlaps Pollen lift: separate these sockets or shorten their travel,3 / 5,agree,not admitted,,,identical,c683545221f745070c5c37d24cc4d05575e3ff8bb3a862a97af5e3cb007b6379

@@ -95,6 +95,7 @@ impl LodBridge {
 #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 #[allow(clippy::large_enum_variant)]
 pub enum MeshOp {
+    PreloadTiles(Vec<String>),
     BeforeSolve {
         plugin: String,
         names: Vec<String>,
@@ -127,6 +128,11 @@ pub enum MeshOp {
         plugin: String,
         name: String,
         visible: bool,
+    },
+    /// Replaces the texture coordinates of a mesh with one surface.
+    Uvs {
+        plugin: String,
+        change: blockloom_plugin_api::mesh::MeshUvs,
     },
     /// Moves a kinematic mesh; a mesh that is not kinematic stays put.
     Pose {
@@ -227,6 +233,17 @@ pub struct PluginHost {
 }
 
 impl PluginHost {
+    pub(crate) fn previewing(&self) -> bool {
+        #[cfg(feature = "plugins")]
+        {
+            self.previewing.is_some()
+        }
+        #[cfg(not(feature = "plugins"))]
+        {
+            false
+        }
+    }
+
     pub fn active(&self) -> bool {
         #[cfg(feature = "plugins")]
         {
@@ -243,6 +260,7 @@ impl PluginHost {
 #[cfg(feature = "plugins")]
 #[allow(clippy::large_enum_variant)]
 enum Applied {
+    PreloadTiles(Vec<String>),
     MeshBeforeSolve {
         plugin: String,
         names: Vec<String>,
@@ -288,6 +306,10 @@ enum Applied {
     Pilot {
         plugin: String,
         effect: blockloom_plugin_api::pilot::PilotEffect,
+    },
+    MeshUvs {
+        plugin: String,
+        change: blockloom_plugin_api::mesh::MeshUvs,
     },
     MeshVisibility {
         plugin: String,
@@ -386,8 +408,10 @@ fn applied(outcomes: Vec<Outcome>) -> Vec<Applied> {
                     args: args.iter().map(event_arg).collect(),
                 },
                 Effect::Mesh(mesh) => Applied::Mesh { plugin, mesh },
+                Effect::PreloadTiles { textures } => Applied::PreloadTiles(textures),
                 Effect::MeshHandoff(change) => Applied::Handoff { plugin, change },
                 Effect::RemoveMesh { name } => Applied::RemoveMesh { plugin, name },
+                Effect::MeshUvs(change) => Applied::MeshUvs { plugin, change },
                 Effect::MeshPose(pose) => Applied::MeshPose { plugin, pose },
                 Effect::MeshMass(mass) => Applied::MeshMass { plugin, mass },
                 Effect::MeshBeforeSolve { names } => Applied::MeshBeforeSolve { plugin, names },
@@ -461,9 +485,11 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                 actor,
             }),
             Applied::Mesh { .. }
+            | Applied::PreloadTiles(_)
             | Applied::MeshMass { .. }
             | Applied::MeshBeforeSolve { .. }
             | Applied::Handoff { .. }
+            | Applied::MeshUvs { .. }
             | Applied::MeshVisibility { .. }
             | Applied::RemoveMesh { .. }
             | Applied::MeshPose { .. }
@@ -479,6 +505,7 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
                     message: "a plugin drew a mesh, which only a 3D game can show".to_string(),
                 });
             }
+            Applied::PreloadTiles(paths) => engine.plugins.meshes.push(MeshOp::PreloadTiles(paths)),
             Applied::Mesh { plugin, mesh } => {
                 engine.plugins.meshes.push(MeshOp::Put { plugin, mesh })
             }
@@ -508,6 +535,9 @@ fn apply(engine: &mut Engine, outcomes: Vec<Applied>) {
             }),
             Applied::RemoveMesh { plugin, name } => {
                 engine.plugins.meshes.push(MeshOp::Remove { plugin, name })
+            }
+            Applied::MeshUvs { plugin, change } => {
+                engine.plugins.meshes.push(MeshOp::Uvs { plugin, change })
             }
             Applied::MeshPose { plugin, pose } => {
                 engine.plugins.meshes.push(MeshOp::Pose { plugin, pose })
@@ -901,7 +931,7 @@ pub fn sync_sections(
 
 /// Invokes a Workbench cosmetic paint op (`paint_commit` / `paint_undo`) on a
 /// hosted world plugin and routes its visual-only effects to the host.
-#[cfg(feature = "workbench")]
+#[cfg(any(feature = "workbench", all(test, feature = "plugins")))]
 pub(crate) fn call_workbench_op(
     engine: &mut Engine,
     plugin: &str,
@@ -2548,6 +2578,7 @@ mod tests {
         engine.plugins.loadout.plugins = vec![plugin(false)];
         preview_with(&mut engine, open);
         assert!(!engine.plugins.active());
+        assert!(!engine.plugins.previewing());
         assert_eq!(opened.get(), 0);
 
         // One that did draws its world, without saying anything.
@@ -2614,6 +2645,7 @@ mod tests {
         engine.project.plugin_resources.push(world(16));
         preview_with(&mut engine, open);
         assert_eq!(opened.get(), 2);
+        assert!(engine.plugins.previewing());
         let clear = engine
             .plugins
             .meshes
@@ -2648,6 +2680,7 @@ mod tests {
         engine.running = false;
         preview_with(&mut engine, open);
         assert!(!engine.plugins.active());
+        assert!(!engine.plugins.previewing());
     }
 }
 

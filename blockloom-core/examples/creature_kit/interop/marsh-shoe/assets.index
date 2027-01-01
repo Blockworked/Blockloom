@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "resources": {
+    "assets/creatures/a6ea6efa6f271fbfc78ef1ec655aad5ef38e17b81c06917aa4e3ee19f81d9700.glb": {
+      "id": "30755c9c12944eaa93ad81f3d5604b62"
+    },
+    "assets/creatures/editions/83e2edd00affe515437d577b0f8db25ab3cd3492d2b8551241c0760f2b683da6.json": {
+      "id": "e9d984ca88434bf0b327b3d47ee84128"
+    }
+  }
+}

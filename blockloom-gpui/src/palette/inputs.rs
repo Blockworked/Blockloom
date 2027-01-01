@@ -15,6 +15,8 @@ pub(super) type Set = BTreeSet<String>;
 struct Names {
     layers: Vec<String>,
     three_d: bool,
+    checkpoint_bridge: bool,
+    checkpoint_scene: bool,
     selected: String,
     groups: BTreeMap<&'static str, Set>,
     fields: BTreeMap<String, Set>,
@@ -54,6 +56,12 @@ fn options(values: &[&str]) -> Vec<Choice> {
 impl Inputs {
     pub fn three_d(&self) -> bool {
         self.names.borrow().three_d
+    }
+    pub fn checkpoint_bridge(&self) -> bool {
+        self.names.borrow().checkpoint_bridge
+    }
+    pub fn checkpoint_scene(&self) -> bool {
+        self.names.borrow().checkpoint_scene
     }
     pub fn set_mix(&self, id: &str, expanded: bool) {
         self.details.borrow_mut().insert(id.into(), expanded);
@@ -191,6 +199,8 @@ impl Inputs {
         let mut names = Names {
             layers: super::layer_names(project),
             three_d: project["world"]["mode"] == "ThreeD",
+            checkpoint_bridge: project["checkpoint"]["scenario"] == "Bridge",
+            checkpoint_scene: project["checkpoint"]["scenario"] == "Scene",
             ..Default::default()
         };
         for definition in list(&project["globals"]) {

@@ -778,9 +778,17 @@ fn the_gatehouse_is_played_with_its_own_keys() {
 
     let crate_room = [0.0, 0.95, -4.0];
     stage.go(crate_room);
-    for (name, word) in [("Blue crate", "closed"), ("Red crate", "open")] {
+    // Both crates handle F. Approach Blue from the east, out of Red's reach.
+    stage.go([6.0, 0.95, -2.5]);
+    for (name, other, offset, word) in [
+        ("Blue crate", "Red crate", 1.1, "closed"),
+        ("Red crate", "Blue crate", 0.0, "open"),
+    ] {
         let at = stage.at(name);
-        stage.go([at.x, 0.95, at.z + 1.2]);
+        stage.go([at.x + offset, 0.95, at.z + 1.2]);
+        let player = stage.at("Player");
+        assert!(stage.at(name).distance(player) < 2.0, "{name} out of reach");
+        assert!(stage.at(other).distance(player) >= 2.0, "{other} in reach");
         stage.key("f");
         stage.wait(0.6);
         let ahead = stage.at(name) - stage.at("Player");

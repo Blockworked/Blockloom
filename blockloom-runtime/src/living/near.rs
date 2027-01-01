@@ -64,7 +64,7 @@ pub(crate) struct Near {
     looks: Vec<String>,
     /// Resource, actor, how many each stands for, the most of them.
     crowds: Vec<(u32, String, i64, u32)>,
-    most: usize,
+    pub most: usize,
     pub leases: BTreeMap<Part, Lease>,
     regions: BTreeSet<u32>,
     /// Wanted and past the limit.
@@ -147,6 +147,24 @@ impl Near {
         self.regions.contains(&region)
     }
 
+    /// Where somebody of this region stands to begin with, and which way
+    /// they face.
+    pub fn stands(&self, region: u32, who: &Id) -> (Vec3, Quat) {
+        let hash = who.stable_hash();
+        let turn = Dice::new(hash, &[1]).below(3600) as f32 / 3600.0 * std::f32::consts::TAU;
+        let at = self.places.spots[region as usize]
+            .as_ref()
+            .map_or(Vec3::ZERO, |spot| {
+                spot.center + self.places.own(spot, hash, 0)
+            });
+        (at, Quat::from_rotation_y(turn))
+    }
+
+    pub fn middle(&self, region: u32) -> Option<Vec3> {
+        let spot = self.places.spots.get(region as usize)?.as_ref()?;
+        Some(spot.center)
+    }
+
     /// The scene went and took its actors along.
     pub fn forget(&mut self) {
         self.leases.clear();
@@ -177,7 +195,10 @@ impl Near {
         effects: &mut PendingEffects,
         transforms: &Query<&Transform>,
     ) {
-        if self.looks.iter().all(String::is_empty) && self.crowds.is_empty() {
+        if self.looks.iter().all(String::is_empty)
+            && self.crowds.is_empty()
+            && world.creatures().is_none()
+        {
             return;
         }
         self.waiting &= world.behind() > world.limits().behind;
@@ -254,7 +275,9 @@ impl Near {
             let spot = self.places.spots[at as usize].as_ref().expect("it is near");
             for &who in &region.here {
                 let e = &s.entities[who as usize];
-                if !self.looks[e.kind as usize].is_empty() {
+                // A creature has a body of its own.
+                let grown = world.recipe_of(who).is_some();
+                if !self.looks[e.kind as usize].is_empty() && !grown {
                     let place = spot.center + self.places.own(spot, e.id.stable_hash(), 0);
                     wanted.insert(Part::Person(who), (place, false));
                 }
@@ -417,6 +440,8 @@ impl Near {
                         Standing {
                             who: world.state().entities[*who as usize].id.clone(),
                             owner: lease.owner,
+                            part: None,
+                            body: false,
                         },
                     );
                 }
@@ -498,6 +523,8 @@ fn eyes(engine: &Engine, transforms: &Query<&Transform>) -> Vec<Vec3> {
             .is_some_and(|motor| motor.owner == MotorOwner::Player)
     }));
     ids.into_iter()
+        // A creature walks by a controller too, and doesn't look at itself.
+        .filter(|id| !blockloom_core::living::sense::is_part(id))
         .filter_map(|id| transforms.get(*engine.entities.get(id)?).ok())
         .map(|transform| transform.translation)
         .collect()

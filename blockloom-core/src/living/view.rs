@@ -7,6 +7,9 @@ use super::state::*;
 use super::world::World;
 use serde::{Deserialize, Serialize};
 
+mod creatures;
+pub use creatures::{CreatureView, FamilyLine, MemberLine, PartLine};
+
 /// The whole world at a glance.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -146,6 +149,9 @@ pub struct PersonView {
     /// Field, whose, value, and the tick they heard it.
     pub known: Vec<(String, String, String, i64)>,
     pub life: Vec<Line>,
+    /// Its body and its line, when it belongs to a family.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creature: Option<Box<CreatureView>>,
 }
 
 /// One line of history.
@@ -178,6 +184,8 @@ pub struct Report {
     pub person: Option<PersonView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub materials: Option<MaterialReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub families: Vec<FamilyLine>,
 }
 
 /// Bounded, read-only inspection. Actors and clients never own these quantities.
@@ -407,6 +415,68 @@ impl Words<'_> {
             ),
             Change::Told { message } => format!("told the game \"{message}\""),
             Change::Note { text } => text.clone(),
+            Change::Body { who, what } => self.body(*who, what),
+        }
+    }
+
+    /// A part by what its recipe calls it, or by its path when the recipe
+    /// it grew under is another by now.
+    fn part(&self, who: u32, path: &str) -> String {
+        let found = self.s.creatures.as_ref().and_then(|all| {
+            let creature = all.all.get(&who)?;
+            let part = creature.plan.parts.get(creature.plan.find(path)?)?;
+            let recipe = &all.version(creature).recipe;
+            Some(recipe.parts[part.part].title().to_string())
+        });
+        found.unwrap_or_else(|| path.to_string())
+    }
+
+    fn body(&self, who: u32, what: &Bodily) -> String {
+        let name = self.who(who);
+        let parts = |paths: &[String]| {
+            let mut count: Vec<(String, usize)> = Vec::new();
+            for path in paths {
+                let title = self.part(who, path);
+                match count.iter_mut().find(|(t, _)| *t == title) {
+                    Some((_, n)) => *n += 1,
+                    None => count.push((title, 1)),
+                }
+            }
+            let list: Vec<String> = count
+                .into_iter()
+                .map(|(title, n)| {
+                    if n == 1 {
+                        title
+                    } else {
+                        format!("{n} x {title}")
+                    }
+                })
+                .collect();
+            list.join(" and ")
+        };
+        match what {
+            Bodily::Born { parents } if parents.is_empty() => format!("{name} hatched"),
+            Bodily::Born { parents } => {
+                let parents: Vec<String> = parents.iter().map(|p| self.who(*p)).collect();
+                format!("{name} was born to {}", parents.join(" and "))
+            }
+            Bodily::Grew { parts: grew, again } => format!(
+                "{name} grew {}{}",
+                parts(grew),
+                if *again { " again" } else { "" }
+            ),
+            Bodily::Mended { parts: whole } => format!("{name} mended {}", parts(whole)),
+            Bodily::Hurt { part, amount } => {
+                format!("{name}'s {} was hurt by {amount}", self.part(who, part))
+            }
+            Bodily::Lost { parts: lost } => format!("{name} lost {}", parts(lost)),
+            Bodily::Salvaged { what } => format!("{what} was taken up from what {name} left"),
+            Bodily::Remodelled { version } => {
+                format!("{name} went over to version {} of its recipe", version + 1)
+            }
+            Bodily::Balked { part, why } => {
+                format!("{name} couldn't grow {}: {why}", self.part(who, part))
+            }
         }
     }
 
@@ -530,6 +600,7 @@ impl World {
         Report {
             overview,
             materials: self.material_report(),
+            families: w.families(),
             region: region.map(|at| region_view(&w, at, next)),
             person: person.map(|who| person_view(&w, who)),
         }
@@ -871,5 +942,6 @@ fn person_view(w: &Words, who: u32) -> PersonView {
             .map(|k| (w.word(k.field), w.whose(k.of), k.value.to_string(), k.tick))
             .collect(),
         life: e.life.iter().rev().map(|entry| w.line(entry)).collect(),
+        creature: w.creature(who).map(Box::new),
     }
 }

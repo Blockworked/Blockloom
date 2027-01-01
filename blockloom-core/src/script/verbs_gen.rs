@@ -507,9 +507,29 @@ impl Actor {
         self.verb("living_retire", &[PluginArg::from(person), PluginArg::from(reason)]);
     }
 
+    /// Hurts a creature of the living world. The creature can be its name or an actor of its body, which is then the part that is hit. Any is any part, or name a role such as foot. A part that gives way falls off with all that hangs on it.
+    pub fn living_hurt(&self, creature: &str, part: &str, amount: f64) {
+        self.verb("living_hurt", &[PluginArg::from(creature), PluginArg::from(part), PluginArg::from(amount)]);
+    }
+
     /// Runs any steps a rule could, as JSON, all or none. With a name in once it happens a single time in the world's life.
     pub fn living_ask(&self, steps: &str, region: &str, once: &str) {
         self.verb("living_ask", &[PluginArg::from(steps), PluginArg::from(region), PluginArg::from(once)]);
+    }
+
+    /// Binds one key to one command in an offline checkpoint room.
+    pub fn checkpoint_command(&self, command: &str) {
+        self.verb("checkpoint_command", &[PluginArg::from(command)]);
+    }
+
+    /// Chooses one local action using an imported observation. Without permission or a note, neither action runs.
+    pub fn checkpoint_decision(&self, fact: &str, yes: &str, no: &str) {
+        self.verb("checkpoint_decision", &[PluginArg::from(fact), PluginArg::from(yes), PluginArg::from(no)]);
+    }
+
+    /// Offers a dialogue choice if an imported observation shows this actor in the chosen state. The key selects the reply without changing the actor.
+    pub fn checkpoint_reply(&self, state: &str, choice: &str, answer: &str) {
+        self.verb("checkpoint_reply", &[PluginArg::from(state), PluginArg::from(choice), PluginArg::from(answer)]);
     }
 
     /// Writes the living world down as it is now. Only needed when the project saves it on request.
@@ -550,6 +570,16 @@ impl Actor {
     /// The living world's name for the person an actor stands in for, or nothing.
     pub fn living_who(&self, actor: &str) -> Option<String> {
         self.verb_text("living_who", &[PluginArg::from(actor)])
+    }
+
+    /// The actor of whoever of a kind stands nearest, or nothing when nobody does. Any is anybody of the living world.
+    pub fn living_nearest(&self, kind: &str, distance: f64, actor: &str) -> Option<String> {
+        self.verb_text("living_nearest", &[PluginArg::from(kind), PluginArg::from(distance), PluginArg::from(actor)])
+    }
+
+    /// Which part of a creature's body an actor is, or nothing when it is none.
+    pub fn living_part(&self, what: &str, actor: &str) -> Option<String> {
+        self.verb_text("living_part", &[PluginArg::from(what), PluginArg::from(actor)])
     }
 
     /// The actor on screen standing in for somebody of the living world, or nothing while they are out of sight.

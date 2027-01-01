@@ -60,6 +60,13 @@ an addition included, means rebuilding what was built against the old one.
 Compiled logic ABI 43 carries records and lists across variable and reporter
 calls. Rebuild native compiled logic built against ABI 42 for a newer player.
 
+Plugins declaring the `edit_scene_component` command, using the `guide`
+mesh blend or sending the `preload_tiles` effect need an editor and player
+that understand those variants.
+Rebuild the desktop player alongside the editor. Existing plugin commands,
+opaque and translucent meshes keep their encodings. These additions use
+the plugin JSON interface and leave the native calling convention intact.
+
 Compiled logic ABI 44 adds emitter controls and score intensity. Rebuild
 compiled logic with the matching editor. Editor protocol 43 carries these
 blocks and their soundscape settings in project loads. LAN schema 8 carries
@@ -131,7 +138,7 @@ Protocol 51 combines these features. A game using a decorative graph
 together with a continuous portal or curtain needs pack 10. This prevents
 a reader for one of the two features from dropping the other. A graph on
 its own still uses pack 9. The player checks versions before loading and
-accepts packs 1 through 11.
+accepts packs 1 through 11, and 13 for creatures. Pack 12 is for checkpoint games.
 
 Protocol 53 adds [finite material fields](architecture/materials.md).
 A saved recipe, even with Living world disabled, needs project physics
@@ -149,6 +156,21 @@ from, so a server grows its client's world. Rebuild the editor and player
 together. The save and pack versions stay as they were. An editor or player from
 before it can't read a project with a World generator in it; one without is
 unchanged.
+
+Protocol 57 carries [creatures](creatures.md) in a project's living world and
+what the Creatures panel sees of them. Rebuild the editor and player together.
+A game with creatures is pack 13. Older players refuse it, because they would
+leave the bodies out. Its living world is saved in format 4, or 5 and 6 with
+finite materials, and holds the recipe of everybody who was born, so editing a
+family never changes who is alive. A project without creatures is saved, sent
+and packed as before.
+
+LAN schema 14 tells a guest the solid of every part besides its look. It covers games
+without creatures too, because every actor's entry has the new field. Schema 13
+and 14 refuse each other when they connect, so rebuild the host and every guest. A family
+that wears a creature kit names the one edition inside its recipe, so a player from
+before there were kits refuses a save of one, and would show the family plain in a
+project. A family without a kit is named and saved as it was.
 
 The graph has no required gameplay mode. A player without compute can run
 the CPU visual or hide the effect, as selected on the graph. With a graph

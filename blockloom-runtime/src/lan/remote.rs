@@ -3,6 +3,8 @@
 //! actions back.
 
 #[cfg(test)]
+mod creatures;
+#[cfg(test)]
 mod headsets;
 #[cfg(test)]
 mod input_gap;
@@ -657,13 +659,23 @@ mod tests {
         project: &blockloom_core::project::Project,
         impairment: blockloom_net::Impairment,
     ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
-        open_host_mode(project, impairment, false)
+        open_host_mode(project, impairment, false, None)
+    }
+
+    /// The same, for a game whose files are in `dir`.
+    pub(super) fn open_host_in(
+        project: &blockloom_core::project::Project,
+        dir: &std::path::Path,
+    ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
+        let dir = dir.to_string_lossy().into_owned();
+        open_host_mode(project, Default::default(), false, Some(dir))
     }
 
     fn open_host_mode(
         project: &blockloom_core::project::Project,
         impairment: blockloom_net::Impairment,
         dedicated: bool,
+        dir: Option<String>,
     ) -> (App, std::sync::mpsc::Sender<EditorMessage>, JoinTarget) {
         use crate::engine::Engine;
         use std::time::{Duration, Instant};
@@ -675,7 +687,7 @@ mod tests {
         editor
             .send(EditorMessage::Load {
                 project: Box::new(project.clone()),
-                dir: None,
+                dir,
             })
             .unwrap();
         editor.send(EditorMessage::Start).unwrap();
@@ -738,7 +750,7 @@ mod tests {
         let running = stop.clone();
         let thread = std::thread::spawn(move || {
             let (mut host, _editor, target) =
-                open_host_mode(&project, Default::default(), sensors.is_none());
+                open_host_mode(&project, Default::default(), sensors.is_none(), None);
             let sensors = sensors.unwrap_or_default();
             tx.send(target).unwrap();
             while !running.load(std::sync::atomic::Ordering::Relaxed) {

@@ -33,6 +33,9 @@ CASES = {
     "wrong pump condition": "The loaded end stayed level",
     "light ballast": "The loaded end stayed level",
     "extra support": "The loaded end stayed level",
+    "premature pump": "The pump moved water through a closed gate",
+    "wrong pump source": "The ballast pump drew from the wrong vessel",
+    "extra stock": "Water inventory changed before play",
 }
 
 
@@ -79,6 +82,13 @@ def change(project, case):
         links["ballast"]["rate"] = 1
     elif case == "extra support":
         edits.append("fill 7 1 14 8 4 15 stone")
+    elif case == "premature pump":
+        project["living"]["regions"][0]["fields"]["ballast"] = 1
+        links["ballast"]["watch"] = ""
+    elif case == "wrong pump source":
+        links["ballast"]["from"] = 0
+    elif case == "extra stock":
+        cells["right"]["water"] = 500
     else:
         raise ValueError(case)
 

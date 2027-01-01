@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 /// What a surface is made of, on top of the look's own color or image.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct SurfaceMaterial {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finishes: Vec<crate::finish::Finish>,
     /// How metallic the surface reads, 0 (plastic) to 1 (mirror).
     #[serde(default)]
     pub metallic: f32,
@@ -98,6 +100,7 @@ fn default_emissive() -> String {
 impl Default for SurfaceMaterial {
     fn default() -> Self {
         Self {
+            finishes: Vec::new(),
             metallic: 0.0,
             roughness: default_roughness(),
             emissive: default_emissive(),
@@ -120,8 +123,18 @@ impl Default for SurfaceMaterial {
 }
 
 impl SurfaceMaterial {
+    pub fn finish_for(&self, slot: &str) -> Option<&crate::finish::Finish> {
+        self.finishes
+            .iter()
+            .find(|f| f.slot == slot)
+            .or_else(|| self.finishes.iter().find(|f| f.slot.is_empty()))
+            .filter(|f| f.strength > 0.0)
+    }
     /// Clamp every dial into its live range, in place.
     pub fn normalize(&mut self) {
+        self.finishes
+            .iter_mut()
+            .for_each(crate::finish::Finish::normalize);
         self.metallic = self.metallic.clamp(0.0, 1.0);
         self.roughness = self.roughness.clamp(0.0, 1.0);
         self.emissive_energy = self.emissive_energy.max(0.0);

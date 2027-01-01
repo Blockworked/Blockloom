@@ -1,0 +1,16 @@
+{
+  "matched": {
+    "rows": 256,
+    "native_launches": 145,
+    "native_checks": 183,
+    "rejected": 111,
+    "compared_sha256": "6c9947565ee2c349926361c601e6e79a4bc7a5041d4d9a876f9e1f28c9c29adc"
+  },
+  "painted": {
+    "rows": 68,
+    "native_launches": 65,
+    "native_checks": 65,
+    "rejected": 3,
+    "compared_sha256": "46287f5694832c929b9f1bc0411223a027f2189fb4ee0d3ba7cdf0df4cf78ee1"
+  }
+}

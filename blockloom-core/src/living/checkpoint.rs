@@ -1,5 +1,4 @@
 //! One save envelope for a settled field and the plugin that owns its geometry.
-use super::state::PAIRED_FORMAT;
 use super::world::{Saved, World, digest_of};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,11 +61,11 @@ impl Saved {
             .as_ref()
             .map(|m| m.checkpoint_plugin.as_str())
             .unwrap_or_default();
-        if plugin.is_empty() && self.participant.is_none() && self.state.format != PAIRED_FORMAT {
+        if plugin.is_empty() && self.participant.is_none() && !self.state.is_paired() {
             return Ok(());
         }
         if !plugin.is_empty()
-            && self.state.format == PAIRED_FORMAT
+            && self.state.is_paired()
             && self.state.clock == self.state.tick
             && let Some(p) = &self.participant
             && p.plugin == plugin
@@ -91,7 +90,7 @@ impl World {
         remainder: u64,
         payload: String,
     ) -> Result<Saved, String> {
-        if !self.settled() || self.restored.is_some() || self.state().format != PAIRED_FORMAT {
+        if !self.settled() || self.restored.is_some() || !self.state().is_paired() {
             return Err("Field or participant unavailable: wait for both owners to settle".into());
         }
         if payload.len() > MAX_PARTICIPANT_BYTES {

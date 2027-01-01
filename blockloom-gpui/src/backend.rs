@@ -8,10 +8,13 @@ use std::{
 
 pub type Command = (&'static str, Value);
 pub enum PanelReply {
+    CreatureKit(u64, Result<Value, String>),
+    Skill(u64, Result<Value, String>),
     Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
     Machines(u64, Result<Value, String>),
     Captures(u64, Result<Value, String>),
+    Creatures(u64, Result<Value, String>),
     Mcp(u64, Result<Value, String>),
     Scripts(u64, Result<Value, String>),
     Scene(u64, Result<Value, String>),
@@ -314,6 +317,20 @@ pub fn start(
                         });
                     }
                 }
+                Ok((name, mut args)) if args.get("_creatures").is_some() => {
+                    let taken = args.as_object_mut().and_then(|a| a.remove("_creatures"));
+                    let token = taken.and_then(|v| v.as_u64()).unwrap_or_default();
+                    // These work on a copy and can take a while.
+                    if ["propose_creatures", "try_creature"].contains(&name) {
+                        let (worker, sent) = (backend.clone(), published.clone());
+                        std::thread::spawn(move || {
+                            let result = worker.dispatch(name, args);
+                            let _ = sent.send(PanelReply::Creatures(token, result));
+                        });
+                    } else {
+                        panel = Some(PanelReply::Creatures(token, backend.dispatch(name, args)));
+                    }
+                }
                 Ok((name, mut args)) if args.get("_machines").is_some() => {
                     let taken = args.as_object_mut().and_then(|a| a.remove("_machines"));
                     let token = taken.and_then(|v| v.as_u64()).unwrap_or_default();
@@ -357,6 +374,16 @@ pub fn start(
                         });
                     }
                 }
+                Ok(("_skill", mut args)) => {
+                    let result = if args["actors"].is_array() {
+                        serde_json::from_value(args["actors"].take())
+                            .map_err(|e| e.to_string())
+                            .and_then(|actors| backend.skill_change(&args["base"], actors))
+                    } else {
+                        backend.skill_snapshot()
+                    };
+                    panel = Some(PanelReply::Skill(args["id"].as_u64().unwrap_or(0), result));
+                }
                 Ok(("layout_cancel", mut args)) => {
                     if let Some(id) = args
                         .as_object_mut()
@@ -367,6 +394,25 @@ pub fn start(
                         worker.cancel(id);
                     }
                     let _ = backend.dispatch("layout_cancel", args);
+                }
+                Ok(("creature_kit_cancel", args)) => {
+                    let _ = backend.dispatch("creature_kit_cancel", args);
+                }
+                Ok((
+                    cmd @ ("creature_kit_status" | "creature_kit_preview" | "creature_kit_apply"),
+                    mut args,
+                )) => {
+                    if let Some(id) = args
+                        .as_object_mut()
+                        .and_then(|m| m.remove("_creature_kit"))
+                        .and_then(|v| v.as_u64())
+                    {
+                        let result = backend.dispatch(cmd, args);
+                        if cmd == "creature_kit_apply" && result.is_ok() {
+                            copied = None;
+                        }
+                        panel = Some(PanelReply::CreatureKit(id, result));
+                    }
                 }
                 Ok((
                     cmd @ ("layout_status" | "layout_analyze" | "layout_preview" | "layout_apply"),

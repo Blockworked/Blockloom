@@ -37,6 +37,7 @@ fn edit<R>(
     edit: impl FnOnce(&mut Project) -> Result<R, String>,
 ) -> Result<R, String> {
     let mut s = lock(state)?;
+    super::checkpoint::require_world(&s)?;
     let snapshot = s
         .project()
         .cloned()

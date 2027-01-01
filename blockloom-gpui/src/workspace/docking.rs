@@ -205,12 +205,24 @@ impl Editor {
             .is_some()
         {
             Some("Finish the room layout in the main window.")
+        } else if self
+            .modal
+            .as_ref()
+            .and_then(crate::dialogs::Modal::creature_kit)
+            .is_some()
+        {
+            Some("Finish the creature in the main window.")
         } else {
             None
         }
     }
 
     pub(crate) fn panel_available(&self, panel: &PanelId) -> bool {
+        if !self.state["project"]["checkpoint"].is_null() {
+            return matches!(panel, PanelId::RunLog | PanelId::Problems | PanelId::Git)
+                || (crate::sidebar::checkpoint_scene(&self.state)
+                    && matches!(panel, PanelId::Actors | PanelId::Inspector));
+        }
         match panel {
             PanelId::Plugin { key } => key.title(&self.state).is_some(),
             _ => !self.state["project"].is_null(),
@@ -248,6 +260,9 @@ impl Editor {
             PanelId::Captures => {
                 self.ensure_captures(cx);
             }
+            PanelId::Creatures => {
+                self.ensure_creatures(cx);
+            }
             PanelId::Problems => {
                 let existed = self.problems.is_some();
                 self.ensure_problems(window, cx);
@@ -283,6 +298,7 @@ impl Editor {
             PanelId::Living => self.living.clone().map(Into::into),
             PanelId::Machines => self.machines.clone().map(Into::into),
             PanelId::Captures => self.captures.clone().map(Into::into),
+            PanelId::Creatures => self.creatures.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
     }
@@ -339,6 +355,11 @@ impl Editor {
                     view.update(cx, |c, cx| c.set_width(width, cx));
                 }
             }
+            PanelId::Creatures => {
+                if let Some(view) = &self.creatures {
+                    view.update(cx, |c, cx| c.set_width(width, cx));
+                }
+            }
             PanelId::Profiler => {}
             PanelId::Plugin { key } => {
                 if let Some(view) = self.plugin_views.get(key) {
@@ -392,6 +413,10 @@ impl Editor {
                 .is_some_and(|m| m.read(cx).editing(window, cx)),
             PanelId::Captures => self
                 .captures
+                .as_ref()
+                .is_some_and(|c| c.read(cx).editing(window, cx)),
+            PanelId::Creatures => self
+                .creatures
                 .as_ref()
                 .is_some_and(|c| c.read(cx).editing(window, cx)),
             PanelId::Plugin { key } => self

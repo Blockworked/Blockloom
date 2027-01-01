@@ -1,0 +1,14 @@
+{
+  "family": "e384d370462749348699c2c78baeaec3",
+  "profile": "Smooth",
+  "motion": "template.v1",
+  "behavior": "inert.v1",
+  "roles": {
+    "part/1": {
+      "function": "Support",
+      "socket": null,
+      "actor": "087f9cf4d6cd4cb392e63f843f0e25ac",
+      "cells": null
+    }
+  }
+}

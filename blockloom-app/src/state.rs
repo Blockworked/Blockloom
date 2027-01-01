@@ -22,6 +22,7 @@ const LOG_LIMIT: usize = 200;
 /// The project the editor has open, and the folder it came from.
 pub(crate) struct OpenProject {
     pub(crate) project: Project,
+    pub(crate) saved_room: Option<blockloom_core::checkpoint_room::Spec>,
     pub(crate) dir: PathBuf,
     /// Revision this backend last wrote or loaded. The folder's counter moves
     /// on every save from any side, so a smaller number here than on disk
@@ -60,10 +61,11 @@ impl OpenProject {
         owns_lock: bool,
         attached: bool,
     ) -> Self {
-        let plugins = crate::commands::plugins::load_active(&dir);
+        let plugins = crate::commands::plugins::for_project(&project, &dir);
         let mut tracker = crate::history::Tracker::default();
         tracker.reset(&project);
         Self {
+            saved_room: project.checkpoint.clone(),
             project,
             dir,
             revision: AtomicU64::new(revision),
@@ -115,6 +117,7 @@ pub(crate) struct AppState {
     /// The open project, or `None` while the Dashboard is showing.
     pub(crate) open: Option<OpenProject>,
     pub(crate) layout: crate::commands::layout::Review,
+    pub(crate) creature_kit_review: Option<Box<crate::commands::creature_kit::Review>>,
     /// Actor whose canvas the editor is showing.
     pub(crate) selected_actor: Option<String>,
     pub(crate) invalid_field_buffers: ValueBuffers,
@@ -135,6 +138,8 @@ pub(crate) struct AppState {
     pub(crate) captures: crate::commands::captures::Shared,
     /// Goes up with every change of a capture's document.
     pub(crate) captures_moved: u64,
+    /// Variants of creatures nobody took or turned down yet.
+    pub(crate) creatures: crate::commands::creatures::Nursery,
     pub(crate) block_run: BlockRun,
     /// What the window was last sent of [`Self::block_view`].
     pub(crate) block_run_sent: Option<BlockRun>,

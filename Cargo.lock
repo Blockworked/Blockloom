@@ -32,7 +32,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
+source = "git+https://github.com/Blockworked/blockstitch?rev=d959fd9133c3e0f8372516884c38ffea753bfac4#d959fd9133c3e0f8372516884c38ffea753bfac4"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2984,6 +2984,7 @@ dependencies = [
  "blockloom-plugin-api",
  "blockloom-plugin-sdk",
  "blockloom-runtime",
+ "blockloom-worldgen",
 ]
 
 [[package]]
@@ -3015,6 +3016,17 @@ version = "1.0.0"
 dependencies = [
  "bevy",
  "blockloom-engine",
+]
+
+[[package]]
+name = "blockloom-four-space"
+version = "0.0.1"
+dependencies = [
+ "blockloom-plugin-api",
+ "blockloom-plugin-sdk",
+ "glam 0.32.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3313,7 +3325,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-core"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
+source = "git+https://github.com/Blockworked/blockstitch?rev=d959fd9133c3e0f8372516884c38ffea753bfac4#d959fd9133c3e0f8372516884c38ffea753bfac4"
 dependencies = [
  "chrono",
  "imbl",
@@ -3326,7 +3338,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-gpui"
 version = "0.0.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
+source = "git+https://github.com/Blockworked/blockstitch?rev=d959fd9133c3e0f8372516884c38ffea753bfac4#d959fd9133c3e0f8372516884c38ffea753bfac4"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -3343,7 +3355,7 @@ dependencies = [
 [[package]]
 name = "blockstitch-view"
 version = "0.1.0"
-source = "git+https://github.com/Blockworked/blockstitch?rev=78d9b15662b648ad8a43a26a16dc161698a96696#78d9b15662b648ad8a43a26a16dc161698a96696"
+source = "git+https://github.com/Blockworked/blockstitch?rev=d959fd9133c3e0f8372516884c38ffea753bfac4#d959fd9133c3e0f8372516884c38ffea753bfac4"
 dependencies = [
  "serde",
  "serde_json",

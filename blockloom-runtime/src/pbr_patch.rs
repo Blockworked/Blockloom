@@ -493,7 +493,7 @@ fn patch_functions(source: &str, _: &PbrPatches) -> Result<String, &'static str>
         "    let depth_dims = textureDimensions(view_bindings::depth_prepass_texture);\n    let depth_size = vec2<f32>(f32(depth_dims.x), f32(depth_dims.y));",
         "the contact shadow depth size",
     )?;
-    Ok(source)
+    crate::finish::patch(&source)
 }
 
 /// Contact-shadow depth fetches without vector casts: `vec2<i32>` out of

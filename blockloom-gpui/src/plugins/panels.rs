@@ -1,5 +1,6 @@
 //! Host declared text, resource forms and command buttons without loading plugin UI code.
 use super::{Page, Plugins, Request, frame, preview, records, rows, text, view::heading};
+mod scene;
 use blockstitch_gpui::property_form::{PropertyEvent, StitchPropertyForm};
 use blockstitch_view::property_form::PropertyForm;
 use gpui::{prelude::*, *};
@@ -120,6 +121,7 @@ pub(super) struct Call {
     panel: Value,
     index: usize,
     args: Value,
+    scene_drag: Option<u64>,
     pub(super) apply: Option<Value>,
     /// Another command of the same plugin, run for this item's board.
     command: Option<String>,
@@ -133,6 +135,7 @@ impl Call {
             panel: panel.clone(),
             index,
             args,
+            scene_drag: None,
             apply: None,
             command: None,
             scope: None,
@@ -153,6 +156,10 @@ impl Call {
     /// Worked out beside the editor, to be looked at before it changes anything.
     pub(super) fn is_proposal(&self) -> bool {
         self.apply.is_none() && output(&self.panel, self.index)
+    }
+
+    pub(super) fn is_scene(&self) -> bool {
+        scene::inspector(&self.panel).is_some()
     }
 
     pub(super) fn is_edit(&self) -> bool {
@@ -213,7 +220,11 @@ impl Call {
                 json!({"command":name,"args":self.args,"expected":expected}),
             );
         }
-        ("plugin_call", json!({"command": name, "args": self.args}))
+        let mut request = json!({"command": name, "args": self.args});
+        if let Some(drag) = self.scene_drag {
+            request["_scene_drag"] = drag.into();
+        }
+        ("plugin_call", request)
     }
 }
 
@@ -248,6 +259,7 @@ fn output(panel: &Value, j: usize) -> bool {
 }
 
 struct Draft {
+    preset: Value,
     version: u64,
     latest: u64,
     offer: Option<Offer>,
@@ -257,6 +269,7 @@ struct Draft {
 
 #[derive(Default)]
 pub(super) struct Panels {
+    scene: scene::Inspector,
     pub(super) selected: usize,
     // Separate drafts for repeated commands, including those in different panels.
     drafts: HashMap<(usize, usize), Draft>,
@@ -300,6 +313,9 @@ impl Panels {
         token: u64,
         answer: &Value,
     ) -> Result<(), String> {
+        if self.scene.is_current(call, token) {
+            self.scene.set(&answer["sheet"]);
+        }
         let mut picture = picture(answer)?;
         if let Some(image) = &mut picture {
             image.caption = call.caption(token, answer)?;
@@ -328,6 +344,7 @@ impl Panels {
     }
 
     pub(super) fn submitted(&mut self, call: &Call, token: u64) {
+        self.scene.submitted(call, token);
         if let Some(scope) = &call.scope
             && let Some(draft) = self.drafts.get_mut(&(scope.panel, call.index))
         {
@@ -338,6 +355,9 @@ impl Panels {
     }
 
     pub(super) fn accepts(&self, call: &Call, token: u64, folder: &std::path::Path) -> bool {
+        if scene::is_read(call) {
+            return !self.playing && self.scene.is_current(call, token);
+        }
         let Some(scope) = &call.scope else {
             return true;
         };
@@ -400,6 +420,7 @@ impl Plugins {
             cx.notify();
             return;
         }
+        let inspect = panels.scene.refresh(state, definitions, panels.playing);
         let mut previous = std::mem::take(&mut panels.drafts);
         for (i, panel) in definitions.iter().enumerate() {
             let before = panels.definitions.iter().position(|p| p == panel);
@@ -407,13 +428,23 @@ impl Plugins {
                 let Some(mut form) = command_form(state, panel, j) else {
                     continue;
                 };
+                let preset = panels.scene.preset(panel, j);
                 if let Some(draft) = before.and_then(|n| previous.remove(&(n, j))) {
                     let old = &draft.view.read(cx).form;
-                    if old.fields == form.fields {
+                    if old.fields == form.fields && draft.preset == preset {
                         panels.drafts.insert((i, j), draft);
                         continue;
                     }
-                    form.value = old.value.clone();
+                    if draft.preset == preset {
+                        form.value = old.value.clone();
+                    }
+                }
+                if let Some(values) = preset.as_object() {
+                    for (k, v) in values {
+                        if form.value.get(k).is_some() {
+                            form.value[k] = v.clone();
+                        }
+                    }
                 }
                 let view = cx.new(|_| {
                     super::picker::form(
@@ -447,6 +478,7 @@ impl Plugins {
                 panels.drafts.insert(
                     (i, j),
                     Draft {
+                        preset,
                         version: preview::next_version(),
                         latest: 0,
                         offer: None,
@@ -462,6 +494,9 @@ impl Plugins {
             .and_then(|old| definitions.iter().position(|p| p == old))
             .unwrap_or(0);
         panels.definitions = definitions.to_vec();
+        if let Some(call) = inspect {
+            self.send(Request::Panel(call), cx);
+        }
         self.load_graphs(cx);
         self.load_solids(state, cx);
         cx.notify();
@@ -498,7 +533,21 @@ impl Plugins {
             return;
         };
         let form = draft.view.clone();
-        // Flush the active field before reading the arguments, as for resource saves.
+        let panel = &self.panels.definitions[i];
+        let scene_args = if scene::inspector(panel).is_some() && !output(panel, j) {
+            match form.update(cx, scene::arguments) {
+                Ok(args) => Some(args),
+                Err(error) => {
+                    self.message.clear();
+                    self.error = error;
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // Commit pending edits to the underlying draft, as for resource saves.
         self.records.focus.focus(window, cx);
         let handle = cx.entity().downgrade();
         window.on_next_frame(move |_, cx| {
@@ -522,7 +571,8 @@ impl Plugins {
                     cx.notify();
                     return;
                 }
-                let mut call = Call::new(panel, j, form.read(cx).form.value.clone());
+                let args = scene_args.unwrap_or_else(|| form.read(cx).form.value.clone());
+                let mut call = Call::new(panel, j, args);
                 if let Some(expected) = apply {
                     let offer = panels.drafts[&(i, j)].offer.as_ref();
                     if !offer.is_some_and(|o| o.review == expected) {
@@ -575,7 +625,7 @@ impl Plugins {
     pub(super) fn only_proposals(&self) -> bool {
         self.pending
             .values()
-            .all(|r| matches!(r, Request::Panel(call) if call.is_proposal()))
+            .all(|r| matches!(r, Request::Panel(call) if call.is_proposal() || call.is_scene()))
     }
 
     fn working(&self, panel: &Value, j: usize) -> bool {
@@ -752,12 +802,18 @@ impl Plugins {
                 continue;
             }
             if selected {
+                if let Some(sheet) = self.scene_panel(panel, column, cx) {
+                    group = group.child(sheet);
+                }
                 let description = text(&panel["panel"]["description"]);
                 if !description.is_empty() {
                     group = group.child(self.note(description.to_owned(), false));
                 }
                 let mut resources = HashSet::new();
                 for (j, item) in items(panel).iter().enumerate() {
+                    if !panels.scene.shows(panel, j) {
+                        continue;
+                    }
                     let mut row = div()
                         .id(("panel-item", j))
                         .flex_none()
@@ -834,13 +890,33 @@ impl Plugins {
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(name);
                             let summary = text(&panel["commands"][name]["summary"]);
+                            // Keep Apply in reach when the dock is shorter than a scene form.
+                            let inspect = !proposal && scene::inspector(panel).is_some();
+                            let run = |title| {
+                                div()
+                                    .id(("panel-run", j))
+                                    .anchor_scroll(
+                                        panels
+                                            .reveal
+                                            .as_ref()
+                                            .filter(|(at, _)| *at == (i, j))
+                                            .map(|(_, anchor)| anchor.clone()),
+                                    )
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(frame::button(kit, title, true).on_click(cx.listener(
+                                        move |this, _, window, cx| this.run_panel(i, j, window, cx),
+                                    )))
+                            };
                             let mut header = div()
                                 .flex()
                                 .flex_none()
                                 .gap_2()
                                 .when(column.is_none(), |h| h.flex_col())
+                                .when(inspect, |h| h.items_center().child(run("Apply")))
                                 .child(heading(label.to_owned()));
-                            if !summary.is_empty() {
+                            if !summary.is_empty() && (!inspect || summary != label) {
                                 header = header.child(
                                     div().min_w_0().child(self.note(summary.to_owned(), false)),
                                 );
@@ -849,38 +925,16 @@ impl Plugins {
                                 .when(!form.read(cx).form.fields.is_empty(), |row| {
                                     row.child(form.clone())
                                 })
-                                .child(
-                                    div()
-                                        .id(("panel-run", j))
-                                        .anchor_scroll(
-                                            panels
-                                                .reveal
-                                                .as_ref()
-                                                .filter(|(at, _)| *at == (i, j))
-                                                .map(|(_, anchor)| anchor.clone()),
-                                        )
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            frame::button(
-                                                kit,
-                                                if proposal { "Preview" } else { "Run" },
-                                                true,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.run_panel(i, j, window, cx)
-                                                }),
-                                            ),
-                                        )
-                                        .child(
+                                .when(!inspect, |row| {
+                                    row.child(
+                                        run(if proposal { "Preview" } else { "Run" }).child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .child(self.note(format!("{owner}/{name}"), false)),
                                         ),
-                                )
+                                    )
+                                })
                                 .when(proposal && self.working(panel, j), |row| {
                                     row.child(self.note(
                                         "Working on it. After a change above, preview again.",

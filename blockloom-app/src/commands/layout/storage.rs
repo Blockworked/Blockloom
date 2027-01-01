@@ -469,35 +469,7 @@ fn resolve_parent(parent: &Path) -> Result<PathBuf, String> {
     Err("No projects folder: choose an accessible location".into())
 }
 
-#[cfg(target_os = "linux")]
-fn publish_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: Both absolute paths are NUL-terminated and live for the syscall.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn publish_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    // Unix rename can replace empty directories. Reserve this name first.
-    #[cfg(unix)]
-    fs::create_dir(to)?;
-    fs::rename(from, to)
-}
+use crate::commands::review::publish_new;
 
 /// The project index appears only after all verified dependencies are present.
 pub(super) fn publish(

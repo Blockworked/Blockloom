@@ -217,7 +217,7 @@ and installs only the bridge beside the editor.
   over a child's stdin/stdout, or the same enums over channels in-process. No
   sockets, no ports; the pipe or channel closing is the whole shutdown
   handshake. Bump `PROTOCOL_VERSION` whenever a message changes. Today it is
-  55, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
+  56, the script `ABI_VERSION` 57 and `LOGIC_ABI_VERSION` 44; a version named
   further down is the one a feature arrived in.
 - **`blockloom-core`** - the engine library both processes share: `scene.rs`
   (the value types a world is built from - looks, bodies, placements, camera),
@@ -234,7 +234,8 @@ and installs only the bridge beside the editor.
   `script/` (compiling a project's Rust scripts, and the ABI they talk over),
   `sense.rs` (the world state reporter blocks read), `ui.rs` (the screen-space
   interface a game builds out of blocks - see Interface in `docs/architecture/interface.md`), `machine/`
-  (doors, lifts and switches joined into one thing - see `docs/architecture/machines.md`), `wire.rs`
+  (doors, lifts and switches joined into one thing - see `docs/architecture/machines.md`), `creature/`
+  (made-up organisms with inherited recipes - see `docs/architecture/creatures.md`), `wire.rs`
   (the one shape difference between documents and the frontend), and
   `branches.rs` (canvas edits inside a reporter's branch).
 - **`blockloom-plugin-api`**, **`blockloom-plugin-host`**, **`blockloom-plugin-sdk`**, **`blockloom-plugin-gpu`** - the plugin platform:
@@ -400,6 +401,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
 - `docs/architecture/captures.md` (Captures): The crate, What is claimed, Where the raw files are, Adopting, In the editor, Not here yet, The samples.
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
+- `docs/architecture/creatures.md` (Creatures): The recipe and the plan, Who somebody is, Record and real, In a game, Finding variants, and why it is simple, Study 530 and other looks, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.
 - `docs/architecture/pathfinding.md` (Pathfinding): Who does what, The ground, Near and far, Links, Decks, Asking and answering.

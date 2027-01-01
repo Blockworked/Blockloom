@@ -144,7 +144,27 @@ GPU image. A level-zero write would misread a layer-major mip chain.
 Materials key on the image handle so smooth and tiled uses of one file
 can coexist.
 
+A stopped plugin preview can replace its surfaces on each slider update.
+Keep the previous preview's repeating images by source handle so the
+replacement can draw immediately. Between updates, keep at most 128 older
+tiles with at most 32 MiB of source and tile pixel data for surfaces that
+move back into view. The normal asset events still refresh a reimported
+image. A clear without a new preview drops these handles.
+
+At `world.start`, `{"effect":"preload_tiles","textures":["art/grid.png"]}`
+requests between 1 and 128 project-relative paths, up to 256 bytes each.
+It uses the same repeating image cache as the meshes. Four space requests
+images used only outside the initial slice. No geometry, collider or pick
+target is created. Loads are asynchronous. Surfaces shown before a load
+or reimport completes can still wait for the image.
+
 ## Replacing plugin geometry
+
+The optional `guide` blend on a plugin mesh uses an unlit material and
+`NotShadowCaster`. It participates in the depth test so solid surfaces
+can hide guides. Replacing it with a solid removes the shadow override.
+The [Four space plugin](../../plugins/four-space) submits actual sections
+as ordinary opaque meshes and reserves guides for projected edges.
 
 `plugin_meshes/handoff.rs` keeps a temporary draw of the old static
 surfaces using their existing mesh and material handles. Only the named
@@ -434,8 +454,10 @@ actor (`blockloom-runtime/src/model.rs`), scaled by the look's `scale` and
 turned half a turn about up, since a glTF model faces +Z and an actor faces -Z
 (`model::scene_transform`). It
 loops the animation the look names (the file's first when empty). The
-authored box stands in until the scene is ready, stays for OBJ/FBX or a file
-that won't load, and is always what the actor collides as. `ModelCache` keeps
+actor's own collider stands in until the scene is ready (`dim3::stand_in`), when it is
+one box, sphere or upright capsule at its middle. Otherwise the authored box does. It stays
+for OBJ/FBX or a file that won't load. A collider that follows the look is always the
+authored box. `ModelCache` keeps
 loaded files alive across rebuilds so an edit doesn't flash the box.
 
 An actor whose Material names an albedo texture has that drawn on its model in
@@ -753,3 +775,66 @@ The display image is an independent Bevy asset with a maximum of 640 by
 360 RGBA pixels. Rendering never holds a borrow into the compute buffers.
 In 2D it draws at the origin behind actors at Z -1. In 3D it is an unlit
 6.4 by 3.6 metre plane facing positive Z, with no shadows or collider.
+
+## Offline creature authoring
+
+[Creature kit](../../blockloom-core/examples/creature_kit/STUDIO.md)
+writes ordinary assets and editable blocks. The example walkers use
+`Gait::cruising` and `limb::two_bone` for their keys. Primitive tracks
+use FromLook colliders. A surface book can replace looks with rigid GLB
+parts, exposed lattice faces or drawn sprites. The GLB collider uses the
+same file with the stock mesh basis. The planar collider uses an authored
+outline. Stock model visibility still applies. A distant model can be
+culled while its gameplay components continue running.
+
+The editor checks obstacle sweeps, both sides of the grip and samples of
+each moving seam. Several pins on one joint can protect a patch around
+the pivot. These checks are specific to the submitted tracks and stage.
+Recheck after editing dimensions, contacts, movement or obstacles.
+Rendering and playback do not regenerate accepted surfaces or require a
+voxel provider. [Measurements and limits](../../blockloom-core/examples/creature_kit/RESULTS.md)
+include the separate provider test and the actual process identities.
+
+## Direct color finishes
+
+See [the finish gallery](../finish-gallery.md). When present, a surface
+can opt into `finish::Coated`, an extended StandardMaterial. Ordinary
+instancing keeps the same layout. Coated meshes are separate draws and
+replace the instance table binding with a 64 byte uniform for three linear
+RGB stops, controls and local axis. They share the surface state bindings.
+For models, `model::on_ready` resolves a material name on the spawned
+primitives, copies the loaded opaque base and leaves unrelated handles
+alone. The actor's box never receives the model finish.
+
+The forward specialization of instanced_pbr prepares a projected local XY
+axis and estimates variation from shading normal, view and position
+derivatives. The pbr_functions patch multiplies each point, spot and sun
+contribution once, with its own visibility and before exposure. Half
+direction means normalized V+L. A smooth fade removes the effect near
+opposition and for large estimated variation. Squared projection needs
+no normalized azimuth at a pole. This is a low frequency tint on the whole
+direct RGB contribution. It neither changes the BRDF lobe nor adds light.
+Ambient, environment, lightmaps, area lamps and emission pass through.
+No per-pixel history, lookup allocation or asynchronous bake is involved.
+
+The estimate cannot reconstruct mixed normals, texture coverage and
+subpixel occlusion. Use broad palettes. Alpha blend, cutout and transmissive
+model materials keep their original shaders. The authored scene uses base
+appearance for SSR, ray tracing, automatic exposure, scripts, systems or
+the SceneLuminance reporter. This check runs when creating the scene
+document. Dynamic render mode changes and native plugin meter reads are
+outside this contract. No change to the camera meter or simulation.
+
+Actor patches check the scene eligibility again. A transition invalidates
+the scene document, so the first finish appears in an existing viewport
+and adding a meter reader also disables finishes on other actors.
+An authored volume enabling SSR or auto exposure, or a ray tracing enable
+block, reserves base PBR across the scene.
+
+In idle Studio, finished model sources are checked for a changed file
+modification time every half second. A reload goes through the asset
+server and the same world instance observer as first load. An absent
+name or multiple distinct loaded materials with that name sends an actor
+error to the Run log. Primitive order is never a fallback identity.
+Reusing the same unique name for a different material still needs manual
+review. Source files are external to actor undo.

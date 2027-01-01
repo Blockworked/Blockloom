@@ -85,6 +85,17 @@ impl Backend {
                     arg(&args, "path")?,
                 )?);
             }
+            "creature_kit_status"
+            | "creature_kit_preview"
+            | "creature_kit_cancel"
+            | "creature_kit_apply" => {
+                if cmd == "creature_kit_apply"
+                    && (self.builds.running()? || self.runtime_builds.running()?)
+                {
+                    return Err("Build in progress: wait before opening a new family".into());
+                }
+                return commands::creature_kit::dispatch(&self.state, &self.app, cmd, args);
+            }
             "layout_status" => return commands::layout::status(&self.state, args),
             "layout_analyze" => return commands::layout::analyze(&self.state, args),
             "layout_preview" => return commands::layout::preview(&self.state, args),
@@ -94,6 +105,21 @@ impl Backend {
                     return Err("Build in progress: wait before opening a layout copy".into());
                 }
                 return commands::layout::apply(&self.state, &self.app, args);
+            }
+            // Check the saved copy the author reviewed before any live reload.
+            "enable_checkpoint_scene" => {
+                if self.builds.running()? || self.runtime_builds.running()? {
+                    return Err("Build in progress: wait before enabling checkpoints".into());
+                }
+                if args.as_object().is_none_or(|fields| fields.len() != 2) {
+                    return Err("Invalid project selection: supply only path and projectId".into());
+                }
+                return to_json(commands::checkpoint::enable_scene(
+                    &self.state,
+                    &self.app,
+                    arg(&args, "path")?,
+                    arg(&args, "projectId")?,
+                )?);
             }
             "project_git" => {
                 if matches!(args["action"].as_str(), Some("switch" | "merge" | "track"))
@@ -165,6 +191,21 @@ impl Backend {
                 arg(&args, "mode").unwrap_or_default(),
                 arg(&args, "sample").ok(),
                 arg(&args, "discard").unwrap_or_default(),
+            )?),
+            "create_checkpoint_project" => to_json(commands::checkpoint::create(
+                state,
+                app,
+                arg(&args, "name")?,
+                arg(&args, "location")?,
+                commands::checkpoint::spec(&args["spec"])?,
+                arg::<Option<bool>>(&args, "discard")?.unwrap_or_default(),
+            )?),
+            "set_checkpoint_room" => to_json(commands::checkpoint::edit(
+                state,
+                app,
+                arg(&args, "path")?,
+                commands::checkpoint::spec(&args["expected"])?,
+                commands::checkpoint::spec(&args["spec"])?,
             )?),
             "close_project" => to_json(commands::close_project(
                 state,
@@ -1047,6 +1088,62 @@ impl Backend {
                 state,
                 arg(&args, "actorId")?,
             )?),
+            "create_creature_family" => to_json(commands::creatures::create_family(
+                state,
+                app,
+                arg(&args, "starter")?,
+                arg(&args, "name")?,
+                arg(&args, "region")?,
+                arg(&args, "stuff")?,
+            )?),
+            "edit_creature_family" => to_json(commands::creatures::edit_family(
+                state,
+                app,
+                arg(&args, "id")?,
+                arg(&args, "family")?,
+                arg(&args, "was")?,
+            )?),
+            "remove_creature_family" => to_json(commands::creatures::remove_family(
+                state,
+                app,
+                arg(&args, "id")?,
+            )?),
+            "check_creature_family" => {
+                to_json(commands::creatures::check_family(state, arg(&args, "id")?)?)
+            }
+            "propose_creatures" => to_json(commands::creatures::propose(
+                state,
+                arg(&args, "id")?,
+                arg::<Option<_>>(&args, "wish")?.unwrap_or_default(),
+            )?),
+            "edit_creature_variant" => to_json(commands::creatures::edit_offer(
+                state,
+                arg(&args, "variant")?,
+                arg(&args, "genes")?,
+            )?),
+            "reject_creature_variant" => {
+                to_json(commands::creatures::reject(state, arg(&args, "variant")?)?)
+            }
+            "adopt_creature_variant" => to_json(commands::creatures::adopt(
+                state,
+                app,
+                arg(&args, "variant")?,
+                arg(&args, "name")?,
+            )?),
+            "place_creature" => to_json(commands::creatures::place(
+                state,
+                app,
+                arg(&args, "id")?,
+                arg(&args, "variant")?,
+                arg(&args, "name")?,
+                arg(&args, "at")?,
+                arg(&args, "turn")?,
+            )?),
+            "try_creature" => to_json(commands::creatures::try_creature(
+                state,
+                arg(&args, "id")?,
+                arg(&args, "variant")?,
+            )?),
             "duplicate_actor" => to_json(commands::duplicate_actor(
                 state,
                 app,
@@ -1423,6 +1520,7 @@ impl Backend {
                 app,
                 arg(&args, "command")?,
                 arg(&args, "args").unwrap_or(Value::Null),
+                args["_scene_drag"].as_u64(),
             )?),
             "plugin_run_block" => to_json(commands::plugins::run_block(
                 state,

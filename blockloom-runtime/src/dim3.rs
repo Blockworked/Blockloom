@@ -7,6 +7,7 @@ use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
 use bevy_rapier3d::prelude as rp;
 use blockloom_core::components::JointKind;
+use blockloom_core::physics::{ColliderGeometry, ColliderShape, spec::Axis};
 use blockloom_core::project::Actor;
 use blockloom_core::scene::{BodyKind, Visual};
 use blockloom_core::vm::Effect;
@@ -71,7 +72,7 @@ pub(super) fn mesh_for(visual: &Visual) -> Option<Mesh> {
         Visual::Plane { size, .. } => Some(Cuboid::new(size[0], PLANE_THICKNESS, size[1]).into()),
         // Stands in until the glTF scene streams in (see `model`): a tinted
         // box at the authored scale, so a missing rig is visible rather than
-        // invisible.
+        // invisible. `stand_in` finds a better one when the actor has a solid.
         Visual::Model { scale, .. } => Some(Cuboid::new(scale[0], scale[1], scale[2]).into()),
         // An empty tilemap draws nothing: let the unseen fallback take it.
         Visual::Tilemap { tilemap } => {
@@ -86,12 +87,56 @@ pub(super) fn mesh_for(visual: &Visual) -> Option<Mesh> {
     }
 }
 
+/// The solid a model shows as while its file loads, or when it never does: the one its
+/// maker says it is, or its only collider. A disabled one counts too, as it can give the
+/// size of a body that something else moves.
+pub(crate) fn stand_in(actor: &Actor, solid: Option<&ColliderShape>) -> Option<Visual> {
+    let Some(Visual::Model { tint, .. }) = actor.visual() else {
+        return None;
+    };
+    if let Some(solid) = solid {
+        return drawn_as(solid, tint);
+    }
+    let mut solids = actor.components.colliders().filter(|c| !c.trigger);
+    let solid = solids.next()?;
+    if solids.next().is_some() || solid.center != [0.0; 3] || solid.rotation != [0.0; 3] {
+        return None;
+    }
+    let ColliderGeometry::Shape { shape } = &solid.geometry else {
+        return None;
+    };
+    drawn_as(shape, tint)
+}
+
+fn drawn_as(shape: &ColliderShape, tint: &str) -> Option<Visual> {
+    let color = tint.to_string();
+    match *shape {
+        ColliderShape::Box { size } => Some(Visual::Cuboid { color, size }),
+        ColliderShape::Sphere { radius } => Some(Visual::Sphere { color, radius }),
+        ColliderShape::Capsule {
+            radius,
+            height,
+            axis: Axis::Y,
+        } => Some(Visual::Capsule {
+            color,
+            radius,
+            // A collider counts from end to end, a look between its caps.
+            height: (height - radius * 2.0).max(0.0),
+        }),
+        _ => None,
+    }
+}
+
 fn surface_mesh(
     actor: &Actor,
+    solid: Option<&ColliderShape>,
     visual: &Visual,
     cache: &mut crate::performance::RenderCache,
     meshes: &mut Assets<Mesh>,
 ) -> Option<Handle<Mesh>> {
+    if let Some(solid) = stand_in(actor, solid) {
+        return cache.mesh(&solid, meshes);
+    }
     let Some(material) = actor.components.material() else {
         return cache.mesh(visual, meshes);
     };
@@ -193,6 +238,7 @@ pub fn realize_looks(
     pending: Query<(Entity, &crate::world::PendingLook)>,
     dimension: Res<crate::engine::Dimension>,
     document: Option<Res<crate::engine::SceneDocument>>,
+    engine: Option<NonSend<crate::engine::Engine>>,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -203,6 +249,7 @@ pub fn realize_looks(
         return;
     }
     let dir = document.as_ref().and_then(|document| document.dir.clone());
+    let allow_finishes = document.as_ref().is_some_and(|d| d.allow_finishes);
     for (id, look) in &pending {
         commands.entity(id).remove::<crate::world::PendingLook>();
         let actor = &look.actor;
@@ -212,12 +259,14 @@ pub fn realize_looks(
         let Some(visual) = actor.visual().cloned() else {
             continue;
         };
-        let Some(mesh) = surface_mesh(actor, &visual, &mut cache, &mut meshes) else {
+        let solid = engine.as_ref().and_then(|e| e.arrived.get(&actor.id));
+        let Some(mesh) = surface_mesh(actor, solid, &visual, &mut cache, &mut meshes) else {
             continue;
         };
         commands.entity(id).insert(Mesh3d(mesh.clone()));
         if look.surface_only {
             insert_surface(
+                allow_finishes,
                 &mut commands,
                 id,
                 actor,
@@ -243,6 +292,7 @@ pub fn realize_looks(
             &assets,
         );
         insert_surface(
+            allow_finishes,
             &mut commands,
             id,
             actor,
@@ -293,6 +343,7 @@ fn insert_look_extras(
 /// The actor's surface: graph effect, tilemap texture, or PBR properties.
 #[allow(clippy::too_many_arguments)]
 fn insert_surface(
+    allow_finishes: bool,
     commands: &mut Commands,
     id: Entity,
     actor: &Actor,
@@ -387,6 +438,15 @@ fn insert_surface(
         commands.entity(id).insert(MeshMaterial3d(handle));
         return;
     }
+    if !matches!(visual, Visual::Model { .. })
+        && let Some(m) = material
+        && let Some(f) = m.finish_for("").cloned()
+        && allow_finishes
+    {
+        let base = crate::materials::surface_standard(commands, m, color, dir, assets);
+        commands.queue(move |world: &mut World| crate::finish::attach(world, id, base, f, false));
+        return;
+    }
     // Everything else draws instanced: the shared material holds what the
     // surface is made of, the actor's slot its tint and UV transform.
     let key = crate::batching::surface_key(dir, material);
@@ -414,6 +474,9 @@ fn insert_surface(
 /// Drop whatever surface the actor renders with: standard or graph.
 fn remove_surface(commands: &mut Commands, id: Entity) {
     commands.entity(id).remove::<crate::model::Dress>();
+    commands
+        .entity(id)
+        .remove::<MeshMaterial3d<crate::finish::Coated>>();
     commands
         .entity(id)
         .remove::<MeshMaterial3d<StandardMaterial>>();
@@ -742,6 +805,18 @@ pub fn apply_effects(
                 // gets a material of its own.
                 let color = crate::world::parse_color(color);
                 commands.queue(move |world: &mut World| {
+                    if let Some(h) = world
+                        .get::<MeshMaterial3d<crate::finish::Coated>>(entity)
+                        .cloned()
+                    {
+                        if let Some(mut m) = world
+                            .resource_mut::<Assets<crate::finish::Coated>>()
+                            .get_mut(&h.0)
+                        {
+                            m.base.base_color = color;
+                        }
+                        return;
+                    }
                     if crate::batching::set_tint(world, entity, color) {
                         return;
                     }
@@ -1237,6 +1312,7 @@ fn set_glow(world: &mut World, entity: Entity, strength: f32) {
             || glow::<crate::materials::BoxMaterial>(world, entity, strength, None, |m| {
                 &mut m.base
             })
+            || glow::<crate::finish::Coated>(world, entity, strength, None, |m| &mut m.base)
             || glow::<StandardMaterial>(world, entity, strength, None, |m| m);
 }
 
@@ -1280,6 +1356,109 @@ fn glow<M: Material + Clone>(
             .insert((MeshMaterial3d(made), OwnGlow(authored, id)));
     }
     true
+}
+
+#[cfg(test)]
+mod stand_in_tests {
+    use super::*;
+    use blockloom_core::components::ActorComponent;
+    use blockloom_core::physics::ColliderSpec;
+
+    fn worn(shape: Option<ColliderShape>, change: impl Fn(&mut ColliderSpec)) -> Actor {
+        let mut actor = Actor::new(
+            "Foot",
+            Visual::Model {
+                path: "assets/creatures/gone.glb".into(),
+                tint: "#ffffff".into(),
+                scale: [1.0; 3],
+                animation: String::new(),
+            },
+        );
+        if let Some(shape) = shape {
+            let mut collider = ColliderSpec::new(shape);
+            change(&mut collider);
+            actor
+                .components
+                .insert(ActorComponent::Collider { collider });
+        }
+        actor
+    }
+
+    fn drawn(actor: &Actor, solid: Option<&ColliderShape>) -> Vec3 {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut cache = crate::performance::RenderCache::default();
+        let visual = actor.visual().unwrap();
+        let handle = surface_mesh(actor, solid, visual, &mut cache, &mut meshes).unwrap();
+        let bevy::mesh::VertexAttributeValues::Float32x3(points) = meshes
+            .get(&handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+        else {
+            panic!("positions");
+        };
+        let points = points.iter().map(|p| Vec3::from(*p));
+        let low = points.clone().fold(Vec3::MAX, Vec3::min);
+        points.fold(Vec3::MIN, Vec3::max) - low
+    }
+
+    #[test]
+    fn a_model_without_its_file_is_as_big_as_the_solid_it_collides_as() {
+        let near = |actor: &Actor, size: [f32; 3]| {
+            let drawn = drawn(actor, None);
+            assert!(
+                (drawn - Vec3::from(size)).abs().max_element() < 0.005,
+                "{drawn} {size:?}"
+            );
+        };
+        let leg = ColliderShape::Box {
+            size: [0.09, 0.42, 0.09],
+        };
+        near(&worn(Some(leg.clone()), |_| {}), [0.09, 0.42, 0.09]);
+        near(
+            &worn(Some(ColliderShape::Sphere { radius: 0.07 }), |_| {}),
+            [0.14; 3],
+        );
+        let capsule = |axis| ColliderShape::Capsule {
+            radius: 0.05,
+            height: 0.2,
+            axis,
+        };
+        near(&worn(Some(capsule(Axis::Y)), |_| {}), [0.1, 0.2, 0.1]);
+        // A trunk is moved by its controller and only carries its size.
+        near(
+            &worn(Some(leg.clone()), |c| c.enabled = false),
+            [0.09, 0.42, 0.09],
+        );
+        // A creature's trunk has no collider at all. Whoever made it knows its size.
+        let size = drawn(&worn(None, |_| {}), Some(&leg));
+        assert!((size - Vec3::new(0.09, 0.42, 0.09)).abs().max_element() < 0.005);
+        // Nothing here says how big these look, so they keep the authored box.
+        near(&worn(None, |_| {}), [1.0; 3]);
+        near(&worn(Some(leg.clone()), |c| c.trigger = true), [1.0; 3]);
+        near(&worn(Some(leg), |c| c.center = [0.0, 1.0, 0.0]), [1.0; 3]);
+        near(&worn(Some(capsule(Axis::X)), |_| {}), [1.0; 3]);
+        // Blocks sense that solid too, not a box of one metre around it.
+        let sensed = |actor: &Actor| {
+            let mode = blockloom_core::scene::Mode::ThreeD;
+            crate::world::collider_shape(actor, None, mode, &Transform::default())
+        };
+        let ball = worn(Some(ColliderShape::Sphere { radius: 0.07 }), |_| {});
+        let radius = 0.07;
+        assert_eq!(
+            sensed(&ball),
+            blockloom_core::sense::ColliderShape::Ball { radius }
+        );
+        // Other looks draw themselves, whatever they collide as.
+        let mut ball = worn(Some(ColliderShape::Sphere { radius: 2.0 }), |_| {});
+        let color = "#ffffff".to_string();
+        ball.components.set_visual(Visual::Cuboid {
+            color,
+            size: [0.3; 3],
+        });
+        assert!(stand_in(&ball, None).is_none());
+        near(&ball, [0.3; 3]);
+    }
 }
 
 #[cfg(test)]

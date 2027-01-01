@@ -108,6 +108,10 @@ hub-uninstall:
 hub-uninstall:
     @echo 'Hub runs from target/release/blockloom-hub - nothing installed.'
 
+# Open the optional offline NPC workshop with a trusted native runtime.
+skill-lab folder runtime: prepare-patched-deps
+    cargo run --locked -p blockloom-core --example skill_lab -- "{{folder}}" "{{runtime}}"
+
 # A shell onto the backend: each line is a command, each answer is JSON.
 # Builds the whole workspace first so Play has `blockloom-runtime` beside it.
 shell *args: prepare-patched-deps
@@ -518,6 +522,17 @@ _stage-release-player:
 # The optional jobs argument sets each build's Cargo job limit.
 replace jobs="": prepare-patched-deps
     {{if os() == "windows" { "python" } else { "python3" }}} scripts/replace.py {{jobs}}
+
+# Build the optional Four space component and its editor panel for this host.
+four-space-plugin: prepare-patched-deps
+    cargo build --locked -p blockloom-app --bin blockloom-shell
+    cargo build --locked --release -p blockloom-four-space
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/four-space/package.py --local
+    just prune-target
+
+# Create editable 4D projects in a new folder. Add --level Blank to start empty.
+four-space-samples out *args: four-space-plugin
+    {{if os() == "windows" { "python" } else { "python3" }}} plugins/four-space/samples/build.py "{{out}}" {{args}}
 
 # Package the optional room surface blocks for a project's own player.
 meta-room-plugin:

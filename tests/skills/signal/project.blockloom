@@ -1,0 +1,20 @@
+{
+  "id": "3ee40b7ffad3580eabcbeec5aa016607",
+  "name": "Mountain signal",
+  "active_scene": "31ee9fd2395a52018d1936c0960a43c9",
+  "default_scene": "31ee9fd2395a52018d1936c0960a43c9",
+  "scenes": [
+    {
+      "id": "31ee9fd2395a52018d1936c0960a43c9",
+      "name": "Basin",
+      "path": "assets/scenes/Basin.blockscene",
+      "mode": "ThreeD"
+    },
+    {
+      "id": "418e1d4242c45bc0b59667a2d4c6c919",
+      "name": "Pass",
+      "path": "assets/scenes/Pass.blockscene",
+      "mode": "ThreeD"
+    }
+  ]
+}

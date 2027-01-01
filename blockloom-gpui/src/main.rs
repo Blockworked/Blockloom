@@ -12,6 +12,7 @@ mod block_run;
 mod build_game;
 mod captures;
 mod commands;
+mod creatures;
 mod cutscenes;
 mod devices;
 mod dialogs;
@@ -27,6 +28,7 @@ mod workspace;
 use workspace::{Panels, Tab, Workspace};
 mod edits;
 use blockloom_gpui::{frame, loom_auth, loom_publish};
+mod creature_kit;
 mod game;
 mod graph_canvas;
 mod layout;
@@ -39,6 +41,7 @@ mod node_canvas;
 mod publish;
 #[cfg(target_os = "linux")]
 mod ring;
+mod skill_lab;
 #[cfg(not(target_os = "linux"))]
 mod ring {
     pub type Route = ();
@@ -98,6 +101,7 @@ struct Editor {
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
+    creatures: Option<Entity<creatures::CreaturesPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
     git: Option<Entity<problems::Problems>>,
@@ -112,6 +116,7 @@ struct Editor {
     /// A block to show once its actor's canvas is open: the actor, then it.
     reveal: Option<(String, String)>,
     editor_3d: bool,
+    editor_checkpoint: bool,
     plugins: palette::Plugins,
     asset_choices: Option<Task<()>>,
     can_paste: bool,
@@ -243,11 +248,25 @@ impl Editor {
                             }
                             this.sync_living_run(cx);
                             this.sync_machines_run(cx);
+                            this.sync_creatures_run(cx);
                         }
                         match reply.panel {
+                            Some(backend::PanelReply::CreatureKit(id, result)) => {
+                                let form =
+                                    this.modal.as_ref().and_then(dialogs::Modal::creature_kit);
+                                creature_kit::receive(form, &this.commands, id, result, cx);
+                            }
+                            Some(backend::PanelReply::Skill(id, result)) => {
+                                if let Some(dialog) = &this.modal {
+                                    dialog.skill_reply(id, result, cx);
+                                }
+                            }
                             Some(backend::PanelReply::Layout(id, result)) => {
                                 let form = this.modal.as_ref().and_then(dialogs::Modal::layout);
                                 layout::receive(form, &this.commands, id, result, cx);
+                            }
+                            Some(backend::PanelReply::Creatures(token, result)) => {
+                                this.creatures_reply(token, result, cx);
                             }
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
@@ -384,18 +403,34 @@ impl Editor {
                             this.living = None;
                             this.machines = None;
                             this.captures = None;
+                            // A repaint of the kit goes on in a copy with the same creatures.
+                            let variants = this
+                                .creatures
+                                .take()
+                                .filter(|panel| panel.read(cx).has_variants_for(&this.state));
                             this.problems_refresh = None;
                             this.problems = None;
                             if changed_project {
                                 this.git = None;
                             }
                             this.focus.focus(window, cx);
+                            if let Some(panel) = variants {
+                                let shown = panel.read(cx).shown();
+                                this.creatures = Some(panel);
+                                if shown {
+                                    // The copy's own layout first, or it closes the panel.
+                                    this.restore_layout(window, cx);
+                                    let panel = workspace::PanelId::Creatures;
+                                    this.reveal_dock_panel(panel, window, cx);
+                                }
+                            }
                         }
                         this.refresh_plugin_views(cx);
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
                         this.sync_machines(cx);
                         this.sync_captures(cx);
+                        this.sync_creatures(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
                                 cx.background_executor()
@@ -458,6 +493,7 @@ impl Editor {
             living: None,
             machines: None,
             captures: None,
+            creatures: None,
             watching_metrics: false,
             problems: None,
             git: None,
@@ -470,6 +506,7 @@ impl Editor {
             dirty: Default::default(),
             reveal: None,
             editor_3d: false,
+            editor_checkpoint: false,
             plugins: Default::default(),
             asset_choices: None,
             can_paste: false,
@@ -538,7 +575,11 @@ impl Editor {
             .filter_map(|note| note.attached_to.clone())
             .collect();
         let three_d = self.state["project"]["world"]["mode"] == "ThreeD";
+        let checkpoint = !self.state["project"]["checkpoint"].is_null();
         let mode_changed = std::mem::replace(&mut self.editor_3d, three_d) != three_d;
+        if std::mem::replace(&mut self.editor_checkpoint, checkpoint) != checkpoint {
+            self.editor = None;
+        }
         if self.plugins.sync(&self.state["plugins"]["blocks"]) {
             self.editor = None;
             self.refresh_asset_choices(cx);
@@ -560,9 +601,12 @@ impl Editor {
                 || old.list_editors != actor.document.list_editors
                 || old.dict_editors != actor.document.dict_editors
             {
-                let config =
-                    self.plugins
-                        .config(&canvas.read(cx).registry(), &actor.document, three_d);
+                let config = self.plugins.project_config(
+                    &canvas.read(cx).registry(),
+                    &actor.document,
+                    three_d,
+                    checkpoint,
+                );
                 palette.update(cx, |p, cx| {
                     p.config = config;
                     if choices_changed || mode_changed {
@@ -593,9 +637,17 @@ impl Editor {
             return;
         }
         let registry = self.plugins.registry();
-        let config = self.plugins.config(&registry, &actor.document, three_d);
-        let palette =
-            cx.new(|cx| StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx));
+        let config = self
+            .plugins
+            .project_config(&registry, &actor.document, three_d, checkpoint);
+        let palette = cx.new(|cx| {
+            let mut palette =
+                StitchPalette::new(self.kit.clone(), registry.clone(), config, window, cx);
+            if checkpoint {
+                palette.set_category("events", cx);
+            }
+            palette
+        });
         let canvas = cx.new(|cx| {
             let mut canvas = StitchCanvas::new(
                 self.kit.clone(),
@@ -617,6 +669,14 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|(_, e)| e.read(cx).palette == *source)
             {
+                if this.editor_checkpoint
+                    && matches!(event, blockstitch_gpui::palette::PaletteEvent::Action(_))
+                {
+                    this.error =
+                        Some("Fixed room: use the key and checkpoint blocks in Events.".into());
+                    cx.notify();
+                    return;
+                }
                 this.palette_event(event, window, cx);
             }
         })
@@ -701,7 +761,7 @@ impl Editor {
     }
 
     fn open_game(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.game.is_some() {
+        if self.game.is_some() || !self.state["project"]["checkpoint"].is_null() {
             return;
         }
         if self.state["runtime_available"] != true {
@@ -969,6 +1029,10 @@ impl Editor {
     }
 
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state["project"]["checkpoint"].is_null() {
+            self.request("run_project", json!({}), cx);
+            return;
+        }
         if !self.state["project"]["multiplayer"]["cohort"].is_null() {
             self.error = self.play_arena(cx).err();
             cx.notify();
@@ -1068,6 +1132,9 @@ impl Render for Editor {
             if let Some(captures) = &self.captures {
                 captures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(creatures) = &self.creatures {
+                creatures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(living) = &self.living {
                 living.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1081,6 +1148,14 @@ impl Render for Editor {
         let open = !self.state["project"].is_null();
         if open {
             self.restore_layout(window, cx);
+            if !self.state["project"]["checkpoint"].is_null() {
+                if self.game.is_some() {
+                    self.close_game(window, cx);
+                }
+                if matches!(self.workspace.tab, Tab::Interface | Tab::Devices) {
+                    self.select_tab(Tab::Code, window, cx);
+                }
+            }
         }
         self.sync_devices(open && self.workspace.tab == Tab::Devices, window, cx);
         let sync_canvas = open && self.workspace.code_shown() && self.dirty.canvas;
@@ -1206,9 +1281,11 @@ impl Render for Editor {
         self.show_living(cx);
         self.show_machines(cx);
         self.show_captures(cx);
+        self.show_creatures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)
+            || self.panel_visible_anywhere(&workspace::PanelId::Creatures)
             || self.inspecting_blend();
         if self.watching_metrics != watch {
             self.watching_metrics = watch;

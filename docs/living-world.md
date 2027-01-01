@@ -93,6 +93,9 @@ then making, using, leaving, arriving, interruptions, finishing and telling.
 A rule set off by a signal, an arrival or a stock gets one go. Set **Try again
 after** if it should keep trying, like a trader waiting for a road to open.
 
+Creatures have steps of their own (hatch, breed, grow, mend, hurt, salvage and
+remodel). See [Creatures](creatures.md#rules).
+
 ### On the road
 
 **Send** and **Travel** set out by the shortest open route. **Hold on the road**

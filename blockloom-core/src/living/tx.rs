@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::sync::Arc;
 
+mod creatures;
+
+pub(super) use creatures::role_field;
+
 /// How many rounds in one tick may set each other off.
 pub const DEEPEST: u16 = 64;
 /// The most separate tries one `successes` makes.
@@ -186,6 +190,7 @@ enum Undo {
     Relation(u32, (u32, u32), Option<i64>),
     Known(u32, Vec<Known>),
     Route(u32, bool),
+    Creatures(creatures::Undone),
 }
 
 /// Buffers one transaction fills, kept between them so a busy world doesn't
@@ -636,6 +641,12 @@ impl<'w> Tx<'w> {
                 self.s.tables.words.get(field)
             )));
         }
+        if self.is_bodily(of, field) {
+            return Err(Refusal::Said(format!(
+                "{} says what its body is like, and only its body changes that: use another field",
+                self.s.tables.words.get(field)
+            )));
+        }
         if self.field(of, field) == Some(&value) {
             return Ok(());
         }
@@ -1015,6 +1026,50 @@ impl<'w> Tx<'w> {
                 });
                 self.touch(Holder::Entity(who));
             }
+            Step::Hatch {
+                family,
+                from,
+                id,
+                name,
+            } => {
+                let line = self.s.creatures.as_ref().and_then(|c| c.line(family));
+                let line = line.ok_or_else(|| {
+                    Refusal::Said(format!(
+                        "There's no creature family called \"{family}\": add it or pick another"
+                    ))
+                })?;
+                let from = match from {
+                    Some(from) => Some(self.near(from)?),
+                    None => None,
+                };
+                self.hatch(line, from, id.as_ref(), name)?;
+            }
+            Step::Breed { who, with } => self.breed(who, with.as_ref())?,
+            Step::Grow { who, parts } => {
+                let many = self.eval_amount(parts)?;
+                self.grow(who, many, false)?;
+            }
+            Step::Mend { who, health } => {
+                let health = self.eval_amount(health)?;
+                self.mend(who, health)?;
+            }
+            Step::Hurt {
+                who,
+                part,
+                amount,
+                why,
+            } => {
+                let amount = self.eval_amount(amount)?;
+                let why = self.fill(why);
+                self.hurt(who, part, amount, &why)?;
+            }
+            Step::Salvage { heaps, to } => {
+                let heaps = self.eval_amount(heaps)?;
+                self.salvage(heaps, to)?;
+            }
+            Step::Remodel { who } => self.remodel(who)?,
+            Step::Admit { want } => self.admit(*want)?,
+            Step::Balk { want, why } => self.balk(*want, why)?,
             Step::Tell { message } => {
                 let message = self.fill(message);
                 self.b.notices.push(message.clone());
@@ -1234,6 +1289,7 @@ impl<'w> Tx<'w> {
                 has.checked_add(amount).ok_or(Refusal::TooBig)?,
             );
         }
+        self.lay_to_rest(who)?;
         self.place(who, Place::Gone(region));
         self.b.undo.push(Undo::Died(who));
         self.s.change(who).died = Some(self.tick());
@@ -1353,6 +1409,7 @@ impl<'w> Tx<'w> {
                 Undo::Relation(who, key, was) => put_relation(self.s.change(who), key, was),
                 Undo::Known(who, was) => self.s.change(who).known = was,
                 Undo::Route(route, was) => self.s.routes[route as usize].open = was,
+                Undo::Creatures(undone) => self.undo_creatures(undone),
             }
         }
         self.b.clear();

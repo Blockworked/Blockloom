@@ -43,6 +43,10 @@ const STRING_KINDS = new Set([
   "part.input, such as gate.drive",
   "part.output, such as lever.on",
   "part id",
+  "family id",
+  "region id (default: the first)",
+  "variant id",
+  "mark from check-creature-family",
 ]);
 
 const OPEN_OBJECT = z.record(z.string(), z.unknown());
@@ -64,6 +68,7 @@ function proseToSchema(ty: string): z.ZodType {
   if (ty === "[x, y, z]") return z.array(z.number());
   if (ty === "[[u, v]]" || ty === "[[x0, y0, x1, y1]]") return z.array(z.array(z.number()));
   if (ty === "[source paths]" || ty === "[actor ids]" || ty === "[plugin ids]" || ty === "[piece ids]" || ty === "[key sequences]") return z.array(z.string());
+  if (ty.startsWith("[food, hard material,")) return z.array(z.string());
   if (ty === "[slot values]") return z.array(z.union([z.string(), z.number(), z.boolean()]));
   if (ty.startsWith("[")) return z.array(OPEN_OBJECT);
   if (ty.includes("object") || ty.startsWith("{")) return OPEN_OBJECT;

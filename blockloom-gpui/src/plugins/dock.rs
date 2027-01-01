@@ -157,7 +157,8 @@ impl Plugins {
     pub(super) fn assets_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         if (!self.is_panel_host() && self.page != Page::Data)
             || self.review.is_some()
-            || !self.pending.is_empty()
+            // Keep the slider under the pointer while scene edits are in flight.
+            || self.pending.values().any(|r| !matches!(r, Request::Panel(call) if call.is_scene()))
             || (self.assets.is_none()
                 && !self
                     .records
@@ -200,7 +201,10 @@ impl Plugins {
     }
 
     pub(crate) fn editing(&self, window: &Window, cx: &App) -> bool {
-        self.records.focus.contains_focused(window, cx) && !self.records.focus.is_focused(window)
+        // The slider consumes its arrow keys but should leave Undo and Save to Studio.
+        self.records.focus.contains_focused(window, cx)
+            && !self.records.focus.is_focused(window)
+            && !self.scene_slider_focused(window, cx)
     }
 
     pub(crate) fn sync_dock(&mut self, state: &Value, cx: &mut Context<Self>) {
@@ -305,6 +309,7 @@ impl Plugins {
         let available = self.form_width(width).max(200.);
         let column = paired_width(available, self.panels.definitions.get(self.panels.selected));
         self.resize_forms(column.map_or(available - 16., |w| w + 16.).max(200.), cx);
+        self.scene_slider(column.unwrap_or(available), window, cx);
         let kit = &self.kit;
         let mut body = div().w_full().flex().flex_col().gap_1();
         if !self.error.is_empty() {

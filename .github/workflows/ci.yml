@@ -65,8 +65,8 @@ jobs:
           -p blockloom-corridor
           -p blockloom-worldgen --features blockloom-worldgen/fit
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
-          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel -p blockloom-relativity
-          -p blockloom-meta-room
+          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+          -p blockloom-meta-room -p blockloom-four-space -p blockloom-relativity
           -p blockloom-physics-probes
           -p blockloom-net
       # GPU tests are #[ignore]d and stay manual. Tests that only start the
@@ -81,8 +81,8 @@ jobs:
           -p blockloom-corridor
           -p blockloom-worldgen --features blockloom-worldgen/fit
           -p blockloom-plugin-api -p blockloom-plugin-host -p blockloom-plugin-gpu
-          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel -p blockloom-relativity
-          -p blockloom-meta-room
+          -p blockloom-plugin-sdk -p blockloom-example-tally -p blockloom-example-palette -p blockloom-voxel
+          -p blockloom-meta-room -p blockloom-four-space -p blockloom-relativity
           -p blockloom-physics-probes
           -p blockloom-net
       # The harness, the scaffold's source and process isolation sit behind features.

@@ -293,10 +293,11 @@ impl Picture {
         view.child(self.scrollbar(cx))
             .on_scroll(cx.listener(move |p, event: &ScrollEvent, _, cx| {
                 let first = p.strip.first;
-                let pixels = blockstitch_gpui::scroll::scroll_pixels(
+                let pixels = blockstitch_gpui::scroll::scroll_pixels_with_base(
                     event,
                     (SIDE + GAP) / 3.,
                     cx.compositor_name(),
+                    blockstitch_gpui::scroll::LIST_TOUCHPAD_BASE,
                 );
                 if p.strip.scroll(count, pixels) {
                     if p.strip.first != first {

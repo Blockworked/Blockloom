@@ -149,6 +149,35 @@ A build folder is named for the project and the platform - `Pond Game (Linux
 x64)` - because one output folder holds a build per platform, and three folders
 called the same thing would be three chances to ship the wrong one.
 
+## Offline checkpoint builds
+
+A room uses its own pack version 12. Existing packs keep their versions.
+The desktop builder only admits the host target, without dedicated mode,
+native block compilation, project plugins or streamed scenes. It lowers
+the input script into checked bindings. Builds include the room recipe
+and assets built into the player. No player history or loose project files
+are copied. Archive reading and observation import stay off in the build
+unless the creator separately allows the archive in builds.
+
+An authored 2D scene with observation import disabled replaces the three
+recorded-reply arguments with their fingerprint. The reader rejects a
+denied pack that still contains a full reply. The fingerprint keeps the
+same family address across permission changes. A newly restricted build
+can reopen a head that selected a reply earlier without displaying the
+choice, answer or source. An already distributed offline player keeps
+its own grants.
+
+The editor pins the checked controls, grants, PID, project revision and
+editor session when queuing a build. A missing or replaced editor lock
+invalidates the request. A standalone build needs an unowned project.
+The builder stages a new folder, runs that player with `--checkpoint-check`
+on that exact pack in an empty profile and verifies its version and file
+digest. It rechecks the saved project, lowered bindings, ownership and
+revision before renaming the generation containing the folder and ZIP.
+A failed build leaves prior generations alone. The receipt qualifies
+pack recognition on the local desktop. Run a real Play and reopen test
+separately. Web, Android, server and foreign desktop targets are refused.
+
 ## Building for another desktop
 
 Windows, Linux and macOS games can each be built from any of the three. What
@@ -260,6 +289,9 @@ check the resulting ZIP against the top-level size and SHA-256 for that target.
 Smaller releases still ship as one ZIP.
 
 The kit also links the release's VOXEL package into one host player.
+Capture enables `blockloom-engine/stock-voxel` so the prebuilt Worldgen
+library includes `fit` for VOXEL's reference tools. The installed linker
+uses rustc directly and cannot add dependency features at link time.
 `project_runtime::stock` stages the package, license and engine source
 with the same seal as `just voxel-plugin`. It puts the player and
 `player.json` in `engine/stock/<set>/`. After native deployment and

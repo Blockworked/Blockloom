@@ -508,6 +508,18 @@ fn sync_plugins(
                 guest.meshes.insert(key, entity);
             }
             Effect::Error { message } => warn!("{plugin}: {message}"),
+            Effect::MeshUvs(change) => {
+                if let Some(&entity) = guest.meshes.get(&(plugin, change.name.clone())) {
+                    commands.queue(move |world: &mut World| {
+                        // Further surfaces are children and share no UV range.
+                        if !world.entity(entity).contains::<Children>()
+                            && let Some(id) = world.get::<Mesh3d>(entity).map(|m| m.0.id())
+                        {
+                            draw::set_uvs(&mut world.resource_mut::<Assets<Mesh>>(), id, &change);
+                        }
+                    });
+                }
+            }
             Effect::MeshPose(pose) => {
                 if let Some(entity) = guest.meshes.get(&(plugin, pose.name.clone())) {
                     commands.entity(*entity).insert(Transform {

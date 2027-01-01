@@ -30,6 +30,13 @@ In Projects, create a game from a template, import a folder, or locate
 a missing project. Press Ctrl+F (Cmd+F on macOS) to search. Use the arrow
 keys to select a match, Enter to open it, and Escape to clear the search.
 
+## Offline checkpoint rooms
+
+Choose **New project**, **2D**, then **Checkpoint bridge** or **Checkpoint supply**.
+Use **Checkpoints** for archive, import, travel and build permissions. **Code**
+edits the key handlers. **Play** opens a separate local player. See the
+[walkthrough and controls](../docs/checkpoint-forks.md).
+
 ## Room layout
 
 In Projects, choose **Room layout**. The starter game puts a flower north
@@ -847,8 +854,8 @@ problem to read the details, copy them or reveal the associated script
 when a path is available. Profiler (Ctrl+Alt+P) shows live frame rate
 and timing groups during playback. Filter by name and pause sampling
 to inspect the latest, average and peak values over up to 30 samples.
-Assets, Run log, Problems, Profiler, Git, Cutscenes and Living world share the
-bottom panel.
+Assets, Run log, Problems, Profiler, Git, Cutscenes, Living world and Creatures
+share the bottom panel.
 
 Cutscenes lays out camera shots, moves, signals, slow motion and volume
 weights on a timeline and plays them in the scene view. See
@@ -857,6 +864,10 @@ weights on a timeline and plays them in the scene view. See
 Living world sets up a world that goes on by itself and shows what it is up
 to while the game plays. See
 [The Living world panel](../docs/living-world.md#the-living-world-panel).
+
+Creatures makes families of made-up organisms for that world, offers variants
+to take, change or turn down, and shows who is alive while the game plays. See
+[Creatures](../docs/creatures.md).
 
 On Wayland the compositor scales the picture. On X11 an input-transparent
 child window draws it with EGL and OpenGL ES. Clicks, drags and scrolling

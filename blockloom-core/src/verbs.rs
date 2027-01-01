@@ -1778,6 +1778,32 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Statement,
     },
     VerbSpec {
+        name: "living_hurt",
+        label: "hurt {creature}'s {part} by {amount}",
+        category: "world",
+        section: "Living world",
+        purpose: "Hurts a creature of the living world. The creature can be its name or an actor of its body, which is then the part that is hit. Any is any part, or name a role such as foot. A part that gives way falls off with all that hangs on it.",
+        icon: "bone",
+        args: &[
+            VerbArg {
+                name: "creature",
+                ty: ArgType::Text,
+                default: "me",
+            },
+            VerbArg {
+                name: "part",
+                ty: ArgType::Text,
+                default: "any",
+            },
+            VerbArg {
+                name: "amount",
+                ty: ArgType::Number,
+                default: "5",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
         name: "living_ask",
         label: "ask the living world {steps} in {region} once {once}",
         category: "world",
@@ -1799,6 +1825,72 @@ pub static VERBS: &[VerbSpec] = &[
                 name: "once",
                 ty: ArgType::Text,
                 default: "",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "checkpoint_command",
+        label: "checkpoint room {command}",
+        category: "world",
+        section: "Checkpoint room",
+        purpose: "Binds one key to one command in an offline checkpoint room.",
+        icon: "git-branch",
+        args: &[VerbArg {
+            name: "command",
+            ty: ArgType::Choice(crate::checkpoint_room::COMMANDS),
+            default: "save",
+        }],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "checkpoint_decision",
+        label: "if the note shows {fact} then {yes} else {no}",
+        category: "world",
+        section: "Checkpoint room",
+        purpose: "Chooses one local action using an imported observation. Without permission or a note, neither action runs.",
+        icon: "git-branch",
+        args: &[
+            VerbArg {
+                name: "fact",
+                ty: ArgType::Choice(crate::checkpoint_room::FACTS),
+                default: "bridge_intact",
+            },
+            VerbArg {
+                name: "yes",
+                ty: ArgType::Choice(crate::checkpoint_room::ACTIONS),
+                default: "right",
+            },
+            VerbArg {
+                name: "no",
+                ty: ArgType::Choice(crate::checkpoint_room::ACTIONS),
+                default: "left",
+            },
+        ],
+        shape: Shape::Statement,
+    },
+    VerbSpec {
+        name: "checkpoint_reply",
+        label: "if recorded {state} offer {choice} reply {answer}",
+        category: "world",
+        section: "Checkpoint room",
+        purpose: "Offers a dialogue choice if an imported observation shows this actor in the chosen state. The key selects the reply without changing the actor.",
+        icon: "message-square",
+        args: &[
+            VerbArg {
+                name: "state",
+                ty: ArgType::Choice(&["visible", "hidden"]),
+                default: "visible",
+            },
+            VerbArg {
+                name: "choice",
+                ty: ArgType::Text,
+                default: "I saw it",
+            },
+            VerbArg {
+                name: "answer",
+                ty: ArgType::Text,
+                default: "I believe you.",
             },
         ],
         shape: Shape::Statement,
@@ -1947,6 +2039,51 @@ pub static VERBS: &[VerbSpec] = &[
         shape: Shape::Reporter {
             returns: Returns::Text,
             read: crate::living::sense::read_who,
+        },
+    },
+    VerbSpec {
+        name: "living_nearest",
+        label: "nearest {kind} within {distance} of {actor}",
+        category: "world",
+        section: "Living world",
+        purpose: "The actor of whoever of a kind stands nearest, or nothing when nobody does. Any is anybody of the living world.",
+        icon: "locate",
+        args: &[
+            VerbArg {
+                name: "kind",
+                ty: ArgType::Text,
+                default: "any",
+            },
+            VerbArg {
+                name: "distance",
+                ty: ArgType::Number,
+                default: "5",
+            },
+            ACTOR,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: crate::living::sense::read_nearest,
+        },
+    },
+    VerbSpec {
+        name: "living_part",
+        label: "{what} of the part {actor} is",
+        category: "world",
+        section: "Living world",
+        purpose: "Which part of a creature's body an actor is, or nothing when it is none.",
+        icon: "bone",
+        args: &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(crate::living::sense::PARTS),
+                default: "name",
+            },
+            ACTOR,
+        ],
+        shape: Shape::Reporter {
+            returns: Returns::Text,
+            read: crate::living::sense::read_part,
         },
     },
     VerbSpec {

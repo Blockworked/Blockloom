@@ -1,0 +1,267 @@
+{
+  "id": "31ee9fd2395a52018d1936c0960a43c9",
+  "name": "Basin",
+  "format": 1,
+  "components": [
+    {
+      "component": "Dimension",
+      "mode": "ThreeD"
+    },
+    {
+      "component": "Physics",
+      "gravity": [
+        0,
+        -9.81,
+        0
+      ],
+      "fixed_rate": 60
+    },
+    {
+      "component": "Camera",
+      "camera": {
+        "position": [
+          13,
+          8,
+          3
+        ],
+        "look_at": [
+          0,
+          0,
+          0
+        ],
+        "zoom": 1
+      }
+    }
+  ],
+  "actors": [
+    {
+      "id": "3d3a8a95114357b5a79acadcba05cc95",
+      "name": "Scout",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              0.98,
+              -1
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Capsule",
+            "radius": 0.35,
+            "height": 1.8,
+            "color": "#FFDC72"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "CharacterController",
+          "controller": {
+            "id": "197d340fca555a95b35b264b7833bc18",
+            "radius": 0.35,
+            "height": 1.8
+          }
+        },
+        {
+          "component": "CharacterMotor",
+          "motor": {
+            "id": "c072cea0cac45c42ab96a18e754e1d67",
+            "owner": "Ai"
+          }
+        },
+        {
+          "component": "Pathfinder",
+          "pathfinder": {}
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "e56fa68476385946a32075325e30b56e",
+      "name": "North post",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              1.5,
+              -4.8
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.6,
+              2,
+              0.6
+            ],
+            "color": "#568DED"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "JobSpot",
+          "job_spot": {
+            "job": "North post",
+            "finished": "Signal received"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "b7f57926e6505f0787c4f1b7b711f7d6",
+      "name": "South post",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              1.5,
+              4.8
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              0.6,
+              2,
+              0.6
+            ],
+            "color": "#FF8643"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "JobSpot",
+          "job_spot": {
+            "job": "South post",
+            "finished": "Signal received"
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "da872c2dc6e557fe98fd4b6b992d9f4e",
+      "name": "Ground",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              0,
+              0
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Terrain",
+          "terrain": {
+            "size": [
+              9,
+              14
+            ],
+            "resolution": 129
+          }
+        }
+      ],
+      "strands": []
+    },
+    {
+      "id": "92c7b5546d935e52967272ebf03dd4fb",
+      "name": "Barrier",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0,
+              1.5,
+              -2.9
+            ],
+            "scale": 1,
+            "rotation": [
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Cuboid",
+            "size": [
+              11,
+              3,
+              0.5
+            ],
+            "color": "#987C57"
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Body",
+          "physics": {
+            "body": "Static"
+          }
+        }
+      ],
+      "strands": []
+    }
+  ]
+}

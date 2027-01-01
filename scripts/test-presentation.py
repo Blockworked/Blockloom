@@ -87,6 +87,36 @@ class PresentationTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.measure(TRACE.replace("DiscreteGpu", "Cpu"))
 
+    def test_dropped_frame_does_not_supply_display_evidence(self):
+        without_submit = TRACE.replace("092 submit 41 28000000\n", "")
+        self.assertEqual(self.measure(without_submit), self.measure())
+        unsubmitted = TRACE.replace("092 submit 42 45000000\n", "")
+        with self.assertRaisesRegex(KeyError, "^42$"):
+            self.measure(unsubmitted)
+        without_change = (TRACE.replace("092 draw 42 42000000 2 101 0.08\n", "")
+                          .replace("092 submit 42 45000000\n", ""))
+        result = self.measure(without_change, presented=70_000_000, visible=75_000_000)
+        self.assertEqual(result["jump"]["frames"], [3, 3])
+        self.assertEqual(result["jump"]["draw_ms"], [38, 38])
+        self.assertEqual(result["jump"]["submit_ms"], [44, 44])
+
+    def test_delayed_submission_cannot_explain_presented_pixels(self):
+        at_present = TRACE.replace("092 submit 42 45000000", "092 submit 42 55000000")
+        self.assertEqual(self.measure(at_present)["jump"]["submit_ms"], [35, 35])
+        delayed = TRACE.replace("092 submit 42 45000000", "092 submit 42 55000001")
+        with self.assertRaisesRegex(RuntimeError, "before the matching frame"):
+            self.measure(delayed)
+
+    def test_out_of_order_submissions_match_by_frame_number(self):
+        trace = TRACE.replace("092 submit 42 45000000\n", "")
+        trace = trace.replace("092 submit 43 64000000\n",
+                              "092 submit 43 64000000\n092 submit 42 45000000\n")
+        self.assertNotEqual(trace, TRACE)
+        result = self.measure(trace)
+        self.assertEqual(result, self.measure())
+        self.assertEqual(result["jump"]["frames"], [2, 2])
+        self.assertEqual(result["jump"]["submit_ms"], [25, 25])
+
     def test_a_stall_does_not_make_braking_a_baseline(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "probe.log"

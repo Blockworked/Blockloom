@@ -158,6 +158,18 @@ siblings in deterministic key order, dirty record forms edited elsewhere keep
 their local draft behind an explicit Overwrite or Revert conflict prompt, and
 absent plugins with unsaved drafts stay dormant without losing edits.
 
+A [scene component panel](plugins.md#editing-a-scene-component) binds
+its own commands to the actor that holds the component.
+`src/plugins/panels/scene.rs` refreshes the sheet on source changes
+including undo and redo. Inspection tokens exclude older answers.
+The dock stays in place while the slider submits the most recent value.
+One pointer drag has one history session, scoped to the owner and command.
+The slider handles arrow keys and leaves the editor shortcuts available.
+Apply reads mounted number and text fields before transferring focus,
+including the last field if its edit event has yet to arrive.
+The [Four space](../../plugins/four-space) panel uses this path to scrub
+a section without storing its meshes in project history.
+
 For a command with `editor_output`, the panel keeps the preview picture,
 summary and host review together on that form. A review shares a row
 with its picture where space permits. These forms scroll directly so
@@ -515,6 +527,38 @@ byte-identical and Undo restored the recipe. This check covers desktop
 authoring and persistence. See [material qualification](material-validation.md)
 for the separate performance work.
 
+### Checkpoint rooms
+
+New project offers Checkpoint bridge and Checkpoint supply in 2D.
+Checkpoints edits viewing, importing, travel and archive access in
+offline builds. In these two rooms the input script page can create, attach or detach
+`assets/scripts/controls.rs`. Detach preserves the file. Use Code to edit
+the Controls actor's [key handlers](blocks-and-scripts.md#checkpoint-commands).
+
+An ordinary project can opt in under **Project settings > Checkpoints**.
+Start with Empty 2D, delete Player and Ground and save. The sole owner must
+stop Play and apply this change alone. The backend checks the current
+revision, permissions, index and scene against the exact saved project. It
+publishes the reader guard in the index, keeps the scene bytes and clears
+edit undo. Reopening an ordinary project never enables the feature.
+
+In the opted-in scene, Add actor, Inspector and Code remain available.
+Use square and ball shapes with transform, visibility, layer, size and color.
+The Events palette offers single-key handlers including a dialogue choice
+based on an imported observation. Inspector edits compare the selected
+actor and recipe in the UI with the worker's full project again at use.
+The backend can save an unfinished strand for editing. Play and Build
+require a complete program and at least one shape.
+
+Play checks the current saved owner and revision, then launches the local
+runtime in a separate window. Stop closes its input pipe. Losing the
+owner, changing the revision or changing a required permission ends
+the preview. The editor never installs a checkpoint room in the ordinary
+world host. Build only offers the host desktop and packages the saved
+recipe. The shell uses `create-checkpoint-project` for the two fixed rooms,
+`enable-checkpoint-scene` with the current absolute path and projectId for
+an existing scene, and `set-checkpoint-room` for permissions.
+
 ### Simulation graph
 
 **Tools > Simulation graph** opens `blockloom-gpui/src/simulation.rs` while
@@ -799,3 +843,36 @@ edit or a live owner blocks recovery. Normal undo history remains
 session-local and ordinary saves retain their existing behavior.
 
 See [Room layouts](../room-layouts.md) for scope and reproduction.
+
+## Skill Lab
+
+Tools > Skill Lab and the command palette open a native GPUI dialog for
+the selected worker. The private backend channel takes a single-owner
+snapshot and edits the NPC alone or with its two stations in one undo step.
+Before application it checks
+the complete snapshot, selection, revision and saved file digests. This
+operation is not an agent or multiplayer command. A local receipt binds
+the previous actors to the saved result for rollback across Studio restarts.
+
+The Studio adapter in `blockloom-gpui/src/skill_lab/engine.rs` projects
+selected stock scenes into disposable native Play tests. Both this adapter
+and the separate workshop example use `blockloom-core/editor/skill.rs` for
+finite choices, offline fitting and paired admission. The example owns its
+parcel and switch content. Studio binds real station actors and compiles
+a service effect and a test strand. For workers with existing code,
+`engine/routines.rs` checks a closed set of literal message handlers and
+start timers. It appends dispatch, receipt, cancellation and test strands
+only to the selected worker. The player only runs ordinary blocks.
+See [Skill Lab](../skill-lab.md) for scope and reproduction.
+
+## Optical finishes
+
+Material has a New finish page and one page per saved slot. Apply commits
+the draft as a component edit. Material asset can copy just the finish list
+from a saved surface, replacing the destination list while keeping its maps
+and PBR controls. Use Game for a lit preview. Graph preview is unlit.
+A CPU strip on each finish page samples the tint for a smooth plane at
+a 30 degree view angle with the lamp moving horizontally. The slot
+buttons read unique material names from bounded project glTF/GLB files.
+Reimport rereads the linked material, retains local overrides and submits
+one normal undoable component edit to the selected actor.

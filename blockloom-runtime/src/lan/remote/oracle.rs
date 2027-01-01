@@ -108,7 +108,7 @@ fn serial(app: &mut App) {
     }
 }
 
-fn world(project: Project) -> App {
+pub(super) fn world(project: Project) -> App {
     blockloom_core::value::register_blockloom_operators();
     let (_sender, incoming) = std::sync::mpsc::channel();
     let mode = project.world.mode;
@@ -121,14 +121,14 @@ fn world(project: Project) -> App {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Keys {
+pub(super) struct Keys {
     x: f32,
     jump: bool,
     crouch: bool,
 }
 
 impl Keys {
-    fn play(self, app: &mut App) {
+    pub(super) fn play(self, app: &mut App) {
         self.publish();
         app.update();
     }

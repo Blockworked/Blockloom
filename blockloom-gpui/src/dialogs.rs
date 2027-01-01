@@ -96,7 +96,11 @@ pub(super) enum Content {
     #[cfg(not(target_arch = "wasm32"))]
     Commands,
     #[cfg(not(target_arch = "wasm32"))]
+    CreatureKit(Entity<crate::creature_kit::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
     Layout(Entity<crate::layout::Panel>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Skill(Entity<crate::skill_lab::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
     Mcp(Entity<crate::mcp_ui::Panel>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -125,6 +129,7 @@ impl Modal {
         let size = match &self.content {
             Content::Art(_) => crate::assets::Art::size(window),
             Content::Simulation(_) => crate::simulation::Panel::size(window),
+            Content::CreatureKit(_) => crate::creature_kit::size(window),
             Content::Layout(_) => crate::layout::size(window),
             _ => return,
         };
@@ -141,6 +146,18 @@ impl Modal {
         matches!(&self.content, Content::Art(body) if body == source)
     }
 
+    pub(super) fn creature_kit(&self) -> Option<&Entity<crate::creature_kit::Panel>> {
+        match &self.content {
+            Content::CreatureKit(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    pub(super) fn skill_reply(&self, id: u64, result: Result<Value, String>, cx: &mut App) {
+        if let Content::Skill(panel) = &self.content {
+            panel.update(cx, |p, cx| p.reply(id, result, cx));
+        }
+    }
     pub(super) fn layout(&self) -> Option<&Entity<crate::layout::Panel>> {
         match &self.content {
             Content::Layout(panel) => Some(panel),
@@ -340,6 +357,8 @@ impl Editor {
                     (_, Content::Simulation(panel)) => {
                         panel.update(cx, |panel, cx| panel.cancel(cx))
                     }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    (_, Content::CreatureKit(form)) if form.read(cx).applying() => {}
                     #[cfg(not(target_arch = "wasm32"))]
                     (_, Content::Layout(form)) if form.read(cx).applying() => {}
                     #[cfg(not(target_arch = "wasm32"))]

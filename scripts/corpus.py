@@ -42,6 +42,7 @@ ENTRIES = {
     "corridor-valley": ("sample", ("corridor-valley", "ThreeD")),
     "gatehouse": ("sample", ("gatehouse", "ThreeD")),
     "captured-workshop": ("sample", ("captured-workshop", "ThreeD")),
+    "terrarium": ("sample", ("terrarium", "ThreeD")),
 }
 
 
@@ -101,6 +102,8 @@ def compare(name, got, want, tolerance, degrees):
             problems.append(f"{id_} is {moved:.4f} from {a['position']} (at {b['position']})")
         if turned > degrees:
             problems.append(f"{id_} is turned {turned:.2f} degrees from {a['rotation']} (at {b['rotation']})")
+    if got.get("made", 0) != want.get("made", 0):
+        problems.append(f"it made {got.get('made', 0)} actors, not {want.get('made', 0)}")
     if got.get("globals") != want.get("globals"):
         problems.append(f"globals differ: {want.get('globals')} -> {got.get('globals')}")
     if problems:
@@ -143,8 +146,14 @@ def main():
         try:
             labels = open_entry(shell, work, name, how, what)
             got = record(shell, work, name, args.ticks, env, args.timeout)
+            # What a game makes as it runs has a fresh id each time, so only
+            # how many there are is kept.
+            made = sum(a["id"] not in labels for a in got["actors"])
+            got["actors"] = [a for a in got["actors"] if a["id"] in labels]
+            if made:
+                got["made"] = made
             for actor in got["actors"]:
-                actor["id"] = labels.get(actor["id"], actor["id"])
+                actor["id"] = labels[actor["id"]]
             got["actors"].sort(key=lambda a: a["id"])
             blessed = BLESSED / f"{name}.json"
             if args.bless:

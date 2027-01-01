@@ -140,7 +140,7 @@ impl Surface {
         arrays: Option<&Assets<crate::plugin_arrays::ArrayMaterial>>,
     ) -> Option<UntypedAssetId> {
         match &self.material {
-            Material::Standard(handle) => Some(handle.id().untyped()),
+            Material::Standard(handle) | Material::Guide(handle) => Some(handle.id().untyped()),
             Material::Array(handle) => {
                 let array = &arrays?.get(handle)?.extension.array;
                 textures?.ready(array).then_some(handle.id().untyped())

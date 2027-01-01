@@ -145,6 +145,7 @@ impl Backend {
             library: library::list(),
             open: None,
             layout: Default::default(),
+            creature_kit_review: None,
             session_id: blockloom_core::sync::new_session(),
             selected_actor: None,
             invalid_field_buffers: Default::default(),
@@ -157,6 +158,7 @@ impl Backend {
             machines: Default::default(),
             captures: Default::default(),
             captures_moved: 0,
+            creatures: Default::default(),
             block_run: Default::default(),
             block_run_sent: None,
             interface_edit: None,
@@ -236,12 +238,12 @@ impl Backend {
         self.builds.shutdown();
         self.runtime_builds.shutdown();
         if let Ok(mut s) = self.state.lock() {
+            s.runtime = None;
             if let Some(open) = &s.open
                 && open.owns_lock
             {
                 blockloom_core::sync::release_lock(&open.dir, &s.session_id);
             }
-            s.runtime = None;
         }
         blockloom_core::hub::retire_presence(&blockloom_core::hub::editors_dir());
     }
