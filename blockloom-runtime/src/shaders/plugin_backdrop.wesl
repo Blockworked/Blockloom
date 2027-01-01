@@ -26,8 +26,9 @@ fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 fn pixel(at: vec2<i32>) -> vec3<f32> {
     let last = vec2<i32>(picture.size.xy) - 1;
     let p = vec2<u32>(clamp(at, vec2<i32>(0), last));
-    let i = (p.y * picture.size.x + p.x) * 2u;
-    return vec3<f32>(unpack2x16float(pixels[i]), unpack2x16float(pixels[i + 1u]).x);
+    let word = pixels[p.y * picture.size.x + p.x];
+    let color = (vec3<u32>(word) >> vec3<u32>(0u, 9u, 18u)) & vec3<u32>(511u);
+    return vec3<f32>(color) * exp2(f32(word >> 27u) - 24.0);
 }
 
 @fragment

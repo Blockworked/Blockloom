@@ -1580,5 +1580,29 @@
         }
       ]
     }
+  ],
+  "kernels": [
+    {
+      "name": "space",
+      "file": "kernels/space.wgsl",
+      "description": "Follows the light of each pixel back round the hole to where and when it left.",
+      "workgroup_size": [
+        8,
+        8,
+        1
+      ],
+      "bindings": [
+        {
+          "name": "scene",
+          "binding": 0,
+          "kind": "read"
+        },
+        {
+          "name": "pixels",
+          "binding": 1,
+          "kind": "read_write"
+        }
+      ]
+    }
   ]
 }

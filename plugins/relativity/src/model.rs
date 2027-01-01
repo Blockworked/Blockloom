@@ -183,14 +183,14 @@ pub struct Model {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct Record {
+pub(crate) struct Record {
     #[serde(default)]
-    actor: String,
-    type_id: String,
+    pub(crate) actor: String,
+    pub(crate) type_id: String,
     #[serde(default)]
-    payload: Value,
+    pub(crate) payload: Value,
     #[serde(default)]
-    position: Option<[f32; 3]>,
+    pub(crate) position: Option<[f32; 3]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -374,7 +374,7 @@ impl Found {
     }
 }
 
-fn linear(text: &str) -> Option<[f32; 3]> {
+pub(crate) fn linear(text: &str) -> Option<[f32; 3]> {
     let hex = text.strip_prefix('#')?;
     if !matches!(hex.len(), 6 | 8) || !hex.is_ascii() {
         return None;

@@ -6,8 +6,9 @@ pub const MAX_SIDE: u32 = 4096;
 
 /// Shows one of the plugin's GPU buffers where the sky would be.
 ///
-/// The buffer holds two words per pixel, rows from the top: `pack2x16float`
-/// of red and green, then of blue and one. The picture belongs to the view it
+/// The buffer holds a word per pixel, rows from the top: nine bits each of
+/// red, green and blue from the lowest up, then a shared exponent in the top
+/// five, so a color is its nine bits times `2^(exponent - 24)`. The picture belongs to the view it
 /// was made for, so a camera that turned since still sees it in place.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Backdrop {
@@ -27,12 +28,9 @@ fn nits() -> f32 {
     1000.0
 }
 
-/// Words one pixel takes.
-pub const PIXEL_WORDS: u32 = 2;
-
 impl Backdrop {
     pub fn words(&self) -> u32 {
-        self.width * self.height * PIXEL_WORDS
+        self.width * self.height
     }
 
     /// The picture's right, up and forward, each of length one.
@@ -114,7 +112,7 @@ mod tests {
     fn a_backdrop_has_a_right_handed_view_and_names_what_is_wrong() {
         let good = backdrop();
         good.check().unwrap();
-        assert_eq!(good.words(), 16);
+        assert_eq!(good.words(), 8);
         assert_eq!(good.intensity, 1000.0);
         assert_eq!(
             good.basis().unwrap(),

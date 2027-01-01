@@ -1909,7 +1909,7 @@ mod tests {
             Outcome::Effect { effect: Effect::Actor(c), .. } if c.position == Some([1.0, 2.0, 3.0])));
         assert!(matches!(&outcomes[1], Outcome::Error { .. }));
         assert!(matches!(&outcomes[2],
-            Outcome::Effect { effect: Effect::Backdrop(view), .. } if view.words() == 16));
+            Outcome::Effect { effect: Effect::Backdrop(view), .. } if view.words() == 8));
         assert!(matches!(
             &outcomes[3],
             Outcome::Effect {

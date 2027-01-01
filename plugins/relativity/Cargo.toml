@@ -12,11 +12,15 @@ crate-type = ["cdylib", "rlib"]
 base64.workspace = true
 blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk" }
 serde.workspace = true
-serde_json.workspace = true
+# A save has to read back the very numbers it wrote.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2.workspace = true
 
 [dev-dependencies]
 blockloom-plugin-api = { path = "../../blockloom-plugin-api" }
+blockloom-plugin-gpu = { path = "../../blockloom-plugin-gpu", features = ["engine"] }
 blockloom-plugin-host = { path = "../../blockloom-plugin-host" }
 blockloom-plugin-sdk = { path = "../../blockloom-plugin-sdk", features = ["testing"] }
 tempfile.workspace = true
+pollster = "0.4"
+wgpu = "30"

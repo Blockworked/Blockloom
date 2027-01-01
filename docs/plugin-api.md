@@ -163,8 +163,9 @@ member replacement or expiry cancels the old wait.
 under `state`. This is module hot reload, separate from player save storage.
 
 A `backdrop` is a picture your kernels draw and the world shows behind
-everything else. Its buffer holds two words a pixel, rows from the top:
-`pack2x16float` of red and green, then of blue and one, where 1.0 is
+everything else. Its buffer holds a word a pixel, rows from the top: nine bits
+each of red, green and blue from the lowest up and a shared exponent in the top
+five, so a color is its nine bits times `2^(exponent - 24)`, and 1.0 is
 `intensity` nits (1000 unless you say). `forward`, `up` and `fov_y` say which
 view it was made for; the world looks it up by direction, so a camera that
 turned since still sees it in place. The last whole picture stays up while new

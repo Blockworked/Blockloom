@@ -2,9 +2,10 @@
 
 use super::river::Space;
 use super::vector::V3;
+use serde::{Deserialize, Serialize};
 
 /// Where it is, how it moves and what its clock counts, at one `T`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Body {
     pub t: f64,
     pub x: V3,
@@ -111,6 +112,28 @@ impl Body {
             step *= (0.9 * miss.max(1e-6).powf(-0.2)).clamp(0.5, 4.0);
         }
         own - left.max(0.0)
+    }
+
+    /// Falls on until the shared time `t`, or to the horizon.
+    pub fn fall_to(&mut self, space: &Space, t: f64) {
+        let mut own = (t - self.t) / space.stretch(self.p);
+        let mut next = *self;
+        for _ in 0..8 {
+            if own <= 0.0 {
+                return;
+            }
+            next = *self;
+            if next.fly(space, own, V3::ZERO) < own {
+                // It ended first, unless this guess went past `t`.
+                if next.t <= t {
+                    break;
+                }
+            } else if (next.t - t).abs() < 1e-11 * t.abs().max(1.0) {
+                break;
+            }
+            own -= (next.t - t) / space.stretch(next.p);
+        }
+        *self = next;
     }
 
     /// The longest step worth trying: a tenth of the way to the middle.

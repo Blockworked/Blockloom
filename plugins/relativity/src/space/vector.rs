@@ -1,8 +1,9 @@
 //! Three numbers, as positions, velocities and directions.
 
+use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Neg, Sub};
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct V3(pub [f64; 3]);
 
 pub const fn v3(x: f64, y: f64, z: f64) -> V3 {

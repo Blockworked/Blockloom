@@ -3190,12 +3190,15 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "blockloom-plugin-api",
+ "blockloom-plugin-gpu",
  "blockloom-plugin-host",
  "blockloom-plugin-sdk",
+ "pollster",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "wgpu 30.0.1",
 ]
 
 [[package]]
