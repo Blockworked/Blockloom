@@ -2908,6 +2908,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockloom-celestial"
+version = "0.0.1"
+dependencies = [
+ "blockloom-planet",
+ "glam 0.33.10",
+ "libm",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "blockloom-collab"
 version = "0.0.1"
 dependencies = [

@@ -245,6 +245,11 @@ and installs only the bridge beside the editor.
 - **`blockloom-planet`** - round worlds without an engine: the cube sphere,
   ground, levels of detail, dig sites, air, pull and the boundary to whatever
   decides where bodies are. See Planets in `docs/architecture/planets.md`.
+- **`blockloom-celestial`** - star systems that move by their own gravity,
+  behind `blockloom-planet`'s `Mover`: the clock, two solvers, contacts, stars
+  that age, light that arrives, a simple climate, saves and looks ahead. No
+  Bevy and no I/O, and the same bits on every computer. See
+  `docs/architecture/celestial.md`.
 - **`blockloom-corridor`** - swept corridors, one kernel for roads, rails,
   rivers, paths and pipes: a knot path, the profile swept along it, metres
   along it, the baked picture and solid, and what movement (`Track`), worldgen
@@ -407,6 +412,7 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
 - `docs/architecture/planets.md` (Planets): The crate, In a game, What a change goes through, How exact it is, Not here yet, The sample.
 - `docs/architecture/planet-bodies.md` (Where bodies are): What a mover answers, What the world accepts, One sky for everyone, Frames, Who owns gravity, What a solver has to do, Left open.
+- `docs/architecture/celestial.md` (Star systems that move by themselves): The clock, The solvers, When bodies meet, Light, stars and climate, Changes and saves.
 - `docs/architecture/creatures.md` (Creatures): The recipe and the plan, Who somebody is, Record and real, In a game, Finding variants, and why it is simple, Study 530 and other looks, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.
 - `docs/architecture/characters.md` (Characters): Brains, Approaches, Jobs, Narrow passages, Walking, The editor.

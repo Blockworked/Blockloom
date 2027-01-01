@@ -7,6 +7,7 @@ members = [
     "blockloom-app",
     "blockloom-core",
     "blockloom-capture",
+    "blockloom-celestial",
     "blockloom-corridor",
     "blockloom-planet",
     "blockloom-worldgen",
@@ -45,6 +46,7 @@ default-members = [
     "blockloom-app",
     "blockloom-core",
     "blockloom-capture",
+    "blockloom-celestial",
     "blockloom-corridor",
     "blockloom-planet",
     "blockloom-worldgen",
@@ -124,6 +126,10 @@ opt-level = 3
 
 # And for a round world's ground, worked out while it is walked on.
 [profile.dev.package.blockloom-planet]
+opt-level = 3
+
+# And for the steps of a star system.
+[profile.dev.package.blockloom-celestial]
 opt-level = 3
 
 # The same goes for working a capture out.
