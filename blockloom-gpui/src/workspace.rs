@@ -300,6 +300,8 @@ struct Scene {
     brush: blockloom_core::terrain::sculpt::Brush,
     tiles: tiles::Tiles,
     plugins: plugin_tools::PluginTools,
+    /// The time luminous bodies show and the brush, from the Glows panel.
+    glow: blockloom_protocol::GlowView,
     diagnostics: diagnostics::Diagnostics,
     fields: Vec<Entity<StitchControl>>,
     fields_dark: bool,
@@ -316,6 +318,7 @@ enum Tool {
     Scale,
     Brush,
     Tiles,
+    Glow,
     Plugin,
 }
 
@@ -329,6 +332,7 @@ impl Scene {
                 Tool::Scale => SceneTool::Scale,
                 Tool::Brush if three_d => SceneTool::Brush,
                 Tool::Tiles => SceneTool::Tiles,
+                Tool::Glow if three_d => SceneTool::Glow,
                 Tool::Plugin if three_d => SceneTool::Plugin,
                 _ => SceneTool::Move,
             },
@@ -338,6 +342,7 @@ impl Scene {
             brush: self.brush,
             tile_brush: self.tiles.brush.clone(),
             tiles: self.tiles.overlays,
+            glow: self.glow.clone(),
             ..Default::default()
         };
         if three_d {
@@ -414,7 +419,30 @@ impl Editor {
         cx.notify();
     }
 
+    /// Shows the time the Glows panel looks at, with its brush out or not.
+    pub(super) fn show_glow_view(
+        &mut self,
+        view: blockloom_protocol::GlowView,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let scene = &mut self.workspace.scene;
+        let tool = match (on, scene.tool) {
+            (true, _) => Tool::Glow,
+            (false, Tool::Glow) => Tool::Move,
+            (false, tool) => tool,
+        };
+        if scene.glow != view || scene.tool != tool {
+            (scene.glow, scene.tool) = (view, tool);
+            self.apply_scene(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn apply_scene(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.scene.tool != Tool::Glow {
+            self.drop_glow_brush(cx);
+        }
         self.request(
             "set_scene_view",
             self.workspace
@@ -985,6 +1013,7 @@ impl Editor {
             ("editor.cutscenes", PanelId::Cutscenes, "Cutscenes", "video"),
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
+            ("editor.glows", PanelId::Glows, "Glows", "flame"),
             ("editor.captures", PanelId::Captures, "Captures", "camera"),
         ] {
             let active = self.panel_visible_anywhere(&panel);

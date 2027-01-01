@@ -100,6 +100,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.cutscenes", "Cutscenes", "View", "video"),
     action("editor.living", "Living world", "View", "sprout"),
     action("editor.machines", "Machines", "View", "cog"),
+    action("editor.glows", "Glows", "View", "flame"),
     action("editor.captures", "Captures", "View", "camera"),
     action("run_project", "Play", "Run", "play"),
     action("editor.run_in_vr", "Play on the headset", "Run", "glasses"),
@@ -281,6 +282,7 @@ impl Editor {
             "editor.cutscenes" => self.toggle_dock_panel(PanelId::Cutscenes, window, cx),
             "editor.living" => self.toggle_dock_panel(PanelId::Living, window, cx),
             "editor.machines" => self.toggle_dock_panel(PanelId::Machines, window, cx),
+            "editor.glows" => self.toggle_dock_panel(PanelId::Glows, window, cx),
             "editor.captures" => self.toggle_dock_panel(PanelId::Captures, window, cx),
             "editor.problems" => self.toggle_problems(window, cx),
             "editor.versionControl" => self.open_problems(true, window, cx),
@@ -396,6 +398,9 @@ impl Action {
                 "simulation settlement economy ecology trade region background world"
             }
             "editor.machines" => "door lift gate lever switch puzzle elevator platform mechanism",
+            "editor.glows" => {
+                "moon planet crater impact fissure lava volcano luminous light cooling"
+            }
             "editor.captures" => {
                 "photo scan depth lidar photogrammetry splat reconstruct real place"
             }

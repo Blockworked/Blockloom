@@ -16,6 +16,7 @@ mod cutscenes;
 mod devices;
 mod dialogs;
 mod first_script;
+mod glows;
 mod interface;
 mod living;
 mod machines;
@@ -97,6 +98,7 @@ struct Editor {
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
+    glows: Option<Entity<glows::GlowsPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
     watching_metrics: bool,
     problems: Option<Entity<problems::Problems>>,
@@ -383,6 +385,7 @@ impl Editor {
                             this.cutscenes = None;
                             this.living = None;
                             this.machines = None;
+                            this.glows = None;
                             this.captures = None;
                             this.problems_refresh = None;
                             this.problems = None;
@@ -395,6 +398,7 @@ impl Editor {
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
                         this.sync_machines(cx);
+                        this.sync_glows(cx);
                         this.sync_captures(cx);
                         if check_project && this.problems.is_some() {
                             this.problems_refresh = Some(cx.spawn(async move |editor, cx| {
@@ -457,6 +461,7 @@ impl Editor {
             cutscenes: None,
             living: None,
             machines: None,
+            glows: None,
             captures: None,
             watching_metrics: false,
             problems: None,
@@ -757,6 +762,7 @@ impl Editor {
                 }
             }
             "_gpui_machine" => self.open_machine(actor(), window, cx),
+            "_gpui_glows" => self.open_glows(actor(), window, cx),
             "_gpui_capture" => {
                 let capture = args["capture"].as_str().unwrap_or_default();
                 self.open_capture(capture.into(), window, cx);
@@ -1065,6 +1071,9 @@ impl Render for Editor {
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(glows) = &self.glows {
+                glows.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(captures) = &self.captures {
                 captures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1205,6 +1214,7 @@ impl Render for Editor {
         self.show_cutscenes(cx);
         self.show_living(cx);
         self.show_machines(cx);
+        self.show_glows(cx);
         self.show_captures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)

@@ -245,6 +245,9 @@ impl Editor {
             PanelId::Machines => {
                 self.ensure_machines(cx);
             }
+            PanelId::Glows => {
+                self.ensure_glows(cx);
+            }
             PanelId::Captures => {
                 self.ensure_captures(cx);
             }
@@ -282,6 +285,7 @@ impl Editor {
             PanelId::Cutscenes => self.cutscenes.clone().map(Into::into),
             PanelId::Living => self.living.clone().map(Into::into),
             PanelId::Machines => self.machines.clone().map(Into::into),
+            PanelId::Glows => self.glows.clone().map(Into::into),
             PanelId::Captures => self.captures.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
         }
@@ -332,6 +336,11 @@ impl Editor {
             PanelId::Machines => {
                 if let Some(view) = &self.machines {
                     view.update(cx, |m, cx| m.set_width(width, cx));
+                }
+            }
+            PanelId::Glows => {
+                if let Some(view) = &self.glows {
+                    view.update(cx, |g, cx| g.set_width(width, cx));
                 }
             }
             PanelId::Captures => {
@@ -390,6 +399,10 @@ impl Editor {
                 .machines
                 .as_ref()
                 .is_some_and(|m| m.read(cx).editing(window, cx)),
+            PanelId::Glows => self
+                .glows
+                .as_ref()
+                .is_some_and(|g| g.read(cx).editing(window, cx)),
             PanelId::Captures => self
                 .captures
                 .as_ref()
