@@ -19,8 +19,13 @@ fn targets(state: &Value) -> Vec<(Target, String)> {
         (Target::Heights, "Heights".into()),
         (Target::Holes, "Holes".into()),
     ];
-    for key in ["layers", "grass", "scatter"] {
-        if let Some(rows) = component["terrain"][key].as_array() {
+    for key in ["layers", "grass", "scatter", "masks"] {
+        let terrain = &component["terrain"];
+        let rows = match key {
+            "masks" => &terrain["ecology"][key],
+            _ => &terrain[key],
+        };
+        if let Some(rows) = rows.as_array() {
             for (index, row) in rows.iter().enumerate() {
                 let Ok(layer) = u8::try_from(index) else {
                     break;
@@ -28,6 +33,7 @@ fn targets(state: &Value) -> Vec<(Target, String)> {
                 let (target, prefix) = match key {
                     "layers" => (Target::Layer { layer }, "Paint"),
                     "grass" => (Target::Grass { layer }, "Grass"),
+                    "masks" => (Target::Mask { layer }, "Mask"),
                     _ => (Target::Scatter { layer }, "Scatter"),
                 };
                 let name = row["name"]
@@ -63,6 +69,31 @@ const FIELDS: [Parameter; 5] = [
 ];
 
 impl Editor {
+    /// Whether clicks in the scene view ask about a terrain.
+    pub(crate) fn probing(&self) -> bool {
+        self.workspace.scene.tool == Tool::Probe
+    }
+
+    pub(crate) fn toggle_probe(&mut self, cx: &mut Context<Self>) {
+        let on = self.probing();
+        let scene = &mut self.workspace.scene;
+        scene.tool = if on { Tool::Move } else { Tool::Probe };
+        scene.camera &= on;
+        self.apply_scene(cx);
+        self.sync_ecology(cx);
+        cx.notify();
+    }
+
+    /// Takes up the brush on one of a terrain's ecology masks.
+    pub(crate) fn paint_mask(&mut self, layer: u8, cx: &mut Context<Self>) {
+        let scene = &mut self.workspace.scene;
+        (scene.tool, scene.camera) = (Tool::Brush, false);
+        choose(&mut scene.brush, Target::Mask { layer });
+        self.apply_scene(cx);
+        self.sync_ecology(cx);
+        cx.notify();
+    }
+
     pub(super) fn brush_active(&self) -> bool {
         self.workspace.game_shown()
             && self.workspace.scene.tool == Tool::Brush
@@ -272,6 +303,10 @@ mod tests {
         assert_eq!(b.op, Op::Erase);
         choose(&mut b, Target::Heights);
         assert_eq!(b.op, Op::Raise);
+        state["project"]["actors"][0]["components"][0]["terrain"]["ecology"] =
+            json!({"masks":[{"name":"Camp"}]});
+        let mask = targets(&state).pop();
+        assert_eq!(mask, Some((Target::Mask { layer: 0 }, "Mask Camp".into())));
         state["selected_actor"] = "other".into();
         assert!(targets(&state).is_empty());
     }

@@ -257,6 +257,9 @@ impl Editor {
             PanelId::Machines => {
                 self.ensure_machines(cx);
             }
+            PanelId::Ecology => {
+                self.ensure_ecology(cx);
+            }
             PanelId::Captures => {
                 self.ensure_captures(cx);
             }
@@ -297,6 +300,7 @@ impl Editor {
             PanelId::Cutscenes => self.cutscenes.clone().map(Into::into),
             PanelId::Living => self.living.clone().map(Into::into),
             PanelId::Machines => self.machines.clone().map(Into::into),
+            PanelId::Ecology => self.ecology.clone().map(Into::into),
             PanelId::Captures => self.captures.clone().map(Into::into),
             PanelId::Creatures => self.creatures.clone().map(Into::into),
             PanelId::Plugin { key } => self.plugin_views.get(key).cloned().map(Into::into),
@@ -348,6 +352,11 @@ impl Editor {
             PanelId::Machines => {
                 if let Some(view) = &self.machines {
                     view.update(cx, |m, cx| m.set_width(width, cx));
+                }
+            }
+            PanelId::Ecology => {
+                if let Some(view) = &self.ecology {
+                    view.update(cx, |e, cx| e.set_width(width, cx));
                 }
             }
             PanelId::Captures => {
@@ -411,6 +420,10 @@ impl Editor {
                 .machines
                 .as_ref()
                 .is_some_and(|m| m.read(cx).editing(window, cx)),
+            PanelId::Ecology => self
+                .ecology
+                .as_ref()
+                .is_some_and(|e| e.read(cx).editing(window, cx)),
             PanelId::Captures => self
                 .captures
                 .as_ref()

@@ -16,6 +16,7 @@ mod creatures;
 mod cutscenes;
 mod devices;
 mod dialogs;
+mod ecology;
 mod first_script;
 mod interface;
 mod living;
@@ -100,6 +101,7 @@ struct Editor {
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
+    ecology: Option<Entity<ecology::EcologyPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
     creatures: Option<Entity<creatures::CreaturesPanel>>,
     watching_metrics: bool,
@@ -271,6 +273,9 @@ impl Editor {
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
                             }
+                            Some(backend::PanelReply::Ecology(token, result)) => {
+                                this.ecology_reply(token, result, cx);
+                            }
                             Some(backend::PanelReply::Captures(token, result)) => {
                                 this.captures_reply(token, result, cx);
                             }
@@ -402,6 +407,7 @@ impl Editor {
                             this.cutscenes = None;
                             this.living = None;
                             this.machines = None;
+                            this.ecology = None;
                             this.captures = None;
                             // A repaint of the kit goes on in a copy with the same creatures.
                             let variants = this
@@ -429,6 +435,7 @@ impl Editor {
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
                         this.sync_machines(cx);
+                        this.sync_ecology(cx);
                         this.sync_captures(cx);
                         this.sync_creatures(cx);
                         if check_project && this.problems.is_some() {
@@ -492,6 +499,7 @@ impl Editor {
             cutscenes: None,
             living: None,
             machines: None,
+            ecology: None,
             captures: None,
             creatures: None,
             watching_metrics: false,
@@ -817,6 +825,7 @@ impl Editor {
                 }
             }
             "_gpui_machine" => self.open_machine(actor(), window, cx),
+            "_gpui_ecology" => self.open_ecology(actor(), window, cx),
             "_gpui_capture" => {
                 let capture = args["capture"].as_str().unwrap_or_default();
                 self.open_capture(capture.into(), window, cx);
@@ -1129,6 +1138,9 @@ impl Render for Editor {
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(ecology) = &self.ecology {
+                ecology.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(captures) = &self.captures {
                 captures.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1280,6 +1292,7 @@ impl Render for Editor {
         self.show_cutscenes(cx);
         self.show_living(cx);
         self.show_machines(cx);
+        self.show_ecology(cx);
         self.show_captures(cx);
         self.show_creatures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)

@@ -87,6 +87,7 @@ impl TerrainBrush {
             holes: Some(grid(&spec.holes, GridKind::Mask8).ok_or(ERROR)?),
             grass: vec![],
             scatter: vec![],
+            masks: vec![],
         };
         Ok(Self {
             data,

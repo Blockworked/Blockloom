@@ -216,6 +216,13 @@ impl Panel {
     }
 }
 
+impl Panel {
+    /// The actor, if it is a terrain.
+    pub(super) fn terrain_actor(&self) -> Option<Value> {
+        self.terrain.then(|| self.scope["actorId"].clone())
+    }
+}
+
 impl Inspector {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reload_art(&mut self, cx: &mut Context<Self>) {

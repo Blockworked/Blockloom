@@ -315,6 +315,7 @@ enum Tool {
     Rotate,
     Scale,
     Brush,
+    Probe,
     Tiles,
     Plugin,
 }
@@ -328,6 +329,7 @@ impl Scene {
                 Tool::Rotate => SceneTool::Rotate,
                 Tool::Scale => SceneTool::Scale,
                 Tool::Brush if three_d => SceneTool::Brush,
+                Tool::Probe if three_d => SceneTool::Probe,
                 Tool::Tiles => SceneTool::Tiles,
                 Tool::Plugin if three_d => SceneTool::Plugin,
                 _ => SceneTool::Move,
@@ -1019,6 +1021,7 @@ impl Editor {
             ("editor.cutscenes", PanelId::Cutscenes, "Cutscenes", "video"),
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
+            ("editor.ecology", PanelId::Ecology, "Ecology", "sprout"),
             ("editor.captures", PanelId::Captures, "Captures", "camera"),
             ("editor.creatures", PanelId::Creatures, "Creatures", "dna"),
         ] {

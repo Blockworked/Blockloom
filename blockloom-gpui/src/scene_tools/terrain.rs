@@ -13,9 +13,16 @@ pub(super) fn prepare(source: &mut Value) {
         let mut seed = 0u32;
         for layer in source["terrain"][key].as_array().into_iter().flatten() {
             seed = seed.max(layer["seed"].as_u64().unwrap_or_default() as u32);
+            let mut layer = layer.clone();
+            if key == "scatter" && layer["length"].is_null() {
+                layer["length"] = json!(0.0);
+            }
             rows.push(json!({"include":true, "layer":layer}));
         }
         next["seed"] = seed.wrapping_add(1).into();
+        if key == "scatter" {
+            next["length"] = json!(0.0);
+        }
         rows.push(json!({"include":false, "layer":next}));
         source["_vegetation"][key] = Value::Array(rows);
     }
@@ -31,6 +38,13 @@ pub(super) fn finish(data: &mut Value) {
                 .into_iter()
                 .filter(|r| r["include"] == true)
                 .map(|mut r| r["layer"].take())
+                .map(|mut layer| {
+                    // Terrain saves a length only for what lies down.
+                    if layer["length"].as_f64() == Some(0.0) {
+                        layer.as_object_mut().map(|l| l.remove("length"));
+                    }
+                    layer
+                })
                 .collect::<Vec<_>>();
             if !layers.is_empty() || data["terrain"][key].is_array() {
                 data["terrain"][key] = Value::Array(layers);
@@ -179,6 +193,7 @@ fn vegetation_pages(source: &Value, pages: &mut Vec<Page>) {
                     item("Avoid actors", "avoid_actors", Toggle),
                     item("Collision", "collide", Toggle),
                     item("Collider radius (m)", "radius", Number(0.01, 100.)),
+                    item("Lying length (m)", "length", Number(0., 100.)),
                     item("Distant model (m)", "lod1_distance", Number(0.5, 100000.)),
                     item("Billboard (m)", "billboard_distance", Number(0.5, 100000.)),
                     item("Cull distance (m)", "cull_distance", Number(1., 100000.)),
@@ -303,6 +318,7 @@ mod tests {
             ("avoid_actors", "false"),
             ("collide", "false"),
             ("radius", "0.5"),
+            ("length", "3"),
             ("lod1_distance", "50"),
             ("billboard_distance", "125"),
             ("cull_distance", "250"),
@@ -329,7 +345,8 @@ mod tests {
                 fade_start: 50.,
                 cull_distance: 100.,
                 density_map: "meadow".into(),
-                seed: 7
+                seed: 7,
+                rules: vec![]
             }
         );
         assert_eq!(
@@ -355,12 +372,14 @@ mod tests {
                 avoid_actors: false,
                 collide: false,
                 radius: 0.5,
+                length: 3.,
                 lod1_distance: 50.,
                 billboard_distance: 125.,
                 cull_distance: 250.,
                 density_map: "grove".into(),
                 placed: String::new(),
-                seed: 12
+                seed: 12,
+                rules: vec![]
             }
         );
         assert_eq!(

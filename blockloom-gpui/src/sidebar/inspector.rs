@@ -772,6 +772,24 @@ impl Render for Inspector {
                     ),
                 );
             }
+            // What a terrain grows has a panel of its own.
+            if let Some(actor) = self.appearance.as_ref().and_then(|p| p.terrain_actor()) {
+                tools = tools
+                    .child(
+                        crate::workspace::tool(kit, "Terrain", "map", false, true).on_click(
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(("_gpui_open", json!("editor.terrain")))
+                            }),
+                        ),
+                    )
+                    .child(
+                        crate::workspace::tool(kit, "Ecology", "trees", false, true).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.emit(("_gpui_ecology", json!({"actorId": actor})))
+                            }),
+                        ),
+                    );
+            }
             body.when(self.components.is_some(), |b| b.child(tools))
         };
         #[cfg(target_arch = "wasm32")]
