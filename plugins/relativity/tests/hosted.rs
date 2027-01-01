@@ -336,3 +336,27 @@ fn pictures_never_reach_the_trip() {
     assert_eq!(plain, fly(360, 1, ""));
     assert_eq!(plain, fly(90, 2, "Lamp"));
 }
+
+#[test]
+fn the_panel_draws_the_space_and_what_it_comes_to() {
+    let Some(wasm) = wasm() else { return };
+    let check = |records: Value| {
+        let mut plugin = load(&wasm, &entry());
+        let ask = json!({"$project": {"records": records}});
+        plugin.call_json("check_trip", &ask).unwrap()
+    };
+    let good = check(busy_space());
+    assert_eq!(good["ok"], true);
+    assert_eq!(good["lines"].as_array().unwrap().len(), 3 + 8 + 16);
+    let edge = |answer: &Value| {
+        let picture = &answer["picture"];
+        let (w, h) = (picture["width"].as_u64(), picture["height"].as_u64());
+        let (w, h) = (w.unwrap(), h.unwrap());
+        assert_eq!(picture["rgb"].as_str().unwrap().len() as u64, w * h * 6);
+        w.max(h)
+    };
+    assert!(edge(&good) <= 1024);
+    let none = check(json!([]));
+    assert_eq!(none["ok"], false);
+    edge(&none);
+}

@@ -6,6 +6,9 @@ use crate::glyph;
 use crate::model::{Model, Problem, show};
 use crate::path::Event;
 use crate::puzzle::{Review, wording};
+use crate::space::course::Way;
+use crate::space::setup::{Moves, Place, Setup};
+use crate::space::vector::V3;
 use serde_json::{Value, json};
 
 const WIDE: i32 = 720;
@@ -245,4 +248,106 @@ pub fn chart(model: &Model, said: &[(String, bool)]) -> Result<Value, TooFine> {
         y += sheet.paragraph(16, y, 1, line, if *wrong { WARN } else { INK }) + 6;
     }
     Ok(sheet.answer())
+}
+
+const HOLE: [u8; 3] = [0, 0, 0];
+const EDGE: [u8; 3] = [110, 150, 235];
+
+fn goes_round(place: &Place) -> bool {
+    matches!(place.moves, Moves::Set(c) if c.way != Way::Still)
+}
+
+/// A scene's space from above, and under it what it comes to.
+pub fn space(setup: &Setup, said: &[String]) -> Value {
+    let (top, tall) = (46, 340);
+    let deep = |size: i32| -> i32 {
+        let room = (WIDE - 32) / (glyph::STEP * size);
+        let rows = said.iter().map(|line| wrapped(line, room).len() as i32);
+        top + tall + 20 + rows.map(|n| n * 10 * size + 8).sum::<i32>()
+    };
+    // A crowded scene is written smaller, as the panel takes 1024 at most.
+    let letters = if deep(2) <= 1024 { 2 } else { 1 };
+    let mut sheet = Sheet::new(WIDE, deep(letters).min(1024));
+    sheet.write(16, 14, 2, "From above, +x to the right", INK);
+    let mut marks: Vec<(V3, &str, [u8; 3])> = (setup.places.iter())
+        .map(|p| (p.at, p.name.as_str(), INK))
+        .collect();
+    marks.extend(setup.ship.iter().map(|s| (s.at, s.name.as_str(), WARN)));
+    let size = setup.space.hole.map_or(0.0, |h| h.size);
+    let mut ends = [(0.0f64, 0.0f64); 2];
+    for (n, axis) in [0, 2].into_iter().enumerate() {
+        let of = |v: V3| v.0[axis];
+        let mut all: Vec<f64> = marks.iter().map(|(at, ..)| of(*at)).collect();
+        for place in &setup.places {
+            if goes_round(place) {
+                let far = (place.at - setup.middle).length();
+                all.extend([of(setup.middle) - far, of(setup.middle) + far]);
+            }
+        }
+        if setup.space.hole.is_some() {
+            all.extend([of(setup.middle) - 3.0 * size, of(setup.middle) + 3.0 * size]);
+        }
+        ends[n] = (
+            all.iter().copied().fold(f64::INFINITY, f64::min),
+            all.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        );
+    }
+    let long = |n: usize| (ends[n].1 - ends[n].0).max(1.0);
+    let scale = (f64::from(WIDE - 160) / long(0)).min(f64::from(tall - 60) / long(1));
+    let spot = |x: f64, z: f64| {
+        (
+            f64::from(WIDE) / 2.0 + (x - (ends[0].0 + ends[0].1) / 2.0) * scale,
+            f64::from(top + tall / 2) + (z - (ends[1].0 + ends[1].1) / 2.0) * scale,
+        )
+    };
+    let middle = setup.middle;
+    let mut ring = |far: f64, color: [u8; 3], filled: bool| {
+        let (x, y) = spot(middle.0[0], middle.0[2]);
+        let r = far * scale;
+        if filled {
+            for row in -(r as i32)..=r as i32 {
+                let half = (r * r - f64::from(row * row)).max(0.0).sqrt() as i32;
+                sheet.fill(x as i32 - half, y as i32 + row, 2 * half, 1, color);
+            }
+        }
+        let at = |i: i32| {
+            let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 96.0).sin_cos();
+            (x + r * cos, y + r * sin)
+        };
+        for i in 0..96 {
+            sheet.line(at(i), at(i + 1), 1, if filled { EDGE } else { color });
+        }
+    };
+    if setup.space.hole.is_some() {
+        ring(3.0 * size, DIM, false);
+        ring(1.5 * size, DIM, false);
+        ring(size, HOLE, true);
+    }
+    for place in &setup.places {
+        if goes_round(place) {
+            ring((place.at - middle).length(), DIM, false);
+        }
+    }
+    // Names that would run into each other go one under the other.
+    let mut taken: Vec<(i32, i32, i32)> = Vec::new();
+    for (at, name, color) in marks {
+        let (x, y) = spot(at.0[0], at.0[2]);
+        let (x, y) = (x as i32, y as i32);
+        sheet.fill(x - 3, y - 3, 7, 7, color);
+        let wide = glyph::width(name);
+        let left = (x + 8).min(WIDE - wide - 8);
+        let mut row = y - 3;
+        while (taken.iter())
+            .any(|(l, w, r)| (*r - row).abs() < 10 && left < l + w && *l < left + wide)
+        {
+            row += 10;
+        }
+        taken.push((left, wide, row));
+        sheet.write(left, row, 1, name, color);
+    }
+    let mut y = top + tall + 14;
+    for line in said {
+        y += sheet.paragraph(16, y, letters, line, INK) + 8;
+    }
+    sheet.answer()
 }

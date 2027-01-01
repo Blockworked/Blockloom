@@ -9,7 +9,7 @@ pub fn lines(setup: &Setup) -> Vec<String> {
     let mut out = Vec::new();
     match space.hole {
         Some(h) => out.push(format!(
-            "A still hole with its horizon {} from the middle, signals at {} units a second. Nothing circles it freely closer than {}, and light itself circles at {}.",
+            "A still hole with its horizon {} from the middle, signals at {} units a second. A free round is steady down to {}, and light itself circles at {}.",
             h.size,
             space.c,
             3.0 * h.size,

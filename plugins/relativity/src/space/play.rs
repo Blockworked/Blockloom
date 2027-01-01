@@ -5,7 +5,7 @@
 //! from, which way the ship faces and a replay, never reaches it.
 
 use super::setup::{Moves, SHIP, Setup, Who};
-use super::vector::V3;
+use super::vector::{V3, v3};
 use super::view::{Answer, Eye, GROUP, KERNEL, ROWS, pack};
 use super::voyage::{Act, Drive, Event, MOST_ACTS, Replay, Save, State, Voyage, explain};
 use crate::{event, text, trouble};
@@ -299,6 +299,15 @@ impl Play {
             .hole
             .is_none_or(|h| space.radius(camera) > 1.02 * h.size);
         let x = if clear { camera } else { spot.x };
+        // At the horizon itself no path can be followed back: look from a
+        // thousandth above it.
+        let x = match space.hole {
+            Some(h) if space.radius(x) < 1.001 * h.size => {
+                let out = (x - h.at).unit().unwrap_or(v3(0.0, 1.0, 0.0));
+                h.at + out * (1.001 * h.size)
+            }
+            _ => x,
+        };
         // The camera goes along with whoever it looks for.
         let p = space
             .momentum(x, spot.v)

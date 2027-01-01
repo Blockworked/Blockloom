@@ -835,23 +835,33 @@ impl Relativity {
         let found = match setup::read(&args["$project"]["records"]) {
             Ok(Some(found)) => found,
             Ok(None) => {
-                let none = "There's no space in this scene: add a Space with signals to an actor";
-                host.info(none);
-                return json!({"ok": false, "problems": [none]});
+                let problem = Problem {
+                    actor: None,
+                    text: "There's no space in this scene: add a Space with signals to an actor"
+                        .into(),
+                };
+                host.info(&problem.text);
+                return json!({
+                    "ok": false,
+                    "problems": [problem.text],
+                    "picture": picture::problems(&[problem]),
+                });
             }
             Err(problems) => {
                 for problem in &problems {
                     host.warn(&problem.text);
                 }
+                let sheet = picture::problems(&problems);
                 let problems: Vec<&str> = problems.iter().map(|p| p.text.as_str()).collect();
-                return json!({"ok": false, "problems": problems});
+                return json!({"ok": false, "problems": problems, "picture": sheet});
             }
         };
         let lines = space::report::lines(&found);
         for line in &lines {
             host.info(line);
         }
-        json!({"ok": true, "lines": lines})
+        let sheet = picture::space(&found, &lines);
+        json!({"ok": true, "lines": lines, "picture": sheet})
     }
 }
 

@@ -61,7 +61,8 @@ now, not every stage that went by.
 
 ### Build your own
 
-Add these to ordinary actors in the editor, under **Plugins**.
+Select an actor, open **Plugins**, **Project data**, and create one of these
+on it. Press Enter after typing a number, then **Save**.
 
 - **Space with signals**: once in a scene, where the hole is. The signal
   speed, flat or with a hole, the hole's size, how near counts as being there,
@@ -70,18 +71,19 @@ Add these to ordinary actors in the editor, under **Plugins**.
   fast it starts.
 - **Place with a clock**: stays, circles the middle or falls. It can pulse
   on its own clock.
-- **Sight**: what an actor at a place looks like from afar: a ball, a box or a
+- **Seen from afar**: what an actor at a place looks like from afar: a ball, a box or a
   ring, with a color, stripes, a blink, or stages from a process.
-- **Local process**: grows, repeats, drains or makes, on a place's or the
+- **Runs on local time**: grows, repeats, drains or makes, on a place's or the
   ship's clock.
 
 An actor the trip moves may not be moved by anything else, so gravity counts
 once: a ship or a falling place with a body that physics moves, a character
 controller or a parent is refused, and the message says what to take off.
 
-The **Space and clocks** panel says what the setup comes to before you play:
-how low the ship can hold still, how each clock runs, how long light takes
-from each place, and how long each process lasts. The blocks are under **Space and clocks**.
+The **Space and clocks** panel, at the bottom of the editor, draws the setup
+from above and says what it comes to before you play: how low the ship can
+hold still, how each clock runs, how long light takes from each place, and
+how long each process lasts. The blocks are under **Space and clocks**.
 `samples/flight.py` and the two `setup.py` beside it build both scenes from
 nothing but components and blocks. `body sample of` gives a body's ID, frame,
 epoch, place, velocity, own time and who owns its gravity, as JSON for other

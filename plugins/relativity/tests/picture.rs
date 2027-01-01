@@ -261,8 +261,12 @@ fn the_bent_sky_is_where_an_independent_solution_has_it() {
 #[ignore = "needs a GPU or lavapipe"]
 fn the_shadow_is_as_wide_as_the_formula_says() {
     let mut gpu = Gpu::open();
-    for r in [1.2f64, 2.0, 5.0, 20.0] {
+    for r in [1.001f64, 1.2, 2.0, 5.0, 20.0] {
         for falls in [false, true] {
+            if r < 1.01 && !falls {
+                // Nearly all of the sky is dark there.
+                continue;
+            }
             let v = if falls { (1.0 / r).sqrt() } else { 0.0 };
             let sin = 27f64.sqrt() / 2.0 * (1.0 - 1.0 / r).sqrt() / r;
             let still = if r < 1.5 {
@@ -274,7 +278,7 @@ fn the_shadow_is_as_wide_as_the_formula_says() {
             // angle from the way one goes, and light comes the other way.
             let cos = (still.cos() + v) / (1.0 + v * still.cos());
             let want = cos.acos().to_degrees();
-            let flight = lone_ship([12.0 * r, 0.0, 0.0], v3(-v * 25.0, 0.0, 0.0));
+            let flight = lone_ship([12.0 * r, 0.0, 0.0], V3::ZERO);
             let ship = flight.voyage.state.ship.unwrap();
             // A thin strip from the middle of it outward.
             let mut got = 0.0;
@@ -283,7 +287,8 @@ fn the_shadow_is_as_wide_as_the_formula_says() {
                 let (sin, cos) = side.to_radians().sin_cos();
                 let eye = Eye {
                     x: ship.x,
-                    p: ship.p,
+                    // From rest far off it floats along with the river.
+                    p: if falls { V3::ZERO } else { ship.p },
                     forward: v3(-cos, 0.0, sin),
                     up: v3(0.0, 1.0, 0.0),
                     fov: 0.05,
