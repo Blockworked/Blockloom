@@ -239,6 +239,11 @@ impl Ground {
         h
     }
 
+    /// The sites something was dug in. The others are still plain land.
+    pub fn dug(&self) -> impl Iterator<Item = &Arc<Volume>> {
+        self.volumes.iter().filter(|v| v.last() > 0)
+    }
+
     pub fn radius(&self) -> f64 {
         self.planet.radius
     }
@@ -379,7 +384,10 @@ impl Ground {
     /// The height a tile coarser than the finest shows over a dig site: the
     /// top of whatever stands there now.
     pub fn summary(&self, near: &Near, dir: DVec3) -> Option<f64> {
-        (near.volumes.iter()).find_map(|&i| self.volumes[i as usize].top(dir))
+        (near.volumes.iter())
+            .map(|&i| &self.volumes[i as usize])
+            .filter(|v| v.last() > 0)
+            .find_map(|v| v.top(dir))
     }
 
     fn shape(&self, near: &Near, at: &At, grain: f64) -> (Dual, Option<(usize, f64)>) {

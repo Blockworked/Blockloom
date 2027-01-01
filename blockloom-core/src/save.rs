@@ -40,6 +40,10 @@ pub struct SaveData {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(skip)]
     pub machines: BTreeMap<String, crate::machine::run::Saved>,
+    /// What was dug and raised on each planet, by its body id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(skip)]
+    pub planets: BTreeMap<String, crate::planet::Edits>,
 }
 
 impl SaveData {

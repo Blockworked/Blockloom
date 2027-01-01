@@ -27,15 +27,19 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 13;
+pub const PACK_VERSION: u32 = 14;
 /// What Android and foreign desktop kits play. A build refuses a checkpoint
 /// room for them before it looks at any kit.
-pub(crate) const CROSS_PACK_VERSION: u32 = PACK_CREATURES;
+pub(crate) const CROSS_PACK_VERSION: u32 = PACK_PLANETS;
 const PACK_MATERIALS: u32 = 11;
 
 /// A living world with creatures, alone or with anything above. An older
 /// player would leave their bodies out.
 const PACK_CREATURES: u32 = 13;
+
+/// A game with a planet, alone or with anything above. An older player
+/// would leave its people falling through nothing.
+const PACK_PLANETS: u32 = 14;
 
 /// An offline checkpoint room. A player without checkpoints would run it as an
 /// ordinary game.
@@ -158,7 +162,7 @@ fn has_creatures(project: &Project) -> bool {
 
 fn native_pack_version(project: &Project) -> Option<u32> {
     match DocumentGuard::project(project) {
-        DocumentGuard::Ordinary | DocumentGuard::Materials => None,
+        DocumentGuard::Ordinary | DocumentGuard::Materials | DocumentGuard::Planets => None,
         _ if project.simulation.is_some() => Some(PACK_SIMULATION_PHYSICS),
         DocumentGuard::ContinuousPortals => Some(PACK_CONTINUOUS_PORTALS),
         DocumentGuard::Cloth => Some(PACK_CLOTH),
@@ -256,6 +260,7 @@ pub fn validate_native_physics_target(
     native_desktop: bool,
 ) -> Result<(), String> {
     project.multiplayer.require_standard_player()?;
+    crate::planet::validate(project)?;
     if project.checkpoint.is_some() {
         if !native_desktop || cfg!(any(target_arch = "wasm32", target_os = "android")) {
             return Err("Checkpoint rooms need the local offline player: choose this desktop and turn off VR".into());
@@ -280,7 +285,7 @@ pub fn validate_native_physics_target(
     for scene in &project.scenes {
         let guard = DocumentGuard::actors(&scene.actors);
         let feature = match guard {
-            DocumentGuard::Ordinary | DocumentGuard::Materials => continue,
+            DocumentGuard::Ordinary | DocumentGuard::Materials | DocumentGuard::Planets => continue,
             DocumentGuard::ContinuousPortals => "Continuous portals",
             DocumentGuard::Cloth => "Deformable surfaces",
         };
@@ -428,6 +433,9 @@ impl GamePack {
         if has_creatures(&project) {
             pack = PACK_CREATURES;
         }
+        if crate::planet::used(&project) {
+            pack = PACK_PLANETS;
+        }
         Self {
             pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
@@ -457,7 +465,12 @@ impl GamePack {
         if creatures && self.project.checkpoint.is_some() {
             return Err("Checkpoint rooms cannot hold creatures: turn off one of them".into());
         }
-        if creatures != (self.pack == PACK_CREATURES) {
+        let planets = crate::planet::used(&self.project);
+        if planets != (self.pack == PACK_PLANETS) {
+            return Err("Planets do not match this pack: rebuild the game".into());
+        }
+        crate::planet::validate(&self.project)?;
+        if !planets && creatures != (self.pack == PACK_CREATURES) {
             return Err("Creatures do not match this pack: rebuild the game".into());
         }
         if self.project.checkpoint.is_some() != (self.pack == PACK_CHECKPOINT) {
@@ -490,7 +503,9 @@ impl GamePack {
             }
         }
         let materials = self.project.living.enabled && self.project.living.materials.is_some();
-        if !creatures && materials != (self.pack == PACK_MATERIALS) {
+        // Either number says an older player can't play it, whatever else it holds.
+        let newer = creatures || planets;
+        if !newer && materials != (self.pack == PACK_MATERIALS) {
             return Err("Material settings do not match this pack: rebuild the game".into());
         }
         if materials {
@@ -502,7 +517,7 @@ impl GamePack {
             PACK_CONTINUOUS_PORTALS | PACK_CLOTH | PACK_SIMULATION_PHYSICS
         )
         .then_some(self.pack);
-        if !creatures && required != advertised {
+        if !newer && required != advertised {
             return Err(
                 "Native physics settings do not match the pack version: rebuild the game".into(),
             );

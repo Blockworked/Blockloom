@@ -219,6 +219,7 @@ pub mod d3 {
         doors: Option<Res<'w, crate::doorways3::Doorways3>>,
         context: rp::ReadRapierContext<'w, 's>,
         lookups: Lookups<'w, 's>,
+        planets: Option<Res<'w, crate::planet::Planets>>,
     }
 
     impl<'w, 's> World3<'w, 's> {
@@ -293,7 +294,8 @@ pub mod d3 {
 
     impl QueryService for View3<'_, '_, '_> {
         fn run(&self, request: &QueryRequest, filter: &QueryFilter, limit: usize) -> QueryOutcome {
-            self.query(request, filter, limit, false)
+            let near = self.query(request, filter, limit, false);
+            self.far_ground(request, filter, limit, near)
         }
 
         fn acoustic(
@@ -307,6 +309,77 @@ pub mod d3 {
     }
 
     impl View3<'_, '_, '_> {
+        /// Adds a planet's ground where nobody stands near enough for it to
+        /// be in the physics world: a long shot ends on a mountain all the
+        /// same.
+        fn far_ground(
+            &self,
+            request: &QueryRequest,
+            filter: &QueryFilter,
+            limit: usize,
+            near: QueryOutcome,
+        ) -> QueryOutcome {
+            let QueryRequest::Ray { from, to, all } = request else {
+                return near;
+            };
+            let mut near = near;
+            // Two pieces of ground share their edge, and a shot right along
+            // it meets the one ground there once.
+            let pieces = |h: &QueryHit| {
+                let id = h.collider.to_string();
+                id.strip_prefix(&h.actor)
+                    .is_some_and(|rest| rest.starts_with('#'))
+            };
+            near.hits.dedup_by(|b, a| {
+                a.actor == b.actor
+                    && (a.distance - b.distance).abs() < 1e-3
+                    && a.collider != b.collider
+                    && pieces(a)
+                    && pieces(b)
+            });
+            let Some(planets) = (self.world.planets.as_ref()).filter(|p| !p.all.is_empty()) else {
+                return near;
+            };
+            let Some((way, length)) = segment(*from, *to).filter(|_| near.error.is_none()) else {
+                return near;
+            };
+            let Some((live, hit)) = planets.cast(vec(*from), vec(way), f64::from(length)) else {
+                return near;
+            };
+            let distance = hit.far as f32;
+            // The piece of it that is there has the better answer.
+            let known = |h: &QueryHit| h.actor == live.actor || !*all && h.distance <= distance;
+            if near.hits.iter().any(known) {
+                return near;
+            }
+            let ident = Ident {
+                actor: live.actor.clone(),
+                body: None,
+                collider: ColliderId::from(format!("{}#far", live.actor).as_str()),
+                trigger: false,
+                filter: Some(crate::planet::solid::filter()),
+            };
+            if !self.world.lookups.admits(&ident, true, filter) {
+                return near;
+            }
+            let mut hits = if *all { near.hits } else { Vec::new() };
+            let point = live.scene(hit.at);
+            let normal = live.frame.turn * live.ground.normal_at(hit.at);
+            hits.push(QueryHit {
+                actor: ident.actor,
+                body: None,
+                collider: ident.collider,
+                subshape: 0,
+                point: point.to_array(),
+                normal: normal.as_vec3().to_array(),
+                distance,
+                fraction: distance / length,
+                started_inside: distance <= 1e-6,
+                trigger: false,
+            });
+            QueryOutcome::finish(hits, limit)
+        }
+
         fn query(
             &self,
             request: &QueryRequest,

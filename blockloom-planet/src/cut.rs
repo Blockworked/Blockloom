@@ -47,8 +47,8 @@ pub struct Plan {
     pub missing: Vec<Tile>,
     /// What the whole wish takes. None of it should be thrown away.
     pub wanted: HashSet<Tile>,
-    /// How many pixels were allowed in the end, over what was asked when the
-    /// whole wish was too much.
+    /// How much more was allowed in the end than asked, when the whole wish
+    /// was too much. 1 for what was asked.
     pub allowed: f64,
 }
 
@@ -200,9 +200,11 @@ impl Cut {
     }
 }
 
-/// What to show `look`, coming from what it was shown before.
-pub fn plan(look: &Look, scene: &Scene, was: &Cut) -> Plan {
-    let mut allow = look.allow;
+/// What to show every one of `looks` at once, coming from what was shown
+/// before. All of them see the same ground, as fine as the closest needs it.
+pub fn plan(looks: &[Look], scene: &Scene, was: &Cut) -> Plan {
+    // Allowances are shares of each look's own.
+    let mut allow = 1.0;
     let mut wish = Cut::default();
     let mut off: HashMap<Tile, f64> = HashMap::new();
     for _ in 0..12 {
@@ -217,7 +219,9 @@ pub fn plan(look: &Look, scene: &Scene, was: &Cut) -> Plan {
             if tile.level >= scene.finest {
                 continue;
             }
-            let pixels = look.off(&tile, scene, &known);
+            let pixels = (looks.iter())
+                .map(|look| look.off(&tile, scene, &known) / look.allow)
+                .fold(0.0, f64::max);
             off.insert(tile, pixels);
             // Once split it stays so a little longer, or it would flicker.
             let enough = if was.split.contains(&tile) { 0.8 } else { 1.0 };
@@ -328,7 +332,7 @@ mod tests {
             for height in [2.0, 300.0, 20_000.0] {
                 let eye = from_lat_lon(at) * (R + height);
                 let all = |t: &Tile| Some(known(t));
-                let plan = plan(&look(eye), &scene(&all, 4000), &Cut::default());
+                let plan = plan(&[look(eye)], &scene(&all, 4000), &Cut::default());
                 sound(&plan.cut);
                 assert!(plan.missing.is_empty());
                 let finest = plan.cut.leaves().iter().map(|t| t.level).max().unwrap();
@@ -349,7 +353,7 @@ mod tests {
             let t = f64::from(step) / 40.0;
             let eye = unit(DVec3::new(libm::sin(t), 0.7, libm::cos(t))) * (R + 30.0 + t * 4.0);
             let have = |t: &Tile| here.contains(t).then(|| known(t));
-            let next = plan(&look(eye), &scene(&have, 4000), &cut);
+            let next = plan(&[look(eye)], &scene(&have, 4000), &cut);
             sound(&next.cut);
             for tile in next.cut.leaves() {
                 assert!(here.contains(&tile));
@@ -374,24 +378,36 @@ mod tests {
     fn too_much_is_made_coarser_and_not_cut_off() {
         let all = |t: &Tile| Some(known(t));
         let eye = DVec3::Y * (R + 2.0);
-        let plan = plan(&look(eye), &scene(&all, 120), &Cut::default());
+        let plan = plan(&[look(eye)], &scene(&all, 120), &Cut::default());
         sound(&plan.cut);
         assert!(plan.cut.leaves().len() <= 120);
-        assert!(plan.allowed > 2.0);
+        assert!(plan.allowed > 1.0);
+    }
+
+    #[test]
+    fn two_eyes_far_apart_both_get_what_they_need() {
+        let all = |t: &Tile| Some(known(t));
+        let eyes = [DVec3::Y * (R + 3.0), DVec3::NEG_Y * (R + 3.0)];
+        let both = plan(&eyes.map(look), &scene(&all, 4000), &Cut::default());
+        sound(&both.cut);
+        for eye in eyes {
+            let one = plan(&[look(eye)], &scene(&all, 4000), &Cut::default());
+            assert!(one.cut.split.is_subset(&both.cut.split));
+        }
     }
 
     #[test]
     fn standing_still_changes_nothing() {
         let all = |t: &Tile| Some(known(t));
         let eye = from_lat_lon([20.0, 10.0]) * (R + 50.0);
-        let first = plan(&look(eye), &scene(&all, 4000), &Cut::default());
+        let first = plan(&[look(eye)], &scene(&all, 4000), &Cut::default());
         let mut cut = first.cut.clone();
         for k in 0..20 {
             let shake = DVec3::splat(0.05 * f64::from(k % 2));
-            cut = plan(&look(eye + shake), &scene(&all, 4000), &cut).cut;
+            cut = plan(&[look(eye + shake)], &scene(&all, 4000), &cut).cut;
         }
         let settled = cut.clone();
-        cut = plan(&look(eye), &scene(&all, 4000), &cut).cut;
+        cut = plan(&[look(eye)], &scene(&all, 4000), &cut).cut;
         assert_eq!(cut, settled);
     }
 

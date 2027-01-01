@@ -104,6 +104,7 @@ mod model;
 pub mod module;
 mod moisture;
 mod motor;
+pub mod planet;
 mod player_camera;
 mod post2d;
 mod wind;
@@ -369,6 +370,10 @@ pub fn run_process() {
             #[cfg(not(target_os = "android"))]
             if args.get(1).is_some_and(|a| a == "--try-walk") {
                 std::process::exit(walkthrough::main(&args));
+            }
+            #[cfg(not(target_os = "android"))]
+            if args.get(1).is_some_and(|a| a == "--try-planet") {
+                std::process::exit(planet::trial::main(&args));
             }
             #[cfg(not(target_os = "android"))]
             if args.get(1).is_some_and(|a| a == "--try-creature") {
@@ -791,6 +796,7 @@ pub(crate) fn add_world(app: &mut App, mode: Mode, mut engine: engine::Engine) {
         cloud_layers::register(app);
         beams::register(app);
         terrain::register(app);
+        planet::register_drawing(app);
         app.add_systems(
             PostUpdate,
             (doorways3::draw, cloth::render::draw)

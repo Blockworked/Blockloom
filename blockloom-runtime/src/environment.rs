@@ -769,6 +769,9 @@ pub fn blend_environment(
     sky_run: Option<Res<crate::space::SkyRun>>,
     surface: Option<Res<SurfaceRun>>,
     headset: Option<Res<crate::xr::Headset>>,
+    planets: Option<Res<crate::planet::Planets>>,
+    planet_light: Option<Res<crate::planet::air::PlanetLight>>,
+    cameras: Query<&Transform, With<WorldCamera>>,
 ) {
     let mut blended = Environment::from_world(&engine.project.world);
     for (weight, over) in &volumes.0 {
@@ -833,7 +836,18 @@ pub fn blend_environment(
             }
         }
     }
-    blended.through_air(&engine.project.world.sky);
+    // On a planet its own air does that, for wherever the camera is.
+    let shine = planets
+        .as_deref()
+        .zip(planet_light.as_deref())
+        .and_then(|(planets, light)| {
+            let eye = cameras.iter().next().map_or(Vec3::ZERO, |c| c.translation);
+            light.at(planets, eye, blended.sun.direction)
+        });
+    match shine {
+        Some(shine) => shine.onto(&mut blended),
+        None => blended.through_air(&engine.project.world.sky),
+    }
     blended.exposure = claims.resolve(blended.exposure);
     // The director's exposure is the default writer of the EV while it runs:
     // it lays down only where `set exposure to` hasn't claimed the slot, so

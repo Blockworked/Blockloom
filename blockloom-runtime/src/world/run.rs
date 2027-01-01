@@ -126,6 +126,7 @@ pub fn pump_editor(
                 | EditorMessage::WatchBlocks(_)
                 | EditorMessage::WatchLiving(_)
                 | EditorMessage::WatchMachine(_)
+                | EditorMessage::WatchPlanet(_)
                 | EditorMessage::RestartLiving
                 | EditorMessage::Shutdown => following.editor(message.clone()),
                 EditorMessage::Workbench(cmd) => {
@@ -466,6 +467,7 @@ pub fn pump_editor(
             }
             EditorMessage::WatchLiving(watch) => engine.living_watch = watch,
             EditorMessage::WatchMachine(watch) => engine.machine_watch = watch,
+            EditorMessage::WatchPlanet(watch) => engine.planet_watch = watch,
             EditorMessage::RestartLiving => engine.living_restart = true,
             EditorMessage::WatchBlocks(watch) => {
                 engine.vm.trace_blocks(watch.on, watch.actor.as_deref());

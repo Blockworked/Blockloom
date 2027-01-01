@@ -333,6 +333,9 @@ pub struct Sensors {
     /// Every running machine, as it was after the last step.
     #[serde(skip)]
     pub machines: std::sync::Arc<crate::machine::sense::MachineSense>,
+    /// The planets of the scene, as they were after the last step.
+    #[serde(skip)]
+    pub planets: std::sync::Arc<crate::planet::sense::PlanetSense>,
     /// The 2D lit look: what `light level at` and `is night?` read.
     pub light2d: crate::light2d::Light2dSense,
     /// The 2D camera: what `camera zoom` and `is camera at bounds?` read.
@@ -1074,6 +1077,11 @@ pub fn update_npcs<R>(f: impl FnOnce(&mut crate::ai::NpcSense) -> R) -> R {
 /// The corridors in the world, whenever they change.
 pub fn publish_corridors(corridors: std::sync::Arc<crate::corridor::measure::CorridorSense>) {
     SENSORS.with(|slot| slot.borrow_mut().corridors = corridors);
+}
+
+/// The planets in the world, after each step.
+pub fn publish_planets(planets: std::sync::Arc<crate::planet::sense::PlanetSense>) {
+    SENSORS.with(|slot| slot.borrow_mut().planets = planets);
 }
 
 /// The machines in the world, each step one changed.

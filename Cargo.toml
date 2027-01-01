@@ -156,7 +156,6 @@ blockloom-engine = { path = "blockloom-engine" }
 blockloom-plugin-sdk = { path = "blockloom-plugin-sdk" }
 blockloom-plugin-api = { path = "blockloom-plugin-api" }
 blockloom-corridor = { path = "blockloom-corridor" }
-blockloom-planet = { path = "blockloom-planet" }
 blockloom-worldgen = { path = "blockloom-worldgen" }
 wgpu = { path = ".patched-deps/wgpu" }
 wgpu-hal = { path = ".patched-deps/wgpu-hal" }

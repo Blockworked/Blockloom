@@ -70,6 +70,7 @@ pub const COMPONENTS: &[&str] = &[
     "Probe",
     "Terrain",
     "Corridor",
+    "Planet",
     "Worldgen",
     "Captured",
     "Machine",
@@ -109,7 +110,7 @@ fn label(name: &str) -> &str {
 fn dimension(name: &str) -> Option<&'static str> {
     match name {
         "Sprite" | "Light2d" | "Conveyor" | "Hazard" => Some("2d"),
-        "Corridor" | "Captured" | "Machine" | "Fracture" | "Grabbable" | "VrPlayer"
+        "Corridor" | "Planet" | "Captured" | "Machine" | "Fracture" | "Grabbable" | "VrPlayer"
         | "VrSticks" | "VrWorn" | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" => {
             Some("3d")
         }
@@ -150,6 +151,7 @@ fn spec_key(name: &str) -> Option<&'static str> {
         "Probe" => "probe",
         "Terrain" => "terrain",
         "Corridor" => "corridor",
+        "Planet" => "planet",
         "Worldgen" => "worldgen",
         "Captured" => "captured",
         "Machine" => "machine",

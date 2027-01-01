@@ -23,6 +23,7 @@ pub const MODULES: &[(&str, &str)] = &[
     ("blue_noise", include_str!("shaders/blue_noise.wesl")),
     ("clouds", include_str!("shaders/clouds.wesl")),
     ("space", include_str!("shaders/space.wesl")),
+    ("planet", include_str!("shaders/planet.wesl")),
     ("texturing", include_str!("shaders/texturing.wesl")),
     ("water", include_str!("shaders/water.wesl")),
     ("vfx", include_str!("shaders/vfx.wesl")),

@@ -997,6 +997,7 @@ fn capture(
     time: Res<Time<Fixed>>,
     held: Option<Res<crate::grab::HeldNow>>,
     stands: Option<Res<crate::vr_player::VrStands>>,
+    planets: Option<Res<crate::planet::Planets>>,
     actors: Query<(
         Entity,
         Option<&LastReset>,
@@ -1047,6 +1048,9 @@ fn capture(
     }
     let lan = &mut e.lan;
     level.share_tiles(&mut lan.tile_versions, &mut lan.regions);
+    if let Some(planets) = &planets {
+        crate::planet::share::share(planets, &mut lan.regions);
+    }
     let mut state = Snapshot {
         epoch: e.lan.epoch,
         tick: e.lan.tick,
@@ -1089,6 +1093,7 @@ fn capture(
             .and_then(|held| serde_json::to_vec(&*held).ok())
             .filter(|held| held.len() <= blockloom_net::game::MAX_HELD)
             .unwrap_or_default(),
+        sky: planets.map_or_else(Vec::new, |p| crate::planet::share::sky(&p)),
         headsets: crate::vr_player::everybody()
             .into_iter()
             .map(|seen| {

@@ -73,6 +73,7 @@ pub const BUILT_IN_NAMES: &[&str] = &[
     "Probe",
     "Terrain",
     "Corridor",
+    "Planet",
     "Worldgen",
     "Captured",
     "Machine",
@@ -528,6 +529,9 @@ pub enum ActorComponent {
     Corridor {
         corridor: Box<crate::corridor::Corridor>,
     },
+    /// Stands one of the project's planets here, or in the sky over the one
+    /// that is stood on. 3D only.
+    Planet { planet: crate::planet::PlanetSpec },
     /// Grows a `.blockgen` graph into the scene: the actor's own Terrain, and
     /// the plants, buildings, water and ways on it.
     Worldgen {
@@ -631,6 +635,7 @@ impl ActorComponent {
             ActorComponent::Probe { .. } => "Probe",
             ActorComponent::Terrain { .. } => "Terrain",
             ActorComponent::Corridor { .. } => "Corridor",
+            ActorComponent::Planet { .. } => "Planet",
             ActorComponent::Worldgen { .. } => "Worldgen",
             ActorComponent::Captured { .. } => "Captured",
             ActorComponent::Machine { .. } => "Machine",
@@ -1195,6 +1200,14 @@ impl Components {
     pub fn corridor(&self) -> Option<&crate::corridor::Corridor> {
         match first!(self, Corridor) {
             Some(ActorComponent::Corridor { corridor }) => Some(corridor),
+            _ => None,
+        }
+    }
+
+    /// The planet the actor stands in the scene, if it does.
+    pub fn planet(&self) -> Option<&crate::planet::PlanetSpec> {
+        match first!(self, Planet) {
+            Some(ActorComponent::Planet { planet }) => Some(planet),
             _ => None,
         }
     }

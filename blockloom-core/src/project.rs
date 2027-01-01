@@ -1161,6 +1161,8 @@ pub struct ProjectFile {
     /// The world that goes on by itself. Absent means there is none.
     #[serde(default, skip_serializing_if = "crate::living::LivingSpec::is_default")]
     pub living: crate::living::LivingSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planets: Vec<crate::planet::Planet>,
     /// Absent in files written before these left the scenes; see
     /// [`Project::adopt_scene_settings`].
     #[serde(default)]
@@ -1411,7 +1413,7 @@ pub fn save_scene_file(dir: &Path, scene: &Scene) -> Result<String, String> {
     let relative = scene.asset_path();
     let full = dir.join(&relative);
     let json = serde_json::to_string_pretty(&scene.to_file()).map_err(|e| e.to_string())?;
-    let guard = DocumentGuard::actors(&scene.actors);
+    let guard = DocumentGuard::scene(&scene.actors);
     if guard != DocumentGuard::Ordinary {
         guard_physics_index(dir, guard)?;
     }
@@ -1466,6 +1468,9 @@ pub struct Project {
     /// Off, and absent when written, until a project sets one up. See
     /// [`crate::living`].
     pub living: crate::living::LivingSpec,
+    /// The planets any scene can stand on, each once. Absent when written
+    /// for a project without.
+    pub planets: Vec<crate::planet::Planet>,
     pub simulation: Option<crate::simulation::Graph>,
     /// A native stopped room with isolated checkpoint copies.
     pub checkpoint: Option<crate::checkpoint_room::Spec>,
@@ -1611,6 +1616,9 @@ impl Project {
         if !self.living.is_default() {
             s.serialize_field("living", &self.living)?;
         }
+        if !self.planets.is_empty() {
+            s.serialize_field("planets", &self.planets)?;
+        }
         if stored.is_none()
             && let Some(graph) = &self.simulation
         {
@@ -1668,6 +1676,8 @@ impl<'de> Deserialize<'de> for Project {
             _unguarded: (),
             #[serde(default)]
             living: crate::living::LivingSpec,
+            #[serde(default)]
+            planets: Vec<crate::planet::Planet>,
             #[serde(default, deserialize_with = "crate::simulation::saved")]
             simulation: Option<crate::simulation::Graph>,
             #[serde(default)]
@@ -1755,6 +1765,7 @@ impl<'de> Deserialize<'de> for Project {
             localization: de.localization,
             systems,
             living: de.living,
+            planets: de.planets,
             simulation: saved_graph.or(de.simulation),
             checkpoint,
             settings: de.settings.clone().unwrap_or_default(),
@@ -2034,6 +2045,7 @@ impl Project {
             localization: Default::default(),
             systems: Vec::new(),
             living: Default::default(),
+            planets: Vec::new(),
             simulation: None,
             checkpoint: None,
             settings: crate::settings::GameSettings::starter(),
@@ -3363,6 +3375,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         localization: file.localization,
         systems,
         living: file.living,
+        planets: file.planets,
         simulation,
         checkpoint,
         settings: file.settings.clone().unwrap_or_default(),
@@ -3407,6 +3420,7 @@ pub fn project_to_file(project: &Project) -> ProjectFile {
         localization: project.localization.clone(),
         systems: StoredSystems::for_project(project),
         living: project.living.clone(),
+        planets: project.planets.clone(),
         settings: Some(project.settings.clone()),
     }
 }

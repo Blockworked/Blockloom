@@ -327,6 +327,28 @@ impl SceneEditor {
         }
     }
 
+    /// Where the 3D scene view looks from.
+    pub(crate) fn eye(&self) -> Transform {
+        Transform::from_translation(self.fly.position).with_rotation(self.fly.rotation())
+    }
+
+    /// Radians from the bottom of the 3D view to its top.
+    pub(crate) fn fov(&self) -> f32 {
+        self.fly.fov.to_radians()
+    }
+
+    /// Whether somebody is moving the view by hand.
+    pub(crate) fn steering(&self) -> bool {
+        self.nav.is_some()
+    }
+
+    /// Puts the 3D view somewhere, turning about a point `focus` ahead.
+    pub(crate) fn put_eye(&mut self, at: Transform, focus: Option<f32>) {
+        let (yaw, pitch, _) = at.rotation.to_euler(EulerRot::YXZ);
+        (self.fly.position, self.fly.yaw, self.fly.pitch) = (at.translation, yaw, pitch);
+        self.fly.focus = focus.unwrap_or(15.0);
+    }
+
     /// Queues a message for the editor, sent with the scene view's own.
     pub fn tell(&mut self, message: RuntimeMessage) {
         self.outbox.push(message);
@@ -797,6 +819,8 @@ fn press(
         {
             editor.brushing = true;
         }
+        // The Planet tool works on the ground under the pointer.
+        0 if editor.view.tool == SceneTool::Planet => editor.brushing = true,
         // The Tiles tool on a tilemap paints rather than picks.
         0 if editor.view.tool == SceneTool::Tiles
             && editor
@@ -1310,7 +1334,7 @@ fn gizmo_hovered(
                 }
             }
         }
-        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin => return None,
+        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin | SceneTool::Planet => return None,
         SceneTool::Rotate => {
             for &axis in offered(lens, false) {
                 let points: Option<Vec<Vec2>> = ring_points(&frame, axis)
@@ -2186,7 +2210,7 @@ pub fn draw(
                 tint(Handle::Free, Color::WHITE),
             );
         }
-        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin => {}
+        SceneTool::Brush | SceneTool::Tiles | SceneTool::Plugin | SceneTool::Planet => {}
         SceneTool::Rotate => {
             for &axis in offered(&lens, false) {
                 handles.linestrip(

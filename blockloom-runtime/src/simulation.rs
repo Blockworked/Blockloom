@@ -99,6 +99,7 @@ pub(crate) fn add_simulation(app: &mut App, mode: Mode, engine: Engine) {
     ai::register_simulation(app);
     crate::routes::register_simulation(app);
     crate::machines::register_simulation(app);
+    crate::planet::register_simulation(app);
     crate::living::register_simulation(app);
     atmosphere::register(app);
     crate::lan::register(app);
@@ -527,6 +528,7 @@ mod tests {
     mod doorways3;
     mod grab;
     mod ordinary_curtain;
+    mod planets;
     mod reactive_lifecycle;
     mod vr_player;
     mod vr_starter;

@@ -352,7 +352,7 @@ mod tests {
         assert_eq!(
             (blockloom_net::game::SCHEMA, told.as_str()),
             (
-                14,
+                15,
                 r#"{"name":"Leg","created":false,"arrived":{"kind":"Sphere","radius":0.5},"visual":null,"parent":null,"speech":null,"tint":null,"controller":null,"parts":0}"#
             )
         );

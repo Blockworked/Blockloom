@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 57;
+pub const PROTOCOL_VERSION: u32 = 58;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -306,6 +306,8 @@ pub enum EditorMessage {
     WatchLiving(LivingWatch),
     /// The machine the editor's Machines panel shows, and what to draw of it.
     WatchMachine(MachineWatch),
+    /// What the editor's Planets panel has open and wants to see.
+    WatchPlanet(PlanetWatch),
     /// Puts the save's living world aside and begins a new one.
     RestartLiving,
     /// Points the scene view's camera at the selected actor.
@@ -371,6 +373,62 @@ pub struct MachineWatch {
     pub machine: Option<String>,
     /// Drawn in the scene view while the game is stopped.
     pub strokes: Vec<blockloom_core::machine::draw::Stroke>,
+}
+
+/// What the editor's Planets panel has open. Without a body the game says
+/// nothing of planets.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlanetWatch {
+    pub body: Option<String>,
+    /// Ground in the color of its level of detail.
+    pub levels: bool,
+    /// Edges of tiles, and every edge that meets nothing.
+    pub seams: bool,
+    /// The ground that can be stood on right now.
+    pub support: bool,
+    /// Which way things fall, and how hard.
+    pub gravity: bool,
+    /// Has the scene view look at all of the planet.
+    pub from_orbit: bool,
+    /// Metres from the middle of `SceneTool::Planet`'s brush to its edge.
+    pub brush: f64,
+}
+
+/// What the scene shows of the planet the editor watches.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlanetReport {
+    pub body: String,
+    pub tiles: usize,
+    /// Tiles under the horizon.
+    pub hidden: usize,
+    pub triangles: usize,
+    /// Tiles on their way. What is there covers for them.
+    pub waiting: usize,
+    pub finest: u8,
+    pub megabytes: f32,
+    /// How many times coarser than asked it is drawn, to keep to its limit.
+    pub coarser: f32,
+    /// Edges that meet nothing, while `PlanetWatch::seams` is on.
+    pub seams: Option<usize>,
+    /// Every tile of the ball has ground to show.
+    pub whole: bool,
+    /// Pieces of ground that can be stood on.
+    pub stood_on: usize,
+    /// Pieces that had to be made in the step that needed them.
+    pub late: usize,
+    /// What the pull at the camera is: the scene's own, a planet's, none or
+    /// unknown.
+    pub fall: String,
+    pub pull: f64,
+    /// Metres from the ground to the camera, and where that is.
+    pub height: f64,
+    pub at: [f64; 2],
+    /// Changes made while playing.
+    pub changes: usize,
+    /// Why the planets' places can't be told, if they can't.
+    pub sky: String,
 }
 
 /// Editor -> runtime Workbench commands (distinct from SceneView/Placed).
@@ -612,6 +670,13 @@ pub enum RuntimeMessage {
         actor: String,
         tile: i32,
     },
+    /// The Planet tool went over the ground in the scene view: points from
+    /// the planet's middle, in its own axes. The editor makes of them what
+    /// its tool does.
+    PlanetStroke {
+        body: String,
+        points: Vec<[f64; 3]>,
+    },
     /// A stroke with a plugin's scene tool ended: the module's answer to each
     /// cast that hit (a click is a stroke of one) and the tool's option
     /// values. The editor owns the plugins, so it resolves the tool's command
@@ -717,6 +782,9 @@ pub enum SceneTool {
     /// Paint, erase, fill or pick on the selected tilemap with
     /// `SceneView::tile_brush`.
     Tiles,
+    /// Sculpt, dig or put things down on the planet the Planets panel has
+    /// open.
+    Planet,
     /// A tool a plugin added: a click casts through its module, see
     /// `SceneView::plugin_tool`.
     Plugin,
@@ -992,6 +1060,9 @@ pub struct Status {
     /// The machine the editor watches, as it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Box<blockloom_core::machine::sense::Watched>>,
+    /// The planet the editor watches, as it is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planet: Option<Box<PlanetReport>>,
 }
 
 /// A character as the editor shows it live: what it knows, never what it

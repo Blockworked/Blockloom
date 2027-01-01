@@ -156,6 +156,9 @@ pub struct ServerTick {
     /// The machine the editor watches, when that changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<Box<blockloom_core::machine::sense::Watched>>,
+    /// The planets' time, and what was done to them since the last tick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planets: Option<Box<crate::planet::Told>>,
     /// What the VR hands hold, when that changed, so the drawing world draws
     /// it in the hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,6 +284,9 @@ pub fn for_clients(effect: &Effect) -> bool {
         // The living world is the server's too.
         Effect::Verb { verb, .. } => {
             verb != "host_lan" && verb != "close_lan" && !verb.starts_with("living_")
+                // Changed ground comes as news, in order.
+                && verb != "planet_dig"
+                && verb != "planet_raise"
         }
         _ => true,
     }
@@ -779,10 +785,11 @@ fn send_tick(
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     held: Option<Res<crate::grab::HeldNow>>,
     vr: Option<Res<crate::vr_player::VrStands>>,
-    (characters, living, machine): (
+    (characters, living, machine, planets): (
         Option<Res<crate::ai::watch::NpcWatch>>,
         Option<Res<crate::living::watch::LivingReport>>,
         Option<Res<crate::machines::watch::MachineReport>>,
+        Option<ResMut<crate::planet::Planets>>,
     ),
     actors: Query<Posed>,
     changed: Query<Posed, PoseChanged>,
@@ -907,6 +914,9 @@ fn send_tick(
                 std::mem::replace(&mut link.last_machine, machine.revision) != machine.revision
             })
             .and_then(|machine| machine.report.clone()),
+        planets: planets
+            .filter(|_| engine.running && !engine.rebuild)
+            .and_then(|mut planets| planets.tell()),
         held: held
             .filter(|held| held.is_changed() || !partial)
             .map(|held| held.clone()),
@@ -1353,6 +1363,7 @@ fn serve_again(world: &mut World) {
     server.editor(EditorMessage::WatchBlocks(engine.block_watch.clone()));
     server.editor(EditorMessage::WatchLiving(engine.living_watch.clone()));
     server.editor(EditorMessage::WatchMachine(engine.machine_watch.clone()));
+    server.editor(EditorMessage::WatchPlanet(engine.planet_watch.clone()));
     if engine.save_branch.is_some() {
         server.editor(EditorMessage::Workbench(
             blockloom_protocol::WorkbenchCommand::SetSaveBranch {
@@ -1422,10 +1433,11 @@ fn take_ticks(
     mut engine: NonSendMut<Engine>,
     mut manager: Option<ResMut<crate::ui::UiManager>>,
     mut mirror: Option<ResMut<crate::workbench::ClientWorkbenchMirror>>,
-    (mut watch, mut living, mut machine): (
+    (mut watch, mut living, mut machine, mut planets): (
         Option<ResMut<crate::ai::watch::NpcWatch>>,
         Option<ResMut<crate::living::watch::LivingReport>>,
         Option<ResMut<crate::machines::watch::MachineReport>>,
+        Option<ResMut<crate::planet::Planets>>,
     ),
     mut held: Option<ResMut<crate::grab::HeldNow>>,
     mut track: Option<ResMut<crate::vr_player::VrTrack>>,
@@ -1569,6 +1581,9 @@ fn take_ticks(
         }
         if let (Some(machine), Some(report)) = (machine.as_deref_mut(), tick.machine) {
             machine.set(Some(report));
+        }
+        if let (Some(planets), Some(told)) = (planets.as_deref_mut(), tick.planets) {
+            planets.follow(*told);
         }
         if let Some(roster) = tick.roster
             && !engine.rebuild

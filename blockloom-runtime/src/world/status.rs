@@ -28,7 +28,7 @@ pub fn report_status(
         Option<Res<crate::quality::Scaling>>,
         Option<Res<crate::indirect::IndirectDrawCounters>>,
     ),
-    (encounters, workbench, mirror, following, characters, living, machine): (
+    (encounters, workbench, mirror, following, characters, living, machine, planet): (
         Option<Res<crate::encounters::EncounterRuntime>>,
         Option<Res<crate::workbench::WorkbenchHost>>,
         Option<Res<crate::workbench::ClientWorkbenchMirror>>,
@@ -36,6 +36,7 @@ pub fn report_status(
         Option<Res<crate::ai::watch::NpcWatch>>,
         Option<Res<crate::living::watch::LivingReport>>,
         Option<Res<crate::machines::watch::MachineReport>>,
+        Option<Res<crate::planet::tool::Report>>,
     ),
     actors: Query<(&ActorId, &Transform, &Visibility)>,
 ) {
@@ -458,6 +459,7 @@ pub fn report_status(
             .unwrap_or_default(),
         living: living.and_then(|living| living.report.clone()),
         machine: machine.and_then(|machine| machine.report.clone()),
+        planet: planet.and_then(|planet| planet.report.clone()),
     }));
 }
 

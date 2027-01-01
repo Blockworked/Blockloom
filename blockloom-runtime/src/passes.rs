@@ -75,6 +75,18 @@ fn register_library(app: &mut App) {
     }
 }
 
+/// Puts other words in a library module, for a trial of a changed one.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(crate) fn replace_module(app: &mut App, name: &str, source: String) {
+    let Some(index) = shader_lib::MODULES.iter().position(|(n, _)| *n == name) else {
+        return;
+    };
+    let id = Uuid::from_u64_pair(0x626c_6f63_6b6c_6f6f, index as u64);
+    let path = format!("embedded://{}/{name}.wesl", shader_lib::PACKAGE);
+    let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
+    let _ = shaders.insert(id, Shader::from_wesl(source, path));
+}
+
 /// Registers the shader modules the plugins ship as `blockloom::<module>` and
 /// takes back the ones a changed loadout dropped. A surface shader that
 /// imported a changed module keeps what it compiled until it is rebuilt.

@@ -656,4 +656,44 @@ impl Actor {
     pub fn part_why(&self, part: &str, machine: &str) -> Option<String> {
         self.verb_text("part_why", &[PluginArg::from(part), PluginArg::from(machine)])
     }
+
+    /// Takes ground out or puts it in, in a dig site of the planet there. Nothing outside a dig site can be dug.
+    pub fn planet_dig(&self, what: &str, size: f64, x: f64, y: f64, z: f64) {
+        self.verb("planet_dig", &[PluginArg::from(what), PluginArg::from(size), PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
+    }
+
+    /// Lifts a planet's ground in a soft round hill, or lowers it with a number under 0. Away from the planet's middle is up.
+    pub fn planet_raise(&self, x: f64, y: f64, z: f64, metres: f64, size: f64) {
+        self.verb("planet_raise", &[PluginArg::from(x), PluginArg::from(y), PluginArg::from(z), PluginArg::from(metres), PluginArg::from(size)]);
+    }
+
+    /// Moves the camera out from the player until the whole planet is in the picture, or back. Only the camera goes: the player stays and goes on playing.
+    pub fn planet_view(&self, way: &str, seconds: f64) {
+        self.verb("planet_view", &[PluginArg::from(way), PluginArg::from(seconds)]);
+    }
+
+    /// Metres from an actor straight down to the ground of the nearest planet, before anything was dug there. 0 in a scene without one.
+    pub fn planet_height(&self, actor: &str) -> Option<f64> {
+        self.verb_number("planet_height", &[PluginArg::from(actor)])
+    }
+
+    /// Where an actor is on the nearest planet, in degrees: latitude from -90 at the south pole to 90, longitude from -180 to 180.
+    pub fn planet_place(&self, what: &str, actor: &str) -> Option<f64> {
+        self.verb_number("planet_place", &[PluginArg::from(what), PluginArg::from(actor)])
+    }
+
+    /// Degrees the sun stands over the level at an actor's place on a planet. Under 0 it is night there.
+    pub fn planet_sun(&self, actor: &str) -> Option<f64> {
+        self.verb_number("planet_sun", &[PluginArg::from(actor)])
+    }
+
+    /// How hard planets pull an actor, in metres a second squared. 0 where none reaches. Ask 'is the pull known?' too: while nobody knows, this is 0 as well.
+    pub fn planet_pull(&self, actor: &str) -> Option<f64> {
+        self.verb_number("planet_pull", &[PluginArg::from(actor)])
+    }
+
+    /// False while a planet that should pull has no place, so nothing falls and nothing floats: everything waits.
+    pub fn planet_known(&self, actor: &str) -> Option<bool> {
+        self.verb_number("planet_known", &[PluginArg::from(actor)]).map(|n| n != 0.0)
+    }
 }

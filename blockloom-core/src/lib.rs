@@ -103,6 +103,7 @@ mod pe;
 pub mod physics;
 pub mod physics_query;
 pub mod pipeline;
+pub mod planet;
 pub mod player_camera;
 pub mod post2d;
 pub mod prefab;

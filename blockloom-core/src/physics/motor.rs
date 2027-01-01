@@ -6,7 +6,9 @@
 //! (`plan` and `settle` are pure); the runtime only supplies the world through
 //! the controller service and reads the answers back.
 
-use super::controller::{self, CollisionFlags, ControllerProperty, MoveMode, MoveResult, Surface};
+use super::controller::{
+    self, CollisionFlags, ControllerProperty, Field, MoveMode, MoveResult, Surface,
+};
 use super::ids::ComponentId;
 use crate::scene::Mode;
 use blockloom_schema_derive::Schema;
@@ -1067,6 +1069,73 @@ pub fn tilt_of(actor: &str) -> Option<[f32; 4]> {
     REGISTRY.with(|registry| Some(registry.borrow().motors.get(actor)?.tilt?.to_array()))
 }
 
+/// Gives a motor its first footing on a planet: upright, and facing the way
+/// its actor was put there. Later ones come from walking.
+pub fn place_on(actor: &str, rotation: [f32; 4], pull: [f32; 3]) {
+    use glam::{Quat, Vec3};
+    let Some(up) = (-Vec3::from(pull)).try_normalize() else {
+        return;
+    };
+    let turn = Quat::from_array(rotation).normalize();
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor).filter(|t| t.tilt.is_none()) else {
+            return;
+        };
+        // The heading stays in the actor's own turn about up.
+        let yaw = turn.to_euler(glam::EulerRot::YXZ).0;
+        let level = (turn * Quat::from_rotation_y(-yaw)).normalize();
+        t.tilt = Some((lean(level * Vec3::Y, up) * level).normalize());
+        controller::set_up(actor, up.to_array());
+    });
+}
+
+/// The shortest turn between two ups. Opposite ones turn about a fixed side.
+fn lean(from: glam::Vec3, to: glam::Vec3) -> glam::Quat {
+    blockloom_planet::gravity::lean_single(from.to_array(), to.to_array()).map_or_else(
+        || glam::Quat::from_axis_angle(from.any_orthonormal_vector(), std::f32::consts::PI),
+        glam::Quat::from_array,
+    )
+}
+
+/// Fastest a capsule comes upright when up changes at once, degrees a second.
+const RIGHTING: f32 = 240.0;
+
+/// Keeps a motor upright where it is pulled. Its basis is carried along, so
+/// it faces the same way over a pole as anywhere. Only directions turn: how
+/// fast it goes through the world stays what it was.
+fn stand(actor: &str, pull: [f32; 3], dt: f32) {
+    use glam::{Quat, Vec3};
+    let Some(want) = (-Vec3::from(pull)).try_normalize() else {
+        return;
+    };
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        let Some(t) = registry.motors.get_mut(actor) else {
+            return;
+        };
+        let basis = t.tilt.unwrap_or(Quat::IDENTITY);
+        let was = basis * Vec3::Y;
+        let turn = lean(was, want);
+        let most = RIGHTING.to_radians() * dt;
+        let turn = if was.angle_between(want) > most {
+            Quat::from_axis_angle(turn.to_axis_angle().0, most)
+        } else {
+            turn
+        };
+        let basis = (turn * basis).normalize();
+        let up = basis * Vec3::Y;
+        t.tilt = Some(basis);
+        controller::set_up(actor, up.to_array());
+        let s = &mut t.state;
+        let up = up.to_array();
+        s.vertical = dot(s.velocity, up);
+        if s.grounded {
+            s.slope = dot(s.ground_normal, up).clamp(-1., 1.).acos().to_degrees();
+        }
+    });
+}
+
 pub(super) fn cross_portal(
     actor: &str,
     map: super::doorway3::Frame3,
@@ -1556,9 +1625,17 @@ fn drive_inner(
     continuous: bool,
     takeoff: Option<[f32; 3]>,
 ) -> Result<Driven, String> {
-    let Some((gravity, dt, mode, _)) = controller::service_info() else {
+    let Some((mut gravity, dt, mode, _)) = controller::service_info() else {
         return Err("a motor only moves while the game is running".to_string());
     };
+    match controller::field(actor) {
+        None => {}
+        Some(Field::Unknown) => return Err(controller::NO_FIELD.to_string()),
+        Some(Field::Pull(pull)) => {
+            gravity = pull;
+            stand(actor, pull, dt);
+        }
+    }
     let Some(controller_spec) = controller::spec_of(actor) else {
         return Err("a CharacterMotor needs a CharacterController on the same actor".to_string());
     };
@@ -1939,12 +2016,24 @@ impl MotorState {
     }
 }
 
+/// Starts the state of a motor that stands another way than the scene does.
+/// No layout has this number.
+const LEANS: u8 = 0xff;
+
 /// `actor`'s motor state as [`MotorState::encode`] writes it.
 pub fn save_state(actor: &str) -> Option<Vec<u8>> {
     REGISTRY.with(|registry| {
         let registry = registry.borrow();
         let t = registry.motors.get(actor)?;
+        // Which way it stands comes first, where it isn't the scene's own
+        // way: a replay starts from the same one.
         let mut out = Vec::new();
+        if let Some(tilt) = t.tilt {
+            out.push(LEANS);
+            for v in tilt.to_array() {
+                out.extend(v.to_le_bytes());
+            }
+        }
         t.state.encode(t.standing_height, &mut out);
         Some(out)
     })
@@ -1953,6 +2042,19 @@ pub fn save_state(actor: &str) -> Option<Vec<u8>> {
 /// Puts `actor`'s motor back as `bytes` say, for a client to replay its
 /// own input from what the server last applied. Drops a latched intent.
 pub fn restore_state(actor: &str, bytes: &[u8], mode: Mode) -> Result<(), String> {
+    let (tilt, bytes) = match bytes.split_first() {
+        Some((&LEANS, rest)) if rest.len() >= 16 => {
+            let (turn, rest) = rest.split_at(16);
+            let turn = glam::Quat::from_array(std::array::from_fn(|k| {
+                f32::from_le_bytes(turn[k * 4..][..4].try_into().expect("four bytes"))
+            }));
+            if !turn.is_normalized() {
+                return Err("a motor state whose tilt is no turn".to_string());
+            }
+            (Some(turn), rest)
+        }
+        _ => (None, bytes),
+    };
     let (state, standing) = MotorState::decode(bytes)?;
     REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
@@ -1969,6 +2071,10 @@ pub fn restore_state(actor: &str, bytes: &[u8], mode: Mode) -> Result<(), String
                 height
             };
             controller::set_property(actor, ControllerProperty::Height, f64::from(height), mode)?;
+        }
+        if let Some(turn) = tilt {
+            t.tilt = tilt;
+            controller::set_up(actor, (turn * glam::Vec3::Y).to_array());
         }
         t.state = state;
         t.standing_height = standing;
@@ -2020,6 +2126,218 @@ mod tests {
             direction: [1.0, 0.0, 0.0],
             ..MovementIntent::default()
         }
+    }
+
+    const DT: f32 = 1.0 / 60.0;
+
+    /// A ball to walk on with nothing else in the world.
+    struct Ball {
+        at: std::cell::Cell<[f32; 3]>,
+        radius: f32,
+        field: std::cell::Cell<Option<Field>>,
+    }
+
+    impl Ball {
+        fn up(&self) -> glam::Vec3 {
+            glam::Vec3::from(self.at.get()).normalize()
+        }
+    }
+
+    impl controller::ControllerService for Ball {
+        fn step(&self, r: &controller::StepRequest) -> Result<controller::StepOutcome, String> {
+            let from = glam::Vec3::from(self.at.get());
+            let to = from + glam::Vec3::from(r.displacement);
+            let floor = to.length() <= self.radius;
+            let end = if floor {
+                to.normalize() * self.radius
+            } else {
+                to
+            };
+            Ok(controller::StepOutcome {
+                effective: (end - from).to_array(),
+                grounded: floor,
+                hits: floor
+                    .then(|| controller::RawHit {
+                        actor: "planet".into(),
+                        body: None,
+                        collider: super::super::ids::ColliderId::from("planet#body"),
+                        point: end.to_array(),
+                        normal: to.normalize().to_array(),
+                        applied: [0.0; 3],
+                    })
+                    .into_iter()
+                    .collect(),
+                ..controller::StepOutcome::default()
+            })
+        }
+        fn gravity(&self) -> [f32; 3] {
+            [0.0, -9.81, 0.0]
+        }
+        fn field(&self, _: &str) -> Option<Field> {
+            Some(
+                self.field
+                    .get()
+                    .unwrap_or(Field::Pull((self.up() * -9.81).to_array())),
+            )
+        }
+        fn timestep(&self) -> f32 {
+            DT
+        }
+        fn mode(&self) -> Mode {
+            Mode::ThreeD
+        }
+    }
+
+    fn on_ball(at: glam::Vec3, yaw: f32, mut f: impl FnMut(&Ball, &mut dyn FnMut())) {
+        controller::reset();
+        reset();
+        let ball = Ball {
+            at: std::cell::Cell::new(at.to_array()),
+            radius: 50.0,
+            field: std::cell::Cell::new(None),
+        };
+        let body = controller::CharacterControllerSpec::for_mode(Mode::ThreeD);
+        controller::register("walker", body);
+        register("walker", spec());
+        let facing = glam::Quat::from_rotation_y(yaw);
+        place_on("walker", facing.to_array(), (ball.up() * -9.81).to_array());
+        let tick = std::cell::Cell::new(0);
+        let mut step = || {
+            tick.set(tick.get() + 1);
+            controller::with_service(&ball, tick.get(), || {
+                let _ = drive("walker", yaw, [0.0; 3], None);
+            });
+            let by = controller::take_pending_of("walker");
+            ball.at.set(add(ball.at.get(), by));
+        };
+        f(&ball, &mut step);
+        controller::reset();
+        reset();
+    }
+
+    #[test]
+    fn walking_over_a_pole_and_round_the_ball_keeps_the_heading() {
+        // Start a little past the equator, over the south pole, back round.
+        for start in [
+            glam::Vec3::X,
+            glam::Vec3::new(0.3, -1.0, 0.1),
+            glam::Vec3::Y,
+        ] {
+            on_ball(start.normalize() * 50.0, 0.4, |ball, step| {
+                run_op("walker", "intent", [0.0, 0.0, -1.0]).unwrap();
+                step();
+                let basis = || glam::Quat::from_array(tilt_of("walker").unwrap());
+                let ahead = || basis() * glam::Quat::from_rotation_y(0.4) * glam::Vec3::NEG_Z;
+                let side = ball.up().cross(ahead()).normalize();
+                let mut last = ahead();
+                let speed = spec().walk_speed;
+                let round = (std::f32::consts::TAU * 50.0 / speed / DT) as usize;
+                for k in 0..round {
+                    run_op("walker", "intent", [0.0, 0.0, -1.0]).unwrap();
+                    step();
+                    let state = state_of("walker").unwrap();
+                    assert!(state.grounded, "{k}");
+                    assert!((basis() * glam::Vec3::Y).dot(ball.up()) > 0.999_99);
+                    assert!(ahead().dot(last) > 0.999, "{k}");
+                    last = ahead();
+                    // Straight on is a great circle: never off to one side.
+                    assert!(ball.up().dot(side).abs() < 0.01, "{k}");
+                }
+                assert!(glam::Vec3::from(ball.at.get()).distance(start.normalize() * 50.0) < 2.5);
+            });
+        }
+    }
+
+    #[test]
+    fn a_jump_near_a_pole_comes_down_where_it_should() {
+        on_ball(glam::Vec3::new(0.01, -50.0, 0.0), 0.0, |ball, step| {
+            for _ in 0..5 {
+                step();
+            }
+            let from = glam::Vec3::from(ball.at.get());
+            run_op("walker", "jump", [0.0; 3]).unwrap();
+            run_op("walker", "jump hold", [0.0; 3]).unwrap();
+            let mut top = 0f32;
+            for _ in 0..200 {
+                step();
+                top = top.max(glam::Vec3::from(ball.at.get()).length() - 50.0);
+            }
+            assert!((top - spec().jump_height).abs() < 0.15, "{top}");
+            assert!(state_of("walker").unwrap().grounded);
+            assert!(glam::Vec3::from(ball.at.get()).distance(from) < 0.01);
+        });
+    }
+
+    #[test]
+    fn no_pull_floats_on_and_an_unknown_one_holds_still() {
+        on_ball(glam::Vec3::new(0.0, 60.0, 0.0), 0.0, |ball, step| {
+            REGISTRY.with(|r| {
+                let mut r = r.borrow_mut();
+                let t = r.motors.get_mut("walker").unwrap();
+                t.spec.air_control = 0.0;
+                t.state.velocity = [3.0, 4.0, 0.0];
+            });
+            ball.field.set(Some(Field::Pull([0.0; 3])));
+            for _ in 0..60 {
+                step();
+            }
+            let at = glam::Vec3::from(ball.at.get());
+            let went = glam::Vec3::new(3.0, 64.0, 0.0);
+            assert!(at.distance(went) < 0.05, "{at}");
+            // Nobody knows: nothing moves, and nothing is forgotten.
+            let before = state_of("walker").unwrap();
+            ball.field.set(Some(Field::Unknown));
+            step();
+            assert_eq!(glam::Vec3::from(ball.at.get()), at);
+            assert_eq!(state_of("walker").unwrap(), before);
+            ball.field.set(Some(Field::Pull([0.0; 3])));
+            step();
+            let on = glam::Vec3::from(ball.at.get()) - at;
+            assert!(on.distance(glam::Vec3::new(3.0, 4.0, 0.0) * DT) < 1e-4);
+        });
+    }
+
+    #[test]
+    fn up_changing_at_once_turns_the_body_and_not_its_way() {
+        on_ball(glam::Vec3::new(0.0, 60.0, 0.0), 0.0, |ball, step| {
+            REGISTRY.with(|r| {
+                let mut r = r.borrow_mut();
+                let t = r.motors.get_mut("walker").unwrap();
+                t.spec.air_control = 0.0;
+                t.state.velocity = [5.0, 0.0, 0.0];
+            });
+            // Another planet takes over from the other side, hardly pulling.
+            ball.field.set(Some(Field::Pull([0.0, 1e-3, 0.0])));
+            let mut last = glam::Quat::from_array(tilt_of("walker").unwrap());
+            for _ in 0..90 {
+                step();
+                let now = glam::Quat::from_array(tilt_of("walker").unwrap());
+                assert!(now.angle_between(last) <= RIGHTING.to_radians() * DT + 1e-3);
+                last = now;
+                let v = glam::Vec3::from(state_of("walker").unwrap().velocity);
+                assert!(v.distance(glam::Vec3::new(5.0, 0.0, 0.0)) < 0.05, "{v}");
+            }
+            assert!((last * glam::Vec3::Y).y < -0.999);
+        });
+    }
+
+    #[test]
+    fn a_restored_motor_stands_the_way_it_stood() {
+        on_ball(glam::Vec3::new(30.0, -40.0, 0.0), 1.0, |_, step| {
+            step();
+            let bytes = save_state("walker").unwrap();
+            let tilt = tilt_of("walker").unwrap();
+            for _ in 0..50 {
+                run_op("walker", "intent", [0.0, 0.0, -1.0]).unwrap();
+                step();
+            }
+            assert_ne!(tilt_of("walker").unwrap(), tilt);
+            restore_state("walker", &bytes, Mode::ThreeD).unwrap();
+            assert_eq!(tilt_of("walker").unwrap(), tilt);
+            let up = controller::spec_of("walker").unwrap().up;
+            assert!(glam::Vec3::from(up).distance(glam::Vec3::new(0.6, -0.8, 0.0)) < 1e-3);
+            assert!(restore_state("walker", &bytes[1..], Mode::ThreeD).is_err());
+        });
     }
 
     #[test]

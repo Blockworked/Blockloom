@@ -459,9 +459,27 @@ pub trait ControllerService {
     fn exterior_up(&self, _actor: &str) -> Option<[f32; 3]> {
         None
     }
+    /// What pulls on `actor` where it stands, in a world where that isn't the
+    /// same everywhere. None where the world's own gravity holds.
+    fn field(&self, _actor: &str) -> Option<Field> {
+        None
+    }
     /// The fixed step, in seconds.
     fn timestep(&self) -> f32;
     fn mode(&self) -> Mode;
+}
+
+/// Said by whatever waits for a planet to have a place again.
+pub(crate) const NO_FIELD: &str =
+    "nobody knows which way is down here: wait until the planet's place is known";
+
+/// The pull at one place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Field {
+    /// World units a second squared. All zero where nothing pulls.
+    Pull([f32; 3]),
+    /// Nobody can tell right now, so nothing may move by guess.
+    Unknown,
 }
 
 /// What core remembers of one controller between moves.
@@ -864,6 +882,21 @@ pub(super) fn exterior_up(actor: &str) -> Option<[f32; 3]> {
     unsafe { &*service }.exterior_up(actor)
 }
 
+pub(super) fn field(actor: &str) -> Option<Field> {
+    let (service, _) = SERVICE.with(|slot| slot.get())?;
+    // SAFETY: the service is borrowed only inside its with_service scope.
+    unsafe { &*service }.field(actor)
+}
+
+/// Turns the capsule to another up. Nothing else about it changes.
+pub fn set_up(actor: &str, up: [f32; 3]) {
+    REGISTRY.with(|registry| {
+        if let Some(t) = registry.borrow_mut().controllers.get_mut(actor) {
+            t.spec.up = up;
+        }
+    });
+}
+
 /// How far a move would get, without making it: the sweep of `vector` from
 /// where the capsule stands now. Used for headroom before standing up.
 pub fn probe_move(actor: &str, vector: [f32; 3]) -> Option<[f32; 3]> {
@@ -1034,7 +1067,11 @@ pub(super) fn sweep(
     let (requested, mut fall) = match mode {
         MoveMode::Move => (vector, fall_speed),
         MoveMode::Simple => {
-            let gravity = service.gravity();
+            let gravity = match service.field(actor) {
+                None => service.gravity(),
+                Some(Field::Pull(g)) => g,
+                Some(Field::Unknown) => return failed(actor, mode, tick, NO_FIELD),
+            };
             let g_up = gravity[0] * up[0] + gravity[1] * up[1] + gravity[2] * up[2];
             // Fall speed is positive downward; a floor under it holds it at
             // zero, gravity grows it, and zero gravity adds nothing.

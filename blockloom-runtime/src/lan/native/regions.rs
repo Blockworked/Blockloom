@@ -198,7 +198,9 @@ pub(crate) fn sync_apply_calls(
         }
     }
     for (key, region) in regions {
-        if key.starts_with(crate::tiles::replica::PREFIX) {
+        if key.starts_with(crate::tiles::replica::PREFIX)
+            || key.starts_with(crate::planet::share::PREFIX)
+        {
             continue;
         }
         let Some((plugin, rest)) = key.split_once('/') else {

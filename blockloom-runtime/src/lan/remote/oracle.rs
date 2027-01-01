@@ -122,9 +122,9 @@ pub(super) fn world(project: Project) -> App {
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Keys {
-    x: f32,
-    jump: bool,
-    crouch: bool,
+    pub(super) x: f32,
+    pub(super) jump: bool,
+    pub(super) crouch: bool,
 }
 
 impl Keys {
@@ -272,7 +272,7 @@ fn link(host: &App) -> &blockloom_net::game::LanHost {
     host.world().non_send::<Engine>().lan.host.as_ref().unwrap()
 }
 
-fn prediction(guest: &App) -> &crate::predict::Prediction {
+pub(super) fn prediction(guest: &App) -> &crate::predict::Prediction {
     &guest.world().resource::<Following>().prediction
 }
 
@@ -305,7 +305,11 @@ struct Frame {
     correction: Option<f32>,
 }
 
-fn paired(project: Project, rtt: u64, loss: f64) -> (ControllerState, App, App, impl FnMut()) {
+pub(super) fn paired(
+    project: Project,
+    rtt: u64,
+    loss: f64,
+) -> (ControllerState, App, App, impl FnMut()) {
     // The two apps share a thread and clock, but have independent motors.
     let mut authority = ControllerState::default();
     let (mut host, _editor, target) =

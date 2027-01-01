@@ -326,7 +326,10 @@ pub fn drive_motors(
     mut safe: Local<Invulnerable>,
     mut sample_clock: Local<u64>,
     seats: Option<Res<SeatSteps>>,
-    drives: Option<Res<crate::vr_player::Drives>>,
+    (drives, planets): (
+        Option<Res<crate::vr_player::Drives>>,
+        Option<Res<crate::planet::Planets>>,
+    ),
     #[cfg(test)] mut trace: Option<ResMut<SeatTrace>>,
     mut seat_jump: Local<HashMap<String, bool>>,
 ) {
@@ -360,6 +363,7 @@ pub fn drive_motors(
         let Ok((transform, global, _)) = transforms.get(entity) else {
             continue;
         };
+        let on_planet = stand_on(planets.as_deref(), &actor, transform);
         let tilt = motor::tilt_of(&actor)
             .map(Quat::from_array)
             .unwrap_or(Quat::IDENTITY);
@@ -583,8 +587,10 @@ pub fn drive_motors(
                     // A turning deck turns who stands on it.
                     Some(Quat::from_rotation_y(own_yaw + carry_yaw))
                 } else {
-                    None
+                    // Upright changes under a walker who keeps the heading.
+                    on_planet.then(|| Quat::from_rotation_y(own_yaw))
                 };
+                let tilt = motor::tilt_of(&actor).map(Quat::from_array).unwrap_or(tilt);
                 if let Some(rotation) = turned {
                     commands
                         .entity(entity)
@@ -612,6 +618,25 @@ pub fn drive_motors(
     for (actor, event) in motor::take_events() {
         engine.fire(Event::Motor { actor, event });
     }
+}
+
+/// Whether a planet pulls on an actor. Its motor gets its first footing
+/// there, facing the way the actor was put.
+pub(crate) fn stand_on(
+    planets: Option<&crate::planet::Planets>,
+    actor: &str,
+    at: &Transform,
+) -> bool {
+    use blockloom_core::planet::kernel::gravity::Fall;
+    let Some(fall) = planets.and_then(|p| p.fall(at.translation)) else {
+        return false;
+    };
+    if let Fall::Pulled(pull) = fall
+        && motor::tilt_of(actor).is_none()
+    {
+        motor::place_on(actor, at.rotation.to_array(), pull.as_vec3().to_array());
+    }
+    true
 }
 
 fn support_pose(

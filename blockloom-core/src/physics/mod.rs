@@ -73,6 +73,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 const CONTINUOUS_PORTAL_SCHEMA: u32 = 2;
 const CLOTH_SCHEMA: u32 = 3;
 const MATERIAL_SCHEMA: u32 = 4;
+const PLANET_SCHEMA: u32 = 5;
 
 /// The strongest reader requirement among the actors written to disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -83,11 +84,15 @@ pub(crate) enum DocumentGuard {
     ContinuousPortals = CONTINUOUS_PORTAL_SCHEMA,
     Cloth = CLOTH_SCHEMA,
     Materials = MATERIAL_SCHEMA,
+    /// An older editor would drop the planets and keep the rest.
+    Planets = PLANET_SCHEMA,
 }
 
 impl DocumentGuard {
     pub(crate) fn saved(project: &crate::project::Project) -> Self {
-        if project.living.materials.is_some() {
+        if !project.planets.is_empty() || crate::planet::used(project) {
+            Self::Planets
+        } else if project.living.materials.is_some() {
             Self::Materials
         } else {
             Self::project(project)
@@ -105,6 +110,14 @@ impl DocumentGuard {
             Self::ContinuousPortals
         } else {
             Self::Ordinary
+        }
+    }
+
+    /// What a scene's own file needs, planets too.
+    pub(crate) fn scene(actors: &[crate::project::Actor]) -> Self {
+        match crate::planet::of_actors(actors).next() {
+            Some(_) => Self::Planets,
+            None => Self::actors(actors),
         }
     }
 
@@ -190,7 +203,7 @@ impl PhysicsSettings {
         match (self.schema_version, self.portal_base_schema) {
             (0..=SCHEMA_VERSION, None)
             | (
-                CONTINUOUS_PORTAL_SCHEMA | CLOTH_SCHEMA | MATERIAL_SCHEMA,
+                CONTINUOUS_PORTAL_SCHEMA | CLOTH_SCHEMA | MATERIAL_SCHEMA | PLANET_SCHEMA,
                 Some(0..=SCHEMA_VERSION),
             ) => Ok(()),
             _ => Err(format!(

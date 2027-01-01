@@ -427,7 +427,11 @@ fn sync_surfaces(
     mut commands: Commands,
     engine: NonSend<Engine>,
     state: Res<WaterState>,
-    (fixed, time): (Res<Time<Fixed>>, Res<Time>),
+    (fixed, time, planets): (
+        Res<Time<Fixed>>,
+        Res<Time>,
+        Option<Res<crate::planet::Planets>>,
+    ),
     environment: Res<Environment>,
     mut cameras: Query<
         (
@@ -454,6 +458,8 @@ fn sync_surfaces(
         .next()
         .map_or(Vec3::ZERO, |(_, camera, ..)| camera.translation());
     let any = !state.bodies.is_empty();
+    // A planet's air reads it too, and that is up to the planet.
+    let air = planets.is_some_and(|p| !p.all.is_empty());
     for (camera, _, has, mut camera3d) in &mut cameras {
         if any && !has {
             commands
@@ -464,7 +470,7 @@ fn sync_surfaces(
         }
         // The fog pass reads this depth, which has the surface in it.
         let usages = TextureUsages::from(camera3d.depth_texture_usages);
-        let wanted = if any {
+        let wanted = if any || air {
             usages | TextureUsages::TEXTURE_BINDING
         } else {
             usages - TextureUsages::TEXTURE_BINDING

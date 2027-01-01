@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// Both sides must have the same one to connect. Raise it whenever a build before the
 /// change couldn't read what one after it sends, or the other way around. That includes
 /// the JSON inside, such as the actor roster: the project's hash doesn't cover it.
-pub const SCHEMA: u32 = 14;
+pub const SCHEMA: u32 = 15;
 /// Integrated games reserve seat 0. Dedicated hosts assign it to a guest.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
@@ -168,6 +168,8 @@ pub const MAX_SEAT_MOTOR: usize = 4096;
 pub const MAX_HEADSET: usize = 160;
 /// Bytes the list of what players hold may take.
 pub const MAX_HELD: usize = 32 * 1024;
+/// Bytes that say where the planets are may take.
+pub const MAX_SKY: usize = 4 * 1024;
 
 /// One host tick of the players' headsets, by seat, opaque here. It goes
 /// with the motion, so a missing one costs only its tick.
@@ -236,6 +238,9 @@ pub struct Snapshot {
     pub seats: BTreeMap<u8, SeatState>,
     /// What the players hold in VR, opaque here. Sent when it changes.
     pub held: Vec<u8>,
+    /// Where the planets are at this tick, opaque here and empty without
+    /// any. Sent when it changes.
+    pub sky: Vec<u8>,
     /// The headsets of the players who have one on, this tick. Only
     /// datagrams carry them.
     pub headsets: BTreeMap<u8, Vec<u8>>,
@@ -744,6 +749,15 @@ fn encode_state(
         out.extend((next.held.len() as u32).to_le_bytes());
         out.extend(&next.held);
     }
+    if next.sky.len() > MAX_SKY {
+        return Err("Too much sky".into());
+    }
+    let news = base.is_none_or(|(_, s)| s.sky != next.sky);
+    out.push(u8::from(news));
+    if news {
+        out.extend((next.sky.len() as u32).to_le_bytes());
+        out.extend(&next.sky);
+    }
     framed(out)
 }
 
@@ -944,6 +958,17 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
     } else {
         old.held.clone()
     };
+    let sky = if r.flag()? {
+        let n = r.u32()? as usize;
+        if n > MAX_SKY {
+            return Err("Too much sky".into());
+        }
+        r.bytes(n)?.to_vec()
+    } else if base == 0 {
+        return Err("Missing sky: request a complete baseline".into());
+    } else {
+        old.sky.clone()
+    };
     r.done()?;
     check_regions(&regions)?;
     if actors.len() > MAX_ACTORS {
@@ -962,6 +987,7 @@ fn apply_state(body: &[u8], old_seq: u64, old: &Snapshot) -> Result<(u64, Snapsh
             regions,
             seats,
             held,
+            sky,
             ..Default::default()
         },
     ))
@@ -1753,6 +1779,7 @@ mod tests {
     fn what_players_hold_goes_out_once_until_it_changes() {
         let mut a = sample();
         a.held = b"[1]".to_vec();
+        a.sky = b"{}".to_vec();
         let bytes = state_frame(1, None, &a).unwrap();
         let (_, got) = apply_state(&bytes[4..], 0, &Snapshot::default()).unwrap();
         assert_eq!(got, a);
@@ -1761,6 +1788,7 @@ mod tests {
         let same = state_frame(2, Some((1, &a)), &b).unwrap();
         assert_eq!(apply_state(&same[4..], 1, &got).unwrap().1, b);
         b.held.clear();
+        b.sky = b"{1}".to_vec();
         let gone = state_frame(2, Some((1, &a)), &b).unwrap();
         assert_eq!(apply_state(&gone[4..], 1, &got).unwrap().1, b);
     }

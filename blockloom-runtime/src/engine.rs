@@ -666,6 +666,7 @@ pub struct Engine {
     pub living_watch: blockloom_protocol::LivingWatch,
     /// The machine the editor has open, and its lines.
     pub machine_watch: blockloom_protocol::MachineWatch,
+    pub planet_watch: blockloom_protocol::PlanetWatch,
     /// The editor asked for a new living world.
     pub living_restart: bool,
     /// The scene open in the editor before Play started switching scenes.
@@ -826,6 +827,7 @@ impl Engine {
             block_watch: Default::default(),
             living_watch: Default::default(),
             machine_watch: Default::default(),
+            planet_watch: Default::default(),
             living_restart: false,
             pending_scene: None,
             scene_start_pending: false,

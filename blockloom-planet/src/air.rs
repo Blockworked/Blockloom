@@ -82,6 +82,20 @@ impl Optics {
         Some(Self::of(air, planet.radius))
     }
 
+    /// No air at all, for a ball whose shadow is still its own.
+    pub fn none(radius: f64) -> Self {
+        Self {
+            ground: radius,
+            top: radius * 1.05,
+            scatter: [0.0; 3],
+            thinning: radius * 0.01,
+            haze: 0.0,
+            haze_thinning: radius * 0.01,
+            glow: 0.0,
+            fill: 0.0,
+        }
+    }
+
     fn of(air: &Air, radius: f64) -> Self {
         // The author says what a ray straight down loses of the color lost
         // most; the rest follows from how the air thins.

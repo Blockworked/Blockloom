@@ -83,6 +83,31 @@ impl RigState {
         }
     }
 
+    /// Turns the view about up, degrees, as look input would.
+    pub fn face(&mut self, yaw: f32) {
+        self.yaw = yaw;
+    }
+
+    /// The basis look input lives in on a planet: the walker's own, which
+    /// came with walking, or for anyone else this camera's, carried along.
+    pub fn upright(
+        &self,
+        actor: &str,
+        target: &Transform,
+        planets: &crate::planet::Planets,
+    ) -> Option<Quat> {
+        if let Some(tilt) = blockloom_core::physics::motor::tilt_of(actor) {
+            return Some(Quat::from_array(tilt));
+        }
+        let up = planets.up(target.translation)?;
+        let was = if self.actor == actor {
+            self.frame
+        } else {
+            target.rotation
+        };
+        Some((Quat::from_rotation_arc((was * Vec3::Y).normalize(), up) * was).normalize())
+    }
+
     fn start(&mut self, actor: &str, yaw: f32) {
         *self = Self {
             actor: actor.to_string(),
@@ -194,9 +219,12 @@ pub fn pose_3d(
     dt: f32,
     camera: &mut Transform,
     facing: &mut BodyFacing,
+    upright: Option<Quat>,
 ) {
     let offset = Vec3::from(rig.offset);
-    let continuous = rooms.is_some_and(RoomViews::continuous);
+    // Both turn the frame that look input lives in: a doorway at once, a
+    // planet bit by bit.
+    let continuous = upright.is_some() || rooms.is_some_and(RoomViews::continuous);
     if spec.is_none() && !continuous {
         legacy_3d(engine, rig, target, offset, Quat::IDENTITY, camera);
         return;
@@ -206,7 +234,8 @@ pub fn pose_3d(
         state.start(actor, yaw_of(target));
         state.owner = entity;
         if continuous {
-            state.frame = Quat::from_rotation_arc(Vec3::Y, target.rotation * Vec3::Y);
+            state.frame = upright
+                .unwrap_or_else(|| Quat::from_rotation_arc(Vec3::Y, target.rotation * Vec3::Y));
             state.yaw = (state.frame.inverse() * target.rotation)
                 .to_euler(EulerRot::YXZ)
                 .0
@@ -215,6 +244,9 @@ pub fn pose_3d(
     }
     if let Some(rooms) = rooms {
         state.cross(rooms, entity, target.translation, rig, spec);
+    }
+    if let Some(upright) = upright {
+        state.frame = upright;
     }
     let live = engine.running && !engine.paused;
     if !engine.running {
@@ -231,7 +263,9 @@ pub fn pose_3d(
             .map_or(Quat::IDENTITY, |map| {
                 crate::doorways3::as_pose(map).rotation
             });
-        let base = Quat::from_rotation_arc(Vec3::Y, turn * state.frame * Vec3::Y);
+        // On a planet the walker's own basis came from walking, too.
+        let base = upright
+            .unwrap_or_else(|| Quat::from_rotation_arc(Vec3::Y, turn * state.frame * Vec3::Y));
         Some((base.inverse() * turn * look).to_euler(EulerRot::YXZ).0)
     };
     let Some(spec) = spec else {

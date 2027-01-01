@@ -127,6 +127,14 @@ pub fn lean(from: DVec3, to: DVec3) -> Option<glam::DQuat> {
     Some(glam::DQuat::from_xyzw(c.x, c.y, c.z, 1.0 + dot).normalize())
 }
 
+/// The same between two directions as controllers keep them. Worked out in
+/// doubles, because a step on a big planet is a turn single precision calls
+/// none.
+pub fn lean_single(from: [f32; 3], to: [f32; 3]) -> Option<[f32; 4]> {
+    let of = |v: [f32; 3]| DVec3::from_array(v.map(f64::from)).normalize();
+    lean(of(from), of(to)).map(|turn| turn.as_quat().to_array())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

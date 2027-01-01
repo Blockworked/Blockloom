@@ -20,6 +20,7 @@ pub mod noise;
 pub mod pick;
 pub mod place;
 pub mod sphere;
+pub mod starter;
 pub mod volume;
 
 pub use doc::Planet;

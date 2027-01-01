@@ -695,6 +695,8 @@ pub fn drive_camera(
     following: Option<Res<crate::server::Following>>,
     workbench: Option<Res<crate::workbench::WorkbenchHost>>,
     standing: Option<Res<crate::xr::stand::Standing>>,
+    planets: Option<Res<crate::planet::Planets>>,
+    outlook: Option<ResMut<crate::planet::outlook::Outlook>>,
 ) {
     // Scroll is read every frame so none queues up behind a held-off camera.
     let scroll: f32 = wheel
@@ -769,6 +771,13 @@ pub fn drive_camera(
     }
     let live_rig = rig.0;
     let mut edited = live_rig;
+    let upright = planets
+        .as_deref()
+        .filter(|p| p.rules())
+        .and_then(|p| state.upright(id, target, p));
+    if let Some(yaw) = outlook.as_deref().and_then(|o| o.yaw) {
+        state.face(yaw);
+    }
     let access = sets.p0();
     crate::player_camera::pose_3d(
         &engine,
@@ -783,12 +792,19 @@ pub fn drive_camera(
         dt,
         &mut next,
         &mut facing,
+        upright,
     );
     if edited != live_rig {
         rig.0 = edited;
     }
     if let Some(mut rooms) = rooms {
         next = rooms.route_eye(target.translation, next);
+    }
+    if let (Some(planets), Some(mut outlook)) = (planets, outlook) {
+        if outlook.to != outlook.at && !engine.paused {
+            outlook.step(dt);
+        }
+        next = outlook.pose(&planets, next, edited.fov.to_radians());
     }
     write_camera(&mut sets.p1(), next, Some(edited.fov));
 }

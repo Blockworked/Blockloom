@@ -147,6 +147,31 @@ const PART: VerbArg = VerbArg {
     default: "Door",
 };
 
+/// The planets' part of a palette (`crate::planet`).
+const fn planets(
+    name: &'static str,
+    label: &'static str,
+    purpose: &'static str,
+    icon: &'static str,
+    args: &'static [VerbArg],
+    shape: Shape,
+) -> VerbSpec {
+    VerbSpec {
+        name,
+        label,
+        category: "world",
+        section: "Planets",
+        purpose,
+        icon,
+        args,
+        shape,
+    }
+}
+
+const fn reads(returns: Returns, read: ReadFn) -> Shape {
+    Shape::Reporter { returns, read }
+}
+
 const fn text(name: &'static str, default: &'static str) -> VerbArg {
     VerbArg {
         name,
@@ -2287,6 +2312,100 @@ pub static VERBS: &[VerbSpec] = &[
             read: read_part_why,
         },
     },
+    planets(
+        "planet_dig",
+        "{what} a ball of ground {size} m across at x {x} y {y} z {z}",
+        "Takes ground out or puts it in, in a dig site of the planet there. Nothing outside a dig site can be dug.",
+        "shovel",
+        &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&["dig", "fill"]),
+                default: "dig",
+            },
+            number("size", "3"),
+            number("x", "0"),
+            number("y", "0"),
+            number("z", "0"),
+        ],
+        Shape::Statement,
+    ),
+    planets(
+        "planet_raise",
+        "raise the ground at x {x} y {y} z {z} by {metres} m over {size} m",
+        "Lifts a planet's ground in a soft round hill, or lowers it with a number under 0. Away from the planet's middle is up.",
+        "mountain",
+        &[
+            number("x", "0"),
+            number("y", "0"),
+            number("z", "0"),
+            number("metres", "2"),
+            number("size", "12"),
+        ],
+        Shape::Statement,
+    ),
+    planets(
+        "planet_view",
+        "pull the view {way} over {seconds} seconds",
+        "Moves the camera out from the player until the whole planet is in the picture, or back. Only the camera goes: the player stays and goes on playing.",
+        "orbit",
+        &[
+            VerbArg {
+                name: "way",
+                ty: ArgType::Choice(&["out to the whole planet", "back to the player"]),
+                default: "out to the whole planet",
+            },
+            number("seconds", "8"),
+        ],
+        Shape::Statement,
+    ),
+    planets(
+        "planet_height",
+        "height of {actor} over the ground",
+        "Metres from an actor straight down to the ground of the nearest planet, before anything was dug there. 0 in a scene without one.",
+        "ruler",
+        &[ACTOR],
+        reads(Returns::Number, read_planet_height),
+    ),
+    planets(
+        "planet_place",
+        "{what} of {actor}",
+        "Where an actor is on the nearest planet, in degrees: latitude from -90 at the south pole to 90, longitude from -180 to 180.",
+        "map-pin",
+        &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&["latitude", "longitude"]),
+                default: "latitude",
+            },
+            ACTOR,
+        ],
+        reads(Returns::Number, read_planet_place),
+    ),
+    planets(
+        "planet_sun",
+        "height of the sun over {actor}",
+        "Degrees the sun stands over the level at an actor's place on a planet. Under 0 it is night there.",
+        "sunrise",
+        &[ACTOR],
+        reads(Returns::Number, read_planet_sun),
+    ),
+    planets(
+        "planet_pull",
+        "pull of planets on {actor}",
+        "How hard planets pull an actor, in metres a second squared. 0 where none reaches. Ask 'is the pull known?' too: while nobody knows, this is 0 as well.",
+        "arrow-down-to-dot",
+        &[ACTOR],
+        reads(Returns::Number, read_planet_pull),
+    ),
+    planets(
+        "planet_known",
+        "is the pull on {actor} known?",
+        "False while a planet that should pull has no place, so nothing falls and nothing floats: everything waits.",
+        "circle-help",
+        &[ACTOR],
+        reads(Returns::Bool, read_planet_known),
+    ),
 ];
 
 /// The verb called `name`.
@@ -2637,6 +2756,39 @@ fn number_of(value: Result<f64, String>) -> Result<Evaluated, String> {
 fn read_control_in_reach(me: &str, _args: &[Evaluated]) -> Result<Evaluated, String> {
     let title = sense::read(|s| s.machines.near.get(me).map(|near| near.title.clone()));
     Ok(Evaluated::Text(title.unwrap_or_default()))
+}
+
+/// Asks the planets about the place of an actor.
+fn on_planet<R>(
+    at: &Evaluated,
+    f: impl FnOnce(&crate::planet::sense::PlanetSense, [f32; 3]) -> R,
+) -> Result<R, String> {
+    let at = at.as_text();
+    sense::read(|s| match s.actors.get(&at) {
+        Some(actor) => Ok(f(&s.planets, actor.position)),
+        None => Err(format!("\"{at}\" is no actor in this scene")),
+    })
+}
+
+fn read_planet_height(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    on_planet(&args[0], |p, at| Evaluated::Number(p.height(at)))
+}
+
+fn read_planet_place(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let which = usize::from(args[0].as_text() == "longitude");
+    on_planet(&args[1], |p, at| Evaluated::Number(p.lat_lon(at)[which]))
+}
+
+fn read_planet_sun(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    on_planet(&args[0], |p, at| Evaluated::Number(p.sun_over(at)))
+}
+
+fn read_planet_pull(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    on_planet(&args[0], |p, at| Evaluated::Number(p.pull(at)))
+}
+
+fn read_planet_known(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    on_planet(&args[0], |p, at| Evaluated::Bool(p.known(at)))
 }
 
 fn machine_of<R>(

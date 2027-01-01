@@ -1911,6 +1911,7 @@ fn project_with_headers(
         localization: Default::default(),
         systems: Vec::new(),
         living: Default::default(),
+        planets: Vec::new(),
         simulation: None,
         checkpoint: None,
         workbench: Default::default(),

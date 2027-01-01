@@ -10,6 +10,7 @@ use crate::ground::{Ground, Near};
 use crate::sphere::{CELLS, Tile};
 use crate::volume::Volume;
 use glam::{DQuat, DVec3, Vec3};
+use std::collections::{HashMap, HashSet};
 
 /// Corners along a side.
 pub const SIDE: usize = CELLS as usize + 1;
@@ -138,7 +139,7 @@ impl Patch {
                 .collect();
         }
         if fine {
-            let owned = |i: u32, j: u32| ground.volumes.iter().any(|v| v.owns(&tile, i, j));
+            let owned = |i: u32, j: u32| ground.dug().any(|v| v.owns(&tile, i, j));
             let rows: Vec<u32> = (0..CELLS)
                 .map(|j| (0..CELLS).fold(0, |r, i| r | u32::from(owned(i, j)) << i))
                 .collect();
@@ -155,6 +156,46 @@ impl Patch {
         triangles(coarser, |i, j| {
             self.holes.is_empty() || self.holes[j] & 1 << i == 0
         })
+    }
+
+    /// What a body stands on here: the tile's own triangles and the ones of
+    /// its neighbours that touch its edge, joined at their corners.
+    ///
+    /// Physics only takes a push that lies between the faces on both sides of
+    /// an edge. Without the other side there is nothing to lie between, and
+    /// what comes down right on a seam would fall through both tiles.
+    pub fn solid(&self, next: &[&Patch], grid: f64) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        const END: usize = CELLS as usize;
+        let key = |patch: &Patch, p: Vec3| {
+            let p = (p.as_dvec3() + patch.origin - self.origin) / grid;
+            [p.x.round() as i64, p.y.round() as i64, p.z.round() as i64]
+        };
+        let mut points = self.points.clone();
+        let mut triangles = self.triangles(0);
+        let mut known = HashMap::new();
+        for k in 0..=END {
+            for i in [at(k, 0), at(k, END), at(0, k), at(END, k)] {
+                known.insert(key(self, points[i]), i as u32);
+            }
+        }
+        let edge: HashSet<[i64; 3]> = known.keys().copied().collect();
+        for patch in next {
+            let shift = (patch.origin - self.origin).as_vec3();
+            for t in patch.triangles(0) {
+                let corners = t.map(|k| patch.points[k as usize]);
+                let keys = corners.map(|p| key(patch, p));
+                if !keys.iter().any(|k| edge.contains(k)) {
+                    continue;
+                }
+                triangles.push([0, 1, 2].map(|n| {
+                    *known.entry(keys[n]).or_insert_with(|| {
+                        points.push(corners[n] + shift);
+                        points.len() as u32 - 1
+                    })
+                }));
+            }
+        }
+        (points, triangles)
     }
 
     /// The same for the sea, only where there is some.
@@ -290,7 +331,7 @@ impl<'a> Whole<'a> {
 /// Edges of a whole surface that don't meet exactly one other, and how wide
 /// the gaps there are. None of them is a surface without a seam.
 pub fn seams<'a>(patches: impl Iterator<Item = (&'a Patch, u8)>, grid: f64) -> Vec<[DVec3; 2]> {
-    let mut edges = std::collections::HashMap::<[[i64; 3]; 2], i32>::new();
+    let mut edges = HashMap::<[[i64; 3]; 2], i32>::new();
     for (patch, coarser) in patches {
         let whole: Vec<[i64; 3]> = (patch.points.iter())
             .map(|p| {
@@ -321,7 +362,6 @@ mod tests {
     use crate::doc::{Dig, Planet, Site};
     use crate::sphere::from_lat_lon;
     use std::cell::RefCell;
-    use std::collections::HashMap;
     use std::sync::Arc;
 
     fn small() -> Planet {
@@ -329,6 +369,33 @@ mod tests {
             radius: 300.0,
             cell: 2.0,
             ..Planet::default()
+        }
+    }
+
+    #[test]
+    fn what_is_stood_on_has_both_sides_of_every_edge() {
+        let ground = Ground::new(Arc::new(small()));
+        // In a face, over the edge of one, and where only three meet.
+        for at in [[3.0, 7.0], [0.0, 44.9], [35.26, 45.0], [0.0, 0.0]] {
+            let tile = Tile::at(from_lat_lon(at), ground.finest);
+            let make = |t: Tile| Patch::new(&ground, t, DQuat::IDENTITY);
+            let own = make(tile);
+            let next: Vec<Patch> = tile.around().into_iter().map(make).collect();
+            let next: Vec<&Patch> = next.iter().collect();
+            let (points, triangles) = own.solid(&next, grid(300.0));
+            assert_eq!(points[..own.points.len()], own.points);
+            let mut sides = HashMap::<[u32; 2], i32>::new();
+            for t in &triangles {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    *sides.entry([a, b]).or_default() += 1;
+                }
+            }
+            for t in own.triangles(0) {
+                for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    assert_eq!(sides[&[a, b]], 1);
+                    assert_eq!(sides.get(&[b, a]), Some(&1), "{at:?}");
+                }
+            }
         }
     }
 
@@ -350,7 +417,7 @@ mod tests {
                 pixels: 900.0,
                 allow: 2.0,
             };
-            let next = plan(&look, &scene, &cut);
+            let next = plan(&[look], &scene, &cut);
             cut = next.cut;
             if next.missing.is_empty() {
                 return (cut, have.into_inner());

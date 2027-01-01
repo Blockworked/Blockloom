@@ -396,6 +396,7 @@ fn resolve_sky(
     mut images: ResMut<Assets<Image>>,
     render: Option<ResMut<SkyRender>>,
     backlog: Option<Res<crate::streaming::PipelineBacklog>>,
+    planets: Option<Res<crate::planet::Planets>>,
     probes: Query<(
         &SkyProbe,
         Option<&EnvironmentMapLight>,
@@ -427,6 +428,10 @@ fn resolve_sky(
         .and_then(|hdri| images.get(hdri))
         .map_or(1, |image| image.texture_descriptor.mip_level_count);
     let mut params = SkyParams::resolve(&document.world.sky, &environment, hdri_mips);
+    // A planet's air is the whole sky over it.
+    if planets.is_some_and(|p| !p.all.is_empty()) {
+        params = None;
+    }
     // An HDRI still loading is no sky yet.
     if params.is_some_and(|p| p.info.x == KIND_HDRI) && state.hdri.is_none() {
         params = None;

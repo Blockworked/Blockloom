@@ -121,6 +121,8 @@ pub fn check(planet: &Planet) -> Vec<Trouble> {
     range("motion.day", m.day, [0.0, 1e12], " seconds");
     range("motion.year", m.year, [0.0, 1e15], " seconds");
     range("motion.distance", m.distance, [1.0, 1e18], " metres");
+    range("motion.along", m.along, [0.0, 1.0], "");
+    range("motion.slant", m.slant, [-180.0, 180.0], " degrees");
     for (at, n, most) in [
         ("features", planet.features.len(), MOST_FEATURES),
         ("strokes", planet.strokes.len(), MOST_STROKES),

@@ -15,6 +15,8 @@ mod machines;
 mod motion;
 #[cfg(test)]
 mod oracle;
+#[cfg(test)]
+mod planets;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use oracle::desktop::{now as probe_time, observe_editor};
 
@@ -137,6 +139,7 @@ pub struct RemoteServer {
     worn: bool,
     /// The last held list taken.
     held: Vec<u8>,
+    planets: crate::planet::share::Received,
 }
 
 /// Polls without a word of any headset after which nobody has one on.
@@ -166,6 +169,7 @@ impl RemoteServer {
             silence: 0,
             worn: false,
             held: Vec::new(),
+            planets: Default::default(),
         })
     }
 }
@@ -377,6 +381,13 @@ impl ServerLink for RemoteServer {
                     return Vec::new();
                 }
             };
+            let planets = match self.planets.read(state) {
+                Ok(planets) => planets,
+                Err(error) => {
+                    self.failed = Some(error);
+                    return Vec::new();
+                }
+            };
             let held = (state.held != self.held).then(|| {
                 self.held.clone_from(&state.held);
                 serde_json::from_slice(&state.held).unwrap_or_default()
@@ -405,6 +416,7 @@ impl ServerLink for RemoteServer {
                 roster,
                 seat,
                 held,
+                planets,
                 ..Default::default()
             });
         }

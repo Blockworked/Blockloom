@@ -2927,6 +2927,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-corridor",
+ "blockloom-planet",
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
@@ -3125,7 +3126,7 @@ dependencies = [
 name = "blockloom-planet"
 version = "0.0.1"
 dependencies = [
- "glam 0.32.1",
+ "glam 0.33.10",
  "libm",
  "serde",
  "serde_json",

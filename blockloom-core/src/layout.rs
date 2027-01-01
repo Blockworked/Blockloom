@@ -502,6 +502,7 @@ fn check_project(project: &Project) -> Result<(), Issue> {
         || !project.plugin_resources.is_empty()
         || !project.systems.is_empty()
         || project.living != Default::default()
+        || !project.planets.is_empty()
         || project.multiplayer != Default::default()
         || project.workbench != Default::default()
         || !project.global_lists.is_empty()

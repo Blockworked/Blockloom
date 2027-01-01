@@ -314,6 +314,24 @@ impl MaterialExtension for BoxProjection {
     }
 }
 
+/// What a planet is drawn with (`crate::planet`).
+pub fn embed_planet_shaders(app: &mut App) {
+    bevy::asset::embedded_asset!(app, "shaders/planet_ground.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/planet_sea.wesl");
+    bevy::asset::embedded_asset!(app, "shaders/planet_air.wesl");
+}
+
+pub fn planet_shader(name: &str) -> ShaderRef {
+    let any = bevy::asset::embedded_path!("shaders/planet_ground.wesl");
+    ShaderRef::Path(
+        bevy::asset::AssetPath::from_path_buf(any.with_file_name(name)).with_source("embedded"),
+    )
+}
+
+pub fn load_planet_air(assets: &AssetServer) -> Handle<bevy::shader::Shader> {
+    bevy::asset::load_embedded_asset!(assets, "shaders/planet_air.wesl")
+}
+
 pub fn terrain_shader() -> ShaderRef {
     ShaderRef::Path(
         bevy::asset::AssetPath::from_path_buf(bevy::asset::embedded_path!("shaders/terrain.wesl"))

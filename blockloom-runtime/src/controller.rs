@@ -461,6 +461,7 @@ pub mod d3 {
             (Without<rp::ColliderDisabled>, Without<rp::Sensor>),
         >,
         pub(super) held: Option<Res<'w, crate::vr_player::HeldPairs>>,
+        planets: Option<Res<'w, crate::planet::Planets>>,
         lookups: Lookups<'w, 's>,
         entities: Option<Res<'w, ControllerEntities>>,
         poses: Query<'w, 's, &'static Transform>,
@@ -1002,6 +1003,22 @@ pub mod d3 {
                 return (-gravity).try_normalize().map(|up| up.to_array());
             }
             Some(portal::gravity::up(doors, position, gravity)?.to_array())
+        }
+
+        fn field(&self, actor: &str) -> Option<blockloom_core::physics::controller::Field> {
+            use blockloom_core::physics::controller::{Field, pending_of};
+            use blockloom_core::planet::kernel::gravity::Fall;
+            let planets = self.world.planets.as_deref()?;
+            let entity = self.world.entities.as_ref()?.actors.get(actor)?;
+            let at = self
+                .at
+                .unwrap_or(self.world.poses.get(*entity).ok()?.translation);
+            let at = at + Vec3::from(pending_of(actor).unwrap_or_default());
+            Some(match planets.fall(at)? {
+                Fall::Pulled(g) => Field::Pull(g.as_vec3().to_array()),
+                Fall::Free(_) => Field::Pull([0.0; 3]),
+                Fall::Unknown => Field::Unknown,
+            })
         }
 
         fn gravity(&self) -> [f32; 3] {

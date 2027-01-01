@@ -27,6 +27,18 @@ impl Ground {
         dug.unwrap_or_else(|| at.length() < self.radius() + self.height(unit(at)))
     }
 
+    /// Away from the ground near a point on it, as the land slopes there.
+    /// Dug walls aren't looked at.
+    pub fn normal_at(&self, at: DVec3) -> DVec3 {
+        let up = unit(at);
+        let (east, north) = crate::sphere::ground_axes(up);
+        let step = self.grain_of(self.finest) / self.radius();
+        let rise =
+            |way: DVec3| self.height(unit(up + way * step)) - self.height(unit(up - way * step));
+        let run = 2.0 * step * at.length().max(1e-9);
+        unit(up - (east * rise(east) + north * rise(north)) / run)
+    }
+
     /// The first ground along a ray, up to `most` metres. `way` has length
     /// one.
     pub fn cast(&self, from: DVec3, way: DVec3, most: f64) -> Option<Hit> {

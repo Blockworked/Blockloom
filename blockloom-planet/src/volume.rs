@@ -352,6 +352,23 @@ impl Volume {
         Some(sum > 0.0)
     }
 
+    /// Whether `point` is in the block or no more than `room` metres out of
+    /// it, over, under or beside.
+    pub fn reaches(&self, point: DVec3, room: f64) -> bool {
+        let out = |v: f64, most: f64| (-v).max(v - most).max(0.0) * self.step;
+        let Some((u, v)) = self.grid(unit(point)) else {
+            // Past the edge of its grid: no more than `room` off its middle's
+            // reach counts.
+            return (point - self.origin).length() < self.angle * self.radius * 0.7 + room;
+        };
+        let w = (point.length() - self.radius - self.floor) / self.step;
+        let most = self.cells as f64;
+        out(u, most)
+            .max(out(v, most))
+            .max(out(w, self.layers as f64))
+            <= room
+    }
+
     /// Whether `point` is in the block or within `reach` of its column.
     pub fn holds(&self, point: DVec3, reach: f64) -> bool {
         let far = self.angle * self.radius + reach + self.step;
