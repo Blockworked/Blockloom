@@ -160,7 +160,9 @@ pub fn next_eclipse(
             let Some(k) = view.index(body) else {
                 return Err("it isn't in the star system any more".into());
             };
-            let breaks = light::touches(&view, k, way, from, to).ok_or_else(gone)?;
+            let breaks = (light::Look::new(&view, k, from, to))
+                .and_then(|look| look.touches(way))
+                .ok_or_else(gone)?;
             for pair in breaks.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
                 let looks = 8;

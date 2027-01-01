@@ -43,6 +43,17 @@ impl Gap {
     fn at(&self, s: f64) -> f64 {
         self.curve.at(s).length() - self.near - self.grows * s
     }
+
+    /// From a first touch on, whether they go into each other for certain
+    /// and don't only graze: later in this step, or by going on straight.
+    fn closes(&self, s: f64) -> bool {
+        let sure = |gap: f64| gap < -self.unsure;
+        let later = (0..40).any(|k| sure(self.at(s + (1.0 - s) * 0.5f64.powi(k))));
+        let (from, way) = (self.curve.at(s), self.curve.goes(s));
+        let t = -from.dot(way) / way.length_squared();
+        let past = (from + way * t).length() - self.near - self.grows * s;
+        later || t > 0.0 && sure(past)
+    }
 }
 
 /// The first meetings of a step, all at one moment. `radii` are those at the
@@ -123,7 +134,7 @@ fn search(
             return Ok(None);
         }
         let at = if gap.at(s0) <= gap.unsure { low } else { high };
-        return Ok(Some((at, near < -(gap.unsure + bend))));
+        return Ok(Some((at, gap.closes(s0))));
     }
     let half = low + (high - low) / 2;
     match search(gap, low, half, whole, looks)? {

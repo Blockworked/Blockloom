@@ -290,7 +290,7 @@ fn about(run: &Run) -> Vec<About> {
             color: entry.body.color,
             shine: (entry.course.as_ref())
                 .and_then(|c| c.at(now).or_else(|| c.until(now)))
-                .map(|s| [s.power, s.radius, s.heat]),
+                .map(|s| [s.power, matter.radius, s.heat]),
             warm: (run.climate(&entry.body.id)).map_or_else(Vec::new, |c| c.warm.clone()),
         })
         .collect()

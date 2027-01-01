@@ -5,9 +5,10 @@ mod common;
 use blockloom_celestial::climate::{self, State};
 use blockloom_celestial::doc::*;
 use blockloom_celestial::forecast;
-use blockloom_celestial::light::{self, Got};
+use blockloom_celestial::light::{self, Got, Moments};
 use blockloom_celestial::run::{Change, Command, What};
 use common::{PLENTY, go};
+use glam::DVec3;
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -537,4 +538,219 @@ fn a_climate_by_itself_keeps_its_books() {
     assert_eq!(state.band(-90.0), 0);
     assert_eq!(state.band(90.0), 8);
     let _ = (light::flux(1.0, 1.0), Arc::new(0));
+}
+
+/// A star, a big ball and a small one behind it, with a climate on that.
+fn behind(ratio: f64, aside: f64, speed: f64) -> System {
+    let big = 1.0e4;
+    let mut system = still(0.0, 0.0, 1.0e3);
+    system.posts.clear();
+    system.bodies[1].radius = big / ratio;
+    system.bodies[1].climate = Some(Climate::default());
+    system.bodies.push(Body {
+        id: "moon".into(),
+        name: "Moon".into(),
+        mass: 1.0,
+        radius: big,
+        start: Start::Placed {
+            at: [FAR - big / ratio - 4.0 * big, 0.0, aside],
+            velocity: [0.0, 0.0, speed],
+        },
+        ..Body::default()
+    });
+    system
+}
+
+#[test]
+fn a_small_moon_in_a_wide_shadow_is_dark_all_over() {
+    for ratio in [1.2, 3.3, 30.0] {
+        let mut run = common::run(behind(ratio, 0.0, 0.0));
+        go(&mut run, 1.0);
+        let (view, now) = (run.view().unwrap(), run.fine_now());
+        let falls = climate::falls(&view, 1, 9, now).unwrap();
+        assert!(falls.iter().all(|w| *w < 1e-9), "{ratio}: {falls:?}");
+    }
+    // Half in it, against rays counted one by one over the whole ball.
+    let mut run = common::run(behind(3.3, 1.0e4, 0.0));
+    go(&mut run, 1.0);
+    let (view, now) = (run.view().unwrap(), run.fine_now());
+    let falls = climate::falls(&view, 1, 9, now).unwrap();
+    let (home, n) = (view.spot(1, now).unwrap(), 450);
+    let mut want = [0.0; 9];
+    for i in 0..n {
+        for j in 0..n {
+            let [y, z] = [i, j].map(|k| (f64::from(k) + 0.5) / f64::from(n) * 2.0 - 1.0);
+            if y * y + z * z >= 1.0 {
+                continue;
+            }
+            let way = DVec3::new(-(1.0 - y * y - z * z).sqrt(), y, z);
+            let here = home.at.offset(way * home.radius).unwrap();
+            let got = light::at_place(&view, &here, None, Some(1), now).unwrap()[0];
+            let band = (((y + 1.0) * 4.5) as usize).min(8);
+            want[band] += got * 4.0 / f64::from(n * n) * 9.0 / (4.0 * PI);
+        }
+    }
+    for (got, want) in falls.iter().zip(want) {
+        assert!((got - want).abs() < LIGHT * 0.007, "{falls:?} {want}");
+    }
+    let [got, want] = [falls.iter().sum::<f64>(), want.iter().sum()];
+    assert!((got / want - 1.0).abs() < 0.005, "{got} {want}");
+}
+
+#[test]
+fn a_shadow_that_races_by_takes_what_it_should_from_a_climate() {
+    for (ratio, speed, beat) in [(0.2, 500.0, 2000.0), (3.3, 500.0, 400.0), (0.2, 60.0, 10.0)] {
+        let long = 4.0 * (1.0e4 + 1.0e4 / ratio) / speed;
+        let mut system = behind(ratio, -speed * long * 0.5, speed);
+        system.beat = beat;
+        let mut run = common::run(system.clone());
+        // The same by looking ten thousand times.
+        let (mut sum, looks) = (0.0, 10_000);
+        let step = (long * 1200.0) as i64 / looks;
+        for _ in 0..looks {
+            run.go(step, PLENTY);
+            let falls = climate::falls(&run.view().unwrap(), 1, 9, run.fine_now()).unwrap();
+            sum += falls.iter().sum::<f64>() * step as f64 / 1200.0;
+        }
+        let mut run = common::run(system);
+        let seconds = (step * looks) as f64 / 1200.0;
+        go(&mut run, (seconds / beat).ceil() * beat);
+        let state = run.climate("home").unwrap();
+        let came: f64 = state.books.iter().map(|b| b.came).sum();
+        // Nothing is before the star after it has gone by.
+        let clear = LIGHT / 4.0 * 9.0;
+        let lost = clear * seconds - sum;
+        let got = clear * run.epoch().seconds() - came;
+        assert!(lost > clear * 0.1, "{lost}");
+        assert!(
+            (got / lost - 1.0).abs() < 0.01,
+            "{ratio} {speed}: {got} {lost}"
+        );
+    }
+}
+
+#[test]
+fn a_long_beat_is_paid_for_in_parts_and_comes_to_the_same() {
+    let mut system = freezing();
+    system.beat = 3600.0;
+    system.posts = vec![Post {
+        id: "p".into(),
+        name: "P".into(),
+        body: "home".into(),
+        at: [10.0, 0.0],
+    }];
+    let mut whole = common::run(system.clone());
+    go(&mut whole, 3600.0);
+    let mut slow = common::run(system);
+    let mut calls = 0;
+    while slow.epoch().seconds() < 3600.0 {
+        let left = 3600 * 1200 - slow.epoch().step;
+        let went = slow.go(left, 2_000);
+        // One more thing than it had room for, and no more.
+        assert!(went.work < 400_000, "{went:?}");
+        calls += 1;
+        assert!(calls < 100_000);
+    }
+    assert!(calls > 20, "{calls}");
+    assert_eq!(slow.beats(), whole.beats());
+    assert_eq!(slow.climate("home"), whole.climate("home"));
+}
+
+#[test]
+fn a_star_that_swallows_something_shines_and_shades_as_large_as_it_got() {
+    let mut system = still(0.0, 0.0, 1.0e4);
+    system.touch = Touch::Merge;
+    system.bodies[0].mass = 1.0e20;
+    let power = system.bodies[0].star.as_ref().unwrap().power;
+    let row = |age: f64, radius: f64| Row {
+        age,
+        power,
+        radius,
+        heat: 5000.0,
+    };
+    system.bodies[0].star.as_mut().unwrap().life = Some(Life {
+        age: 0.0,
+        phases: vec![Phase {
+            name: "a".into(),
+            rows: vec![row(0.0, 1.0e4), row(100.0, 2.0e4), row(1.0e4, 2.0e4)],
+        }],
+        stays: true,
+    });
+    system.bodies.push(Body {
+        id: "rock".into(),
+        name: "Rock".into(),
+        mass: 1.0e19,
+        radius: 1.0e4,
+        start: Start::Placed {
+            at: [0.0, 0.0, 3.0e5],
+            velocity: [0.0; 3],
+        },
+        ..Body::default()
+    });
+    let mut run = common::run(system);
+    while !run.events().any(|e| matches!(e.what, What::Merged(_))) {
+        go(&mut run, 10.0);
+        assert!(run.epoch().seconds() < 1.0e4);
+    }
+    // Both as they were when they met, in one: a star of twice its size.
+    let want = (2.0e4f64.powi(3) + 1.0e4f64.powi(3)).cbrt();
+    let spot = run.view().unwrap().spot(0, run.fine_now()).unwrap();
+    let solid = (run.present().iter())
+        .find(|(e, _)| e.body.id == "sun")
+        .map(|(_, m)| m.radius)
+        .unwrap();
+    for radius in [spot.radius, spot.shine.unwrap().radius, solid] {
+        assert!((radius / want - 1.0).abs() < 1e-12, "{radius} {want}");
+    }
+    // And still so after it was put away.
+    let kept = serde_json::to_string(&run.keep()).unwrap();
+    let mut again = blockloom_celestial::Run::restore(
+        run.system().clone(),
+        Vec::new(),
+        serde_json::from_str(&kept).unwrap(),
+    )
+    .unwrap();
+    go(&mut again, 100.0);
+    go(&mut run, 100.0);
+    assert_eq!(again.fingerprint(), run.fingerprint());
+}
+
+#[test]
+fn a_post_whose_body_is_gone_tells_no_warmth() {
+    let mut system = freezing();
+    system.beat = 10.0;
+    system.posts = vec![Post {
+        id: "p".into(),
+        name: "P".into(),
+        body: "home".into(),
+        at: [10.0, 0.0],
+    }];
+    let mut run = common::run(system);
+    go(&mut run, 20.0);
+    assert!(run.beats().back().unwrap().warm.contains_key("p"));
+    let gone = Command {
+        from: "test".into(),
+        number: 1,
+        seen: None,
+        change: Change::Remove {
+            body: "home".into(),
+        },
+    };
+    run.command(&gone).unwrap();
+    go(&mut run, 10.0);
+    let beat = run.beats().back().unwrap();
+    assert_eq!((beat.number, beat.posts["p"]), (3, Got::default()));
+    assert!(beat.warm.is_empty());
+}
+
+#[test]
+fn ice_that_would_come_and_go_without_end_is_refused() {
+    let mut system = freezing();
+    let climate = system.bodies[1].climate.as_mut().unwrap();
+    (climate.reflects, climate.ice_reflects) = (0.4, 0.1);
+    (climate.freezes, climate.thaws) = (0.0, 0.0);
+    let why = blockloom_celestial::Run::new(Arc::new(system.clone()), Vec::new()).unwrap_err();
+    assert!(why.contains("thaw at least 0.1 degrees warmer"), "{why}");
+    system.bodies[1].climate.as_mut().unwrap().thaws = 0.5;
+    go(&mut common::run(system), 1.0);
 }

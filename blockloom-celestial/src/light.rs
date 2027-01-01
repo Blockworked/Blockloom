@@ -101,10 +101,9 @@ pub fn seen(star: &Disk, up: Option<DVec3>, covers: &[Disk]) -> f64 {
     let side = star.way.cross(axis);
     let steep = up.map_or(0.0, |up| axis.dot(up)) * star.wide;
     // Covers as circles over the star's own, which is one wide.
-    let mut over: [(f64, f64, f64); 8] = [(0.0, 0.0, 0.0); 8];
-    let mut count = 0;
+    let mut over: Vec<(f64, f64, f64)> = Vec::new();
     for cover in covers {
-        if cover.far >= star.far || cover.way.dot(star.way) <= 0.0 || count == over.len() {
+        if cover.far >= star.far || cover.way.dot(star.way) <= 0.0 {
             continue;
         }
         let off = [cover.way.dot(side), cover.way.dot(axis)].map(|v| v / star.wide);
@@ -116,10 +115,8 @@ pub fn seen(star: &Disk, up: Option<DVec3>, covers: &[Disk]) -> f64 {
         if far + 1.0 <= wide {
             return 0.0;
         }
-        over[count] = (off[0], off[1], wide);
-        count += 1;
+        over.push((off[0], off[1], wide));
     }
-    let over = &over[..count];
     let level = |y: f64| if up.is_some() { high + y * steep } else { 1.0 };
     // The lowest part that is over the ground.
     let low = match up {
@@ -136,37 +133,29 @@ pub fn seen(star: &Disk, up: Option<DVec3>, covers: &[Disk]) -> f64 {
     }
     // Strips across the disk, by angle so that its round ends are smooth,
     // broken where a cover begins or ends.
-    let mut breaks = [0.0; 2 + 2 * 8];
-    breaks[0] = libm::asin(low);
-    let mut n = 1;
-    for (_, y, wide) in over {
+    let mut breaks = vec![libm::asin(low), FRAC_PI_2];
+    for (_, y, wide) in &over {
         for edge in [y - wide, y + wide] {
             if edge > low && edge < 1.0 {
-                breaks[n] = libm::asin(edge);
-                n += 1;
+                breaks.push(libm::asin(edge));
             }
         }
     }
-    breaks[n] = FRAC_PI_2;
-    n += 1;
-    let breaks = &mut breaks[..n];
     breaks.sort_by(f64::total_cmp);
-    let strip = |angle: f64| {
+    let mut cuts: Vec<(f64, f64)> = Vec::with_capacity(over.len());
+    let mut strip = |angle: f64| {
         let (y, half) = (libm::sin(angle), libm::cos(angle));
-        let mut cuts: [(f64, f64); 8] = [(0.0, 0.0); 8];
-        let mut count = 0;
-        for (x, cy, wide) in over {
+        cuts.clear();
+        for (x, cy, wide) in &over {
             let reach = wide * wide - (y - cy) * (y - cy);
             if reach > 0.0 {
                 let reach = reach.sqrt();
                 let cut = ((x - reach).max(-half), (x + reach).min(half));
                 if cut.1 > cut.0 {
-                    cuts[count] = cut;
-                    count += 1;
+                    cuts.push(cut);
                 }
             }
         }
-        let cuts = &mut cuts[..count];
         cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (mut covered, mut end) = (0.0, f64::NEG_INFINITY);
         for (a, b) in cuts.iter() {
@@ -175,7 +164,9 @@ pub fn seen(star: &Disk, up: Option<DVec3>, covers: &[Disk]) -> f64 {
         }
         (2.0 * half - covered) * half * level(y).max(0.0)
     };
-    let sum: f64 = breaks.windows(2).map(|w| gauss(w[0], w[1], strip)).sum();
+    let sum: f64 = (breaks.windows(2))
+        .map(|w| gauss(w[0], w[1], &mut strip))
+        .sum();
     (sum / PI).clamp(0.0, 1.0)
 }
 
@@ -259,186 +250,243 @@ pub fn covers(all: &dyn Moments, here: &Place, but: &[usize], at: Fine) -> Optio
         .collect()
 }
 
-/// Every moment at which `f` may pass through nought, when it never changes
-/// faster than `pace` a second. Passes over nothing: a stretch is only left
-/// out when `f` can't get there from the middle of it. Found to a step of
-/// the clock.
+/// Every moment at which something may pass through nought. `f` gives it at a
+/// moment, and how far it may be from that within so many seconds on either
+/// side. Passes over nothing: a stretch is only left out when nought can't be
+/// reached from its middle. Found to a step of the clock.
 pub fn crossings(
     from: Fine,
     to: Fine,
-    pace: f64,
-    f: &mut impl FnMut(Fine) -> Option<f64>,
+    f: &mut impl FnMut(Fine, f64) -> Option<(f64, f64)>,
     out: &mut Vec<Fine>,
 ) -> Option<()> {
     let middle = from + (to - from) / 2;
-    let v = f(middle)?;
     // A little more than half, for the odd part that halving drops.
-    if !(v.abs() <= pace * long((to - from) / 2 + 1)) {
+    let (v, moves) = f(middle, long((to - from) / 2 + 1))?;
+    if v.abs() > moves {
         return Some(());
     }
     if to - from <= PARTS {
-        let (a, b) = (f(from)?, f(to)?);
+        let (a, b) = (f(from, 0.0)?.0, f(to, 0.0)?.0);
         if a.signum() != b.signum() || v.signum() != a.signum() {
             out.push(middle);
         }
         return Some(());
     }
-    crossings(from, middle, pace, f, out)?;
-    crossings(middle, to, pace, f, out)
+    crossings(from, middle, f, out)?;
+    crossings(middle, to, f, out)
 }
 
-/// The moments in a stretch at which a place's light changes its course: a
-/// star's edge meets the ground or the edge of something before it.
-fn breaks(
-    all: &dyn Moments,
-    body: usize,
-    way: DVec3,
-    star: usize,
-    from: Fine,
-    to: Fine,
-) -> Option<Vec<Fine>> {
-    let mut out = Vec::new();
-    let here = |at: Fine| -> Option<(Place, DVec3)> {
-        let home = all.spot(body, at)?;
-        let up = home.turn * way;
-        Some((home.at.offset(up * home.radius)?, up))
-    };
-    let home = all.spot(body, from)?;
-    let turns = all.turns(body, from, to)?;
-    let swing = turns * home.radius;
-    let span = long(to - from);
-    // How fast something's way and width may change in this place's sky.
-    let pace = |k: usize| -> Option<f64> {
-        let fast = all.fastest(body, k, from, to)? + swing;
-        let spot = all.spot(k, from)?;
-        let (place, _) = here(from)?;
-        let near = spot.at.from(&place, f64::MAX)?.length() - fast * span;
-        let radius = spot
-            .shine
-            .map_or(spot.radius, |s| s.radius.max(spot.radius));
-        // So near that no bound holds: look at every step.
-        Some(if near > radius * 1.01 {
-            fast / near * 8.0
-        } else {
-            f64::MAX
-        })
-    };
-    let star_pace = pace(star)?;
-    let disk = |k: usize, at: Fine, place: &Place| -> Option<Disk> {
-        let spot = all.spot(k, at)?;
-        let radius = spot.shine.map_or(spot.radius, |s| s.radius);
-        Disk::new(spot.at.from(place, f64::MAX)?, radius)
-    };
-    let most = 1.0e3;
-    for edge in [-1.0, 1.0] {
-        let mut f = |at: Fine| {
-            let (place, up) = here(at)?;
-            let sun = disk(star, at, &place)?;
-            Some(libm::asin(sun.way.dot(up).clamp(-1.0, 1.0)) + edge * sun.half())
-        };
-        crossings(from, to, (star_pace + turns).min(most), &mut f, &mut out)?;
-    }
-    for other in 0..all.count() {
-        if other == body || other == star {
-            continue;
-        }
-        let pace = (star_pace + pace(other)?).min(most);
-        for inner in [false, true] {
-            let mut f = |at: Fine| {
-                let (place, _) = here(at)?;
-                let (sun, cover) = (disk(star, at, &place)?, disk(other, at, &place)?);
-                let (a, b) = (sun.half(), cover.half());
-                let reach = if inner { (a - b).abs() } else { a + b };
-                Some(apart(sun.way, cover.way) - reach)
-            };
-            crossings(from, to, pace, &mut f, &mut out)?;
-        }
-    }
-    all.bends(from, to, &mut out);
-    out.extend([from, to]);
-    out.sort_unstable();
-    out.dedup();
-    Some(out)
+/// What is the same for every place on one body over one stretch.
+pub struct Look<'a> {
+    pub all: &'a dyn Moments,
+    pub body: usize,
+    pub from: Fine,
+    pub to: Fine,
+    /// Everybody in the middle of it.
+    pub middle: Vec<Spot>,
+    /// Metres a second past the body at most, and by which each one's own
+    /// size may change.
+    pub fast: Vec<f64>,
+    pub grows: Vec<f64>,
+    turns: f64,
+    swing: f64,
 }
 
-/// Moments at which something comes before a star or leaves it, as a place on
-/// a body sees them.
-pub fn touches(
-    all: &dyn Moments,
-    body: usize,
-    way: DVec3,
-    from: Fine,
-    to: Fine,
-) -> Option<Vec<Fine>> {
-    let mut out = Vec::new();
-    for star in 0..all.count() {
-        if star != body && all.spot(star, from)?.shine.is_some() {
-            out.extend(breaks(all, body, way, star, from, to)?);
-        }
-    }
-    out.sort_unstable();
-    out.dedup();
-    Some(out)
+/// How a place's light goes over a stretch: where its course breaks, and
+/// what may come before the star at all.
+struct Course {
+    breaks: Vec<Fine>,
+    before: Vec<usize>,
 }
 
-/// Light that arrives at a place from one moment to another, split wherever
-/// something begins or ends, so no flash or eclipse falls between two looks.
-pub fn arrives(all: &dyn Moments, body: usize, way: DVec3, from: Fine, to: Fine) -> Option<Got> {
-    let mut got = Got::default();
-    if to <= from {
-        return Some(got);
-    }
-    let turns = all.turns(body, from, to)?;
-    for star in 0..all.count() {
-        if star == body || all.spot(star, from)?.shine.is_none() {
-            continue;
-        }
-        for pair in breaks(all, body, way, star, from, to)?.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            // Short enough that the sun's height is a smooth curve.
-            let parts = ((turns * long(b - a) / 0.5).ceil() as Fine).clamp(1, 64);
-            for part in 0..parts {
-                let ends = [part, part + 1].map(|k| a + (b - a) * k / parts);
-                let part = one_star(all, body, way, star, ends[0], ends[1])?;
-                got.light += part.light;
-                got.clear += part.clear;
-            }
-        }
-    }
-    Some(got)
-}
-
-/// One smooth stretch of one star.
-fn one_star(
-    all: &dyn Moments,
-    body: usize,
-    way: DVec3,
-    star: usize,
-    from: Fine,
-    to: Fine,
-) -> Option<Got> {
-    let (mut got, half, span) = (Got::default(), (to - from) as f64 * 0.5, long(to - from));
-    for (x, w) in GAUSS {
-        for x in [-x, x] {
-            // Inside, so a jump at either end belongs to one side.
-            let at = (from + (half * (1.0 + x)) as Fine).clamp(from, (to - 1).max(from));
-            let home = all.spot(body, at)?;
-            let up = home.turn * way;
-            let here = home.at.offset(up * home.radius)?;
-            let spot = all.spot(star, at)?;
-            let shine = spot.shine?;
-            let disk = Disk::new(spot.at.from(&here, f64::MAX)?, shine.radius)?;
-            let bare = seen(&disk, Some(up), &[]);
-            if bare == 0.0 {
+impl<'a> Look<'a> {
+    pub fn new(all: &'a dyn Moments, body: usize, from: Fine, to: Fine) -> Option<Self> {
+        let at = from + (to - from) / 2;
+        let middle = (0..all.count())
+            .map(|k| all.spot(k, at))
+            .collect::<Option<Vec<_>>>()?;
+        let fast = (0..all.count())
+            .map(|k| all.fastest(body, k, from, to))
+            .collect::<Option<Vec<_>>>()?;
+        let mut ends = vec![from, to];
+        all.bends(from, to, &mut ends);
+        ends.sort_unstable();
+        let mut grows = vec![0.0f64; middle.len()];
+        for (k, spot) in middle.iter().enumerate() {
+            if spot.shine.is_none() {
                 continue;
             }
-            let full = flux(shine.power, disk.far) * w * span * 0.5;
-            let covers = covers(all, &here, &[body, star], at)?;
-            got.clear += full * bare;
-            got.light += full * seen(&disk, Some(up), &covers);
+            // Between two of its rows a star's size is a line.
+            for w in ends.windows(2).filter(|w| w[1] - w[0] > 1) {
+                let (a, b) = (all.spot(k, w[0])?.radius, all.spot(k, w[1] - 1)?.radius);
+                grows[k] = grows[k].max((b - a).abs() / long(w[1] - 1 - w[0]));
+            }
         }
+        let turns = all.turns(body, from, to)?;
+        Some(Self {
+            all,
+            body,
+            from,
+            to,
+            swing: turns * middle[body].radius,
+            middle,
+            fast,
+            grows,
+            turns,
+        })
     }
-    Some(got)
+
+    fn here(&self, home: &Spot, way: DVec3) -> Option<(Place, DVec3)> {
+        let up = home.turn * way;
+        Some((home.at.offset(up * home.radius)?, up))
+    }
+
+    /// Radians by which the way to something and half its width may change
+    /// together in so many seconds, from where it is `far` now.
+    fn moves(&self, k: usize, radius: f64, far: f64, seconds: f64) -> f64 {
+        let fast = self.fast[k] + self.swing;
+        let (near, wide) = (far - fast * seconds, radius + self.grows[k] * seconds);
+        let clear = (near - wide) * (near + wide);
+        if near <= 0.0 || clear <= 0.0 {
+            return f64::INFINITY;
+        }
+        let edge = clear.sqrt();
+        seconds * (fast / near * (1.0 + wide / edge) + self.grows[k] / edge)
+    }
+
+    /// A star's edge meets the ground, or the edge of something before it.
+    fn course(&self, way: DVec3, star: usize) -> Option<Course> {
+        let mut breaks = Vec::new();
+        for edge in [-1.0, 1.0] {
+            let mut f = |at: Fine, seconds: f64| {
+                let (place, up) = self.here(&self.all.spot(self.body, at)?, way)?;
+                let spot = self.all.spot(star, at)?;
+                let sun = Disk::new(spot.at.from(&place, f64::MAX)?, spot.radius)?;
+                let high = libm::asin(sun.way.dot(up).clamp(-1.0, 1.0));
+                let moves = self.moves(star, spot.radius, sun.far, seconds);
+                Some((high + edge * sun.half(), moves + self.turns * seconds))
+            };
+            crossings(self.from, self.to, &mut f, &mut breaks)?;
+        }
+        let mut before = Vec::new();
+        let (place, _) = self.here(&self.middle[self.body], way)?;
+        let half = long((self.to - self.from) / 2 + 1);
+        let disk =
+            |spot: &Spot, place: &Place| Disk::new(spot.at.from(place, f64::MAX)?, spot.radius);
+        let sun = disk(&self.middle[star], &place)?;
+        let sun_moves = self.moves(star, self.middle[star].radius, sun.far, half);
+        for other in 0..self.all.count() {
+            if other == self.body || other == star {
+                continue;
+            }
+            // Most never come near it.
+            let spot = &self.middle[other];
+            let cover = disk(spot, &place)?;
+            let moves = self.moves(other, spot.radius, cover.far, half) + sun_moves;
+            if apart(sun.way, cover.way) - sun.half() - cover.half() > moves {
+                continue;
+            }
+            before.push(other);
+            for inner in [false, true] {
+                let mut f = |at: Fine, seconds: f64| {
+                    let (place, _) = self.here(&self.all.spot(self.body, at)?, way)?;
+                    let [s, o] = [star, other].map(|k| self.all.spot(k, at));
+                    let (s, o) = (s?, o?);
+                    let (sun, cover) = (disk(&s, &place)?, disk(&o, &place)?);
+                    let (a, b) = (sun.half(), cover.half());
+                    let reach = if inner { (a - b).abs() } else { a + b };
+                    let moves = self.moves(star, s.radius, sun.far, seconds)
+                        + self.moves(other, o.radius, cover.far, seconds);
+                    Some((apart(sun.way, cover.way) - reach, moves))
+                };
+                crossings(self.from, self.to, &mut f, &mut breaks)?;
+            }
+        }
+        self.all.bends(self.from, self.to, &mut breaks);
+        breaks.extend([self.from, self.to]);
+        breaks.sort_unstable();
+        breaks.dedup();
+        Some(Course { breaks, before })
+    }
+
+    pub fn stars(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.middle.len())
+            .filter(|star| *star != self.body && self.middle[*star].shine.is_some())
+    }
+
+    /// Moments at which something comes before a star or leaves it, as a
+    /// place on the body sees them.
+    pub fn touches(&self, way: DVec3) -> Option<Vec<Fine>> {
+        let mut out = Vec::new();
+        for star in self.stars() {
+            out.extend(self.course(way, star)?.breaks);
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
+    /// Light that arrives at a place, split wherever something begins or
+    /// ends, so no flash or eclipse falls between two looks.
+    pub fn arrives(&self, way: DVec3) -> Option<Got> {
+        let mut got = Got::default();
+        if self.to <= self.from {
+            return Some(got);
+        }
+        for star in self.stars() {
+            let course = self.course(way, star)?;
+            for pair in course.breaks.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                // Short enough that the sun's height is a smooth curve.
+                let parts = ((self.turns * long(b - a) / 0.5).ceil() as Fine).clamp(1, 64);
+                for part in 0..parts {
+                    let ends = [part, part + 1].map(|k| a + (b - a) * k / parts);
+                    let part = self.one_star(way, star, &course.before, ends[0], ends[1])?;
+                    got.light += part.light;
+                    got.clear += part.clear;
+                }
+            }
+        }
+        Some(got)
+    }
+
+    /// One smooth stretch of one star.
+    fn one_star(
+        &self,
+        way: DVec3,
+        star: usize,
+        before: &[usize],
+        from: Fine,
+        to: Fine,
+    ) -> Option<Got> {
+        let (mut got, half, span) = (Got::default(), (to - from) as f64 * 0.5, long(to - from));
+        for (x, w) in GAUSS {
+            for x in [-x, x] {
+                // Inside, so a jump at either end belongs to one side.
+                let at = (from + (half * (1.0 + x)) as Fine).clamp(from, (to - 1).max(from));
+                let (here, up) = self.here(&self.all.spot(self.body, at)?, way)?;
+                let spot = self.all.spot(star, at)?;
+                let shine = spot.shine?;
+                let disk = Disk::new(spot.at.from(&here, f64::MAX)?, shine.radius)?;
+                let bare = seen(&disk, Some(up), &[]);
+                if bare == 0.0 {
+                    continue;
+                }
+                let full = flux(shine.power, disk.far) * w * span * 0.5;
+                let covers = before
+                    .iter()
+                    .map(|k| {
+                        let spot = self.all.spot(*k, at)?;
+                        Disk::new(spot.at.from(&here, f64::MAX)?, spot.radius)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                got.clear += full * bare;
+                got.light += full * seen(&disk, Some(up), &covers);
+            }
+        }
+        Some(got)
+    }
 }
 
 #[cfg(test)]
@@ -506,6 +554,15 @@ mod tests {
                 );
             }
         }
+        // However many there are, and whichever comes first.
+        let mut many: Vec<Disk> = (0..9)
+            .map(|k| disk(-0.018 + 0.002 * f64::from(k), 0.019, 0.002, 9.0))
+            .collect();
+        many.push(disk(0.0, -0.01, 0.018, 9.0));
+        let (got, want) = (seen(&star, None, &many), count(&star, None, &many));
+        assert!((got - want).abs() < 2e-3, "{got} {want}");
+        many.rotate_right(1);
+        assert!((got - seen(&star, None, &many)).abs() < 1e-12);
         let near = disk(0.001, 0.0, 0.021_1, 9.0);
         assert_eq!(seen(&star, None, &[near]), 0.0);
     }
@@ -514,13 +571,14 @@ mod tests {
     fn a_dip_between_two_looks_is_found() {
         // Under nought for 30 steps in the middle of four million.
         let dip = 2_345_678 * PARTS;
-        let f = |at: Fine| Some((long(at - dip)).abs() - long(15 * PARTS));
+        let f = |at: Fine| (long(at - dip)).abs() - long(15 * PARTS);
         let mut out = Vec::new();
-        crossings(0, 4_000_000 * PARTS, 1.0, &mut { f }, &mut out).unwrap();
+        let mut both = |at, seconds| Some((f(at), seconds));
+        crossings(0, 4_000_000 * PARTS, &mut both, &mut out).unwrap();
         assert_eq!(out.len(), 2, "{out:?}");
         assert!((out[0] - (dip - 15 * PARTS)).abs() <= PARTS);
         assert!((out[1] - (dip + 15 * PARTS)).abs() <= PARTS);
         // Both ends are over nought, and so is the middle of them.
-        assert!(f(0).unwrap() > 0.0 && f(2_000_000 * PARTS).unwrap() > 0.0);
+        assert!(f(0) > 0.0 && f(2_000_000 * PARTS) > 0.0);
     }
 }

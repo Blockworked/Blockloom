@@ -423,3 +423,58 @@ fn a_collision_that_was_coming_is_called_off_by_a_push() {
     assert!(run.events().all(|e| matches!(e.what, What::Changed { .. })));
     assert!(run.health().unwrap().amiss.abs() < 1e-12);
 }
+
+#[test]
+fn a_plain_hit_is_never_called_too_close_to_tell() {
+    for (radius, speed) in [(1.0e3, 1.0), (1.0e6, 1.0), (1.0e6, 10.0), (6.4e6, 20.0)] {
+        let far = 2.0 * radius + speed * 100.0;
+        let mut run = run(system(vec![
+            ball("a", 1.0, radius, [0.0; 3], [0.0; 3]),
+            ball("b", 1.0, radius, [far, 0.0, 0.0], [-speed, 0.0, 0.0]),
+        ]));
+        run.go(i64::from(RATE) * 200, PLENTY);
+        let why = &run.halted().expect("they touch").why;
+        assert!(why.contains(" touch:"), "{radius} {speed}: {why}");
+    }
+}
+
+#[test]
+fn what_comes_in_late_follows_the_same_rules() {
+    let mut even = system(vec![ball("a", 1e20, 100.0, [0.0; 3], [0.0; 3])]);
+    even.solver = Solver::Even { seconds: 0.5 };
+    let mut run = run(even);
+    go(&mut run, 1.0);
+    let new = |id: &str| ball(id, 1.0, 1.0, [1.0e6, 0.0, 0.0], [0.0; 3]);
+    let tidal = Body {
+        tide: Some(Tide {
+            gives: 0.3,
+            late: 10.0,
+        }),
+        ..new("moon")
+    };
+    let add = |body: Body| Change::Add {
+        body: Box::new(body),
+    };
+    let why = run.command(&command(1, add(tidal))).unwrap_err();
+    assert!(why.contains("Tides need careful steps"), "{why}");
+    // Many may come and go: those that left take no room.
+    let mut number = 1;
+    for k in 0..200 {
+        number += 2;
+        let id = format!("n{k}");
+        run.command(&command(number, add(new(&id)))).unwrap();
+        run.command(&command(number + 1, Change::Remove { body: id }))
+            .unwrap();
+    }
+    assert_eq!(run.present().len(), 1);
+}
+
+#[test]
+fn being_asked_for_all_of_time_does_not_end_it() {
+    let mut run = run(system(vec![ball("a", 1e20, 100.0, [0.0; 3], [0.0; 3])]));
+    run.go(i64::MAX, 10);
+    assert!(run.halted().is_none());
+    let was = run.epoch().step;
+    run.go(1200, PLENTY);
+    assert_eq!(run.epoch().step, was + 1200);
+}

@@ -283,6 +283,13 @@ impl Curve {
         self.0.iter().rev().fold(DVec3::ZERO, |sum, c| sum * s + *c)
     }
 
+    /// How it goes at `s`, in metres for a whole step.
+    pub fn goes(&self, s: f64) -> DVec3 {
+        (1..self.0.len())
+            .rev()
+            .fold(DVec3::ZERO, |sum, k| sum * s + self.0[k] * k as f64)
+    }
+
     /// Never goes faster than this up to `s`, in metres for a whole step.
     pub fn fastest(&self, s: f64) -> f64 {
         let mut sum = 0.0;

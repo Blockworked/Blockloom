@@ -62,7 +62,8 @@ Time never skips. When a step asks for more than it can work out, time goes
 slower and the panel says how fast it got to. When two bodies meet, the system
 stands still at that moment, or the smaller one goes into the larger one,
 whichever you picked under **The whole system**. That second choice is an idea
-of a collision and no model of what rock does. Nobody can swallow a planet you
+of a collision and no model of what rock does: the heat of it is on the books
+and warms no climate, and a star that is swallowed shines no more. Nobody can swallow a planet you
 can stand on.
 
 A run goes on next time from where it was, in the same save slot. Change the

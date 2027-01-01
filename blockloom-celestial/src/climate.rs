@@ -4,7 +4,7 @@
 //! worked out with the ground that is there.
 
 use crate::doc::Climate;
-use crate::light::{Disk, Moments, covers, crossings, flux, gauss, seen};
+use crate::light::{Disk, Look, Moments, Spot, crossings, flux, gauss, seen};
 use crate::time::{Fine, PARTS, long};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -152,21 +152,33 @@ impl Stretch<'_> {
 /// What falls on each band of a body at one moment, watts a square metre of
 /// it. Something before a star takes its shadow out of the bands it lies on.
 pub fn falls(all: &dyn Moments, body: usize, bands: usize, at: Fine) -> Option<Vec<f64>> {
+    fall(all, &vec![true; all.count()], body, bands, at)
+}
+
+/// The same with only some looked at, where the others are known to be dark
+/// and to throw no shadow on it.
+fn fall(all: &dyn Moments, of: &[bool], body: usize, bands: usize, at: Fine) -> Option<Vec<f64>> {
+    let who: Vec<usize> = (0..of.len()).filter(|k| of[*k] && *k != body).collect();
     let home = all.spot(body, at)?;
+    let spots = (who.iter())
+        .map(|k| all.spot(*k, at))
+        .collect::<Option<Vec<_>>>()?;
     let mut out = vec![0.0; bands];
-    for star in 0..all.count() {
-        let spot = all.spot(star, at)?;
-        let Some(shine) = spot.shine.filter(|_| star != body) else {
+    for (star, spot) in spots.iter().enumerate() {
+        let Some(shine) = spot.shine else {
             continue;
         };
         let way = spot.at.from(&home.at, f64::MAX)?;
         let far = way.length();
         let (sun, light) = (way / far, flux(shine.power, far));
         let high = (home.turn.inverse() * sun).y.clamp(-1.0, 1.0);
-        for (band, out) in out.iter_mut().enumerate() {
-            *out += light * mean_over(band, bands, high);
+        let mut lit: Vec<f64> = (0..bands)
+            .map(|b| light * mean_over(b, bands, high))
+            .collect();
+        shadows(&home, &spots, star, light, &mut lit)?;
+        for (out, lit) in out.iter_mut().zip(lit) {
+            *out += lit;
         }
-        shadows(all, body, star, at, light, &mut out)?;
     }
     Some(out)
 }
@@ -203,29 +215,22 @@ fn mean_over(band: usize, bands: usize, high: f64) -> f64 {
     sum / (top - low)
 }
 
-/// Takes away what other bodies keep off this one. Looked at in the shadow
-/// and not on the ground, so a small one is never missed between two places.
-fn shadows(
-    all: &dyn Moments,
-    body: usize,
-    star: usize,
-    at: Fine,
-    light: f64,
-    out: &mut [f64],
-) -> Option<()> {
-    let (home, sun) = (all.spot(body, at)?, all.spot(star, at)?);
+/// Takes away what other bodies keep off this one. Looked at across whatever
+/// is smaller, the shadow or the body, so neither is missed between two looks.
+fn shadows(home: &Spot, spots: &[Spot], star: usize, light: f64, out: &mut [f64]) -> Option<()> {
+    let sun = &spots[star];
+    let clear = out.to_vec();
     let way = sun.at.from(&home.at, f64::MAX)?;
     let far = way.length();
     let to_sun = way / far;
-    let width = sun.shine.map_or(sun.radius, |s| s.radius);
+    let width = sun.radius;
     let (x, y) = to_sun.any_orthonormal_pair();
     let back = home.turn.inverse();
-    let mut before: Vec<usize> = Vec::new();
-    for other in 0..all.count() {
-        if other == body || other == star {
+    let mut before: Vec<&Spot> = Vec::new();
+    for (other, moon) in spots.iter().enumerate() {
+        if other == star {
             continue;
         }
-        let moon = all.spot(other, at)?;
         let off = moon.at.from(&home.at, f64::MAX)?;
         let along = off.dot(to_sun);
         if along <= 0.0 || along >= far {
@@ -240,116 +245,194 @@ fn shadows(
         if middle.length() >= reach + home.radius {
             continue;
         }
-        const RINGS: usize = 8;
-        const ROUND: usize = 24;
-        for ring in 0..RINGS {
-            // Rings of one area each.
-            let r = reach * ((ring as f64 + 0.5) / RINGS as f64).sqrt();
-            for k in 0..ROUND {
-                let angle = (k as f64 + 0.5 * (ring % 2) as f64) / ROUND as f64 * 2.0 * PI;
-                let q = middle + (x * libm::cos(angle) + y * libm::sin(angle)) * r;
-                let deep = home.radius * home.radius - q.length_squared();
-                if deep <= 0.0 {
-                    continue;
+        // What it takes of the light at a place on the ground.
+        let lost = |spot: DVec3| -> Option<f64> {
+            let here = home.at.offset(spot)?;
+            let disk = Disk::new(sun.at.from(&here, f64::MAX)?, width)?;
+            let mut covers = (before.iter().copied().chain([moon]))
+                .map(|k| Disk::new(k.at.from(&here, f64::MAX)?, k.radius))
+                .collect::<Option<Vec<_>>>()?;
+            let left = seen(&disk, None, &covers);
+            covers.pop();
+            Some((seen(&disk, None, &covers) - left).max(0.0))
+        };
+        let bands = out.len();
+        if reach > home.radius {
+            // Over each band by itself, so one that is all dark gets nothing.
+            let rows = 12usize.div_ceil(bands).max(4);
+            const ROUND: usize = 32;
+            for (band, out) in out.iter_mut().enumerate() {
+                let (mut dark, mut whole) = (0.0, 0.0);
+                for row in 0..rows {
+                    let up = (row as f64 + 0.5) / rows as f64;
+                    let north = (band as f64 + up) / bands as f64 * 2.0 - 1.0;
+                    let round = ((1.0 - north) * (1.0 + north)).max(0.0).sqrt();
+                    // No two rows look along the same lines.
+                    let turned = ((band * rows + row) as f64 * 0.618_034).fract();
+                    for k in 0..ROUND {
+                        let angle = (k as f64 + turned) / ROUND as f64 * 2.0 * PI;
+                        let spot =
+                            DVec3::new(round * libm::cos(angle), north, round * libm::sin(angle));
+                        let spot = home.turn * spot;
+                        let high = spot.dot(to_sun);
+                        if high > 0.0 {
+                            whole += high;
+                            dark += high * lost(spot * home.radius)?;
+                        }
+                    }
                 }
-                let spot = q + to_sun * deep.sqrt();
-                let here = home.at.offset(spot)?;
-                let disk = Disk::new(sun.at.from(&here, f64::MAX)?, width)?;
-                let mut hide = before.clone();
-                let share = |which: &[usize]| -> Option<f64> {
-                    let skip: Vec<usize> =
-                        (0..all.count()).filter(|k| !which.contains(k)).collect();
-                    Some(seen(&disk, None, &covers(all, &here, &skip, at)?))
-                };
-                let was = if before.is_empty() {
-                    1.0
-                } else {
-                    share(&hide)?
-                };
-                hide.push(other);
-                let lost = was - share(&hide)?;
-                if lost > 0.0 {
+                if whole > 0.0 {
+                    *out = (*out - clear[band] * dark / whole).max(0.0);
+                }
+            }
+        } else {
+            const RINGS: usize = 8;
+            const ROUND: usize = 24;
+            for ring in 0..RINGS {
+                // Rings of one area each.
+                let r = reach * ((ring as f64 + 0.5) / RINGS as f64).sqrt();
+                for k in 0..ROUND {
+                    let angle = (k as f64 + 0.5 * (ring % 2) as f64) / ROUND as f64 * 2.0 * PI;
+                    let q = middle + (x * libm::cos(angle) + y * libm::sin(angle)) * r;
+                    let deep = home.radius * home.radius - q.length_squared();
+                    if deep <= 0.0 {
+                        continue;
+                    }
+                    let spot = q + to_sun * deep.sqrt();
+                    let lost = lost(spot)?;
                     let area = PI * reach * reach / (RINGS * ROUND) as f64;
-                    let band = 4.0 * PI * home.radius * home.radius / out.len() as f64;
+                    let band = 4.0 * PI * home.radius * home.radius / bands as f64;
                     let north = (back * (spot / home.radius)).y;
-                    let k = ((north + 1.0) * 0.5 * out.len() as f64) as usize;
-                    let k = k.min(out.len() - 1);
+                    let k = ((north + 1.0) * 0.5 * bands as f64) as usize;
+                    let k = k.min(bands - 1);
                     out[k] = (out[k] - light * lost * area / band).max(0.0);
                 }
             }
         }
-        before.push(other);
+        before.push(moon);
     }
     Some(())
 }
 
-/// Moments at which a shadow comes onto a body or leaves it.
-fn touched(all: &dyn Moments, body: usize, from: Fine, to: Fine) -> Option<Vec<Fine>> {
-    let mut out = vec![from, to];
+/// Moments at which a shadow comes onto a body or leaves it, and who may
+/// throw one.
+type Shades = (Vec<Fine>, Vec<[usize; 2]>);
+
+fn touched(look: &Look) -> Option<Shades> {
+    let (all, body, from, to) = (look.all, look.body, look.from, look.to);
+    let (mut out, mut by) = (vec![from, to], Vec::new());
     all.bends(from, to, &mut out);
-    for star in 0..all.count() {
-        if star == body || all.spot(star, from)?.shine.is_none() {
-            continue;
-        }
-        for other in 0..all.count() {
+    let half = long((to - from) / 2 + 1);
+    for star in look.stars() {
+        for other in 0..look.middle.len() {
             if other == body || other == star {
                 continue;
             }
-            let fast = all.fastest(body, other, from, to)? + all.fastest(body, star, from, to)?;
-            let mut f = |at: Fine| {
-                let (home, sun, moon) = (
-                    all.spot(body, at)?,
-                    all.spot(star, at)?,
-                    all.spot(other, at)?,
-                );
-                let way = sun.at.from(&home.at, f64::MAX)?;
-                let off = moon.at.from(&home.at, f64::MAX)?;
-                let width = sun.shine.map_or(sun.radius, |s| s.radius);
-                // How far it is from the line that touches both, on the
-                // moon's side. Lengths, so it changes no faster than they go.
-                let far = way.length();
-                let along = off.dot(way) / far;
-                let side = (off - way * (along / far)).length();
-                let share = (along / far).clamp(0.0, 1.0);
-                let reach = home.radius * (1.0 - share) + width * share + moon.radius;
-                Some(side - reach + (-along).max(0.0))
+            let moves = |past: f64, seconds: f64| {
+                let fast = look.fast[other] + look.fast[star];
+                (fast * 4.0 * past.max(1.0) + look.grows[star]) * seconds
             };
-            crossings(from, to, fast * 4.0, &mut f, &mut out)?;
+            // Most never throw one.
+            let m = &look.middle;
+            let (gap, past) = gap(&m[body], &m[star], &m[other])?;
+            if gap > moves(past, half) {
+                continue;
+            }
+            by.push([star, other]);
+            let mut f = |at: Fine, seconds: f64| {
+                let (gap, past) = gap_at(all, body, star, other, at)?;
+                Some((gap, moves(past, seconds)))
+            };
+            crossings(from, to, &mut f, &mut out)?;
         }
     }
     out.sort_unstable();
     out.dedup();
-    Some(out)
+    Some((out, by))
+}
+
+/// Metres from a body to the shadow another throws by a star, under 0 when
+/// it lies on it. The second is how far off the other is, as a share of the
+/// way to the star.
+fn gap(home: &Spot, sun: &Spot, moon: &Spot) -> Option<(f64, f64)> {
+    let way = sun.at.from(&home.at, f64::MAX)?;
+    let off = moon.at.from(&home.at, f64::MAX)?;
+    // How far it is from the line that touches both, on the moon's side.
+    // Lengths, so it changes no faster than they go.
+    let far = way.length();
+    let along = off.dot(way) / far;
+    let side = (off - way * (along / far)).length();
+    let share = (along / far).clamp(0.0, 1.0);
+    let reach = home.radius * (1.0 - share) + sun.radius * share + moon.radius;
+    Some((side - reach + (-along).max(0.0), off.length() / far))
+}
+
+fn gap_at(
+    all: &dyn Moments,
+    body: usize,
+    star: usize,
+    other: usize,
+    at: Fine,
+) -> Option<(f64, f64)> {
+    gap(
+        &all.spot(body, at)?,
+        &all.spot(star, at)?,
+        &all.spot(other, at)?,
+    )
 }
 
 /// Takes a climate from one moment to another. `tide` is watts that warm the
-/// whole body. Gives how often its ground changed, and the work it was.
+/// whole body. Gives how often its ground changed, and how many bands it
+/// worked out the light of a star for.
 pub fn go_on(
     climate: &Climate,
     state: &mut State,
-    all: &dyn Moments,
-    body: usize,
+    look: &Look,
     tide: &dyn Fn(Fine, Fine) -> f64,
-    from: Fine,
-    to: Fine,
 ) -> Option<(u32, u64)> {
-    let (mut changed, mut work) = (0, 0);
+    let (all, body, from) = (look.all, look.body, look.from);
+    let (mut changed, mut lit) = (0, 0);
+    let stars = look.stars().count() as u64;
     let n = climate.bands as usize;
     let area = {
         let r = all.spot(body, from)?.radius;
         4.0 * PI * r * r
     };
-    for pair in touched(all, body, from, to)?.windows(2) {
+    let (moments, by) = touched(look)?;
+    let mut of = vec![false; look.middle.len()];
+    let pairs = by.iter().flatten().copied();
+    look.stars().chain(pairs).for_each(|k| of[k] = true);
+    // Radians a second by which the light's way may change over the body.
+    let slide = (look.stars())
+        .map(|star| {
+            let far = look.middle[star].at.from(&look.middle[body].at, f64::MAX)?;
+            Some(look.fast[star] / far.length())
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let slide = slide.into_iter().fold(0.0, f64::max);
+    for pair in moments.windows(2) {
         let (mut at, end) = (pair[0], pair[1]);
+        // No longer than in which a shadow goes some way over the body.
+        let mut looks = Fine::MAX;
+        for [star, other] in &by {
+            let middle = at + (end - at) / 2;
+            let (gap, past) = gap_at(all, body, *star, *other, middle)?;
+            if gap < 0.0 {
+                let size = all.spot(body, middle)?.radius + all.spot(*other, middle)?.radius;
+                let fast = look.fast[*other] + look.fast[*star] * past.min(1.0);
+                let long = size / fast.max(1e-9) / 12.0;
+                looks = looks.min(crate::time::floor(long.min(1e9))?.max(PARTS));
+            }
+        }
         while at < end {
             // No longer than in which the star wanders far over the body.
-            let most = crate::time::floor(0.1 / slide(all, body, at, end)?.max(1e-12))?;
-            let stop = end.min(at.saturating_add(most.max(PARTS)));
-            work += 3 * (n * all.count()) as u64;
+            let most = crate::time::floor(0.1 / slide.max(1e-12))?;
+            let stop = end.min(at.saturating_add(most.max(PARTS).min(looks)));
+            lit += 3 * n as u64 * stars;
             let last = (stop - 1).max(at);
             let light = [at, at + (stop - at) / 2, last]
                 .into_iter()
-                .map(|t| falls(all, body, n, t))
+                .map(|t| fall(all, &of, body, n, t))
                 .collect::<Option<Vec<_>>>()?;
             let inside = tide(at, stop) / area / long(stop - at);
             let (next, flips) = one(climate, state, &light, inside, at, stop);
@@ -357,21 +440,7 @@ pub fn go_on(
             at = next;
         }
     }
-    Some((changed, work))
-}
-
-/// Radians a second by which the light's direction may change over a body.
-fn slide(all: &dyn Moments, body: usize, from: Fine, to: Fine) -> Option<f64> {
-    let mut most = 0.0f64;
-    for star in 0..all.count() {
-        let spot = all.spot(star, from)?;
-        if star == body || spot.shine.is_none() {
-            continue;
-        }
-        let far = spot.at.from(&all.spot(body, from)?.at, f64::MAX)?.length();
-        most = most.max(all.fastest(body, star, from, to)? / far);
-    }
-    Some(most)
+    Some((changed, lit))
 }
 
 /// Up to the end, or to the first moment at which some ground changes.

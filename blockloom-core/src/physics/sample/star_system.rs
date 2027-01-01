@@ -226,8 +226,8 @@ fn fly() -> Vec<K> {
     // Down is towards whoever's ground is nearer.
     run.push(K::IfElse {
         condition: more(var("red over"), var("sea over")),
-        then_body: body(nearest("sea")),
-        else_body: body(nearest("red")),
+        then_body: body(nearest("sea", "Seabright")),
+        else_body: body(nearest("red", "Ember")),
     });
     // Near the ground it goes slowly by itself.
     run.push(set("pace", add(num(3.0), mul(var("over"), num(0.28)))));
@@ -316,19 +316,19 @@ fn fly() -> Vec<K> {
     run
 }
 
-fn nearest(name: &str) -> Vec<K> {
+fn nearest(name: &str, scene: &str) -> Vec<K> {
     let mut all: Vec<K> = (AXES.iter())
         .map(|axis| {
             let way = div(var(&format!("{name} {axis}")), var(&format!("{name} far")));
             set(&format!("down {axis}"), way)
         })
         .collect();
-    all.push(set("over", read("planet_height", &["myself"])));
     // Out of reach of the scene's own ground only the sky knows.
-    all.push(when(
-        more(var("over"), var(&format!("{name} over"))),
-        vec![set("over", var(&format!("{name} over")))],
-    ));
+    all.push(K::IfElse {
+        condition: op(Op::Eq, vec![var("scene"), Value::text(scene)]),
+        then_body: body(vec![set("over", read("planet_height", &["myself"]))]),
+        else_body: body(vec![set("over", var(&format!("{name} over")))]),
+    });
     all
 }
 

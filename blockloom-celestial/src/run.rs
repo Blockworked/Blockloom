@@ -2,23 +2,24 @@
 //!
 //! The solver works ahead in steps of its own. The clock follows over what
 //! is worked out and never jumps over anything. Light and climate are
-//! settled one beat at a time, on a grid of the clock that has nothing to do
+//! settled some seconds at a time, on a grid of the clock that has nothing to do
 //! with frames or with how fast time goes. Looking moves nothing.
 
 use crate::climate::{self, State, way};
 use crate::doc::{Body, Start, System, Touch};
 use crate::field::{Energy, Matter};
-use crate::light::{self, Got, Moments, Spot};
+use crate::light::{self, Got, Look, Moments, Spot};
 use crate::meet::{self, Apart, Merged};
 use crate::orbit;
 use crate::path::{Front, Path, energy, momentum};
 use crate::solve::{self, Stuck, Work};
-use crate::star::{Course, Turn};
+use crate::star::{Course, Shine, Turn};
 use crate::time::{self, Fine, PARTS, RATE, fine, long};
 use blockloom_planet::motion::{Answer, Epoch, Mover, Sample};
 use blockloom_planet::place::Place;
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
@@ -28,9 +29,18 @@ pub const BEATS: usize = 256;
 const EVENTS: usize = 128;
 /// Answers kept for commands that come again, for each who asks.
 const ANSWERS: usize = 64;
-/// Work of settling one post or climate over one stretch, next to one pair
-/// of bodies in the solver.
-const LIGHT_WORK: Work = 400;
+/// Work of asking where one body is for light, next to one pair of bodies in
+/// the solver.
+const LOOK_WORK: Work = 16;
+/// And of the light of one star on one band of a climate.
+const BAND_WORK: Work = 100;
+/// Steps of the clock that light is worked out for at once, at most. A long
+/// beat is taken in this many, or in 64 parts.
+const AT_ONCE: i64 = 10 * RATE as i64;
+/// The last step a clock can show.
+const LAST: i64 = Fine::MAX / PARTS - 1;
+/// Bodies that may come and go in one run, each of which is remembered.
+const MOST_EVER: usize = 1024;
 /// Work that going on from a save may take.
 const AGAIN: Work = 4_000_000_000;
 /// Seconds back that can still be asked for.
@@ -43,6 +53,23 @@ pub struct Entry {
     /// When it came into the run, from which its age counts.
     pub since: Fine,
     pub course: Option<Arc<Course>>,
+    /// The size its course begins with. A star that swallowed something is
+    /// as many times its course as it is larger than this.
+    pub first: f64,
+}
+
+impl Entry {
+    /// What it is made of with the size it has at a moment, or just before.
+    fn sized(&self, m: &Matter, at: Fine, before: bool) -> Matter {
+        let shine = self.course.as_ref().and_then(|c| {
+            let now = if before { c.until(at) } else { c.at(at) };
+            now.or_else(|| c.until(at))
+        });
+        Matter {
+            radius: shine.map_or(m.radius, |s| m.radius / self.first * s.radius),
+            ..*m
+        }
+    }
 }
 
 /// One step of the solver as far as it holds, and who was in it.
@@ -234,6 +261,48 @@ pub struct Run {
     pub(crate) books: Books,
     steps: u64,
     work: Work,
+    /// Light that one tick had no time to finish.
+    begun: Option<Box<Settling>>,
+}
+
+/// Light and climates on their way to a moment. Nobody sees any of it until
+/// all of it is there.
+#[derive(Debug, Clone)]
+struct Settling {
+    to: Fine,
+    /// Everything is done up to here, and beyond it so many posts and
+    /// climates.
+    from: Fine,
+    done: usize,
+    open: Vec<Got>,
+    climates: BTreeMap<usize, State>,
+    ice: Vec<Event>,
+}
+
+/// What is the same for everything on a body over a stretch, made once.
+fn look_of<'a, 'b>(
+    all: &'b mut Vec<Look<'a>>,
+    view: &'a View,
+    body: usize,
+    [from, to]: [Fine; 2],
+) -> Option<&'b Look<'a>> {
+    let known = all.iter().position(|l| l.body == body);
+    let k = match known {
+        Some(k) => k,
+        None => {
+            all.push(Look::new(view, body, from, to)?);
+            all.len() - 1
+        }
+    };
+    Some(&all[k])
+}
+
+/// The next moment after one that light is settled up to, in clock steps.
+fn next_mark(settled: Fine, beat: i64) -> i64 {
+    let begun = settled.div_euclid(beat * PARTS) * beat;
+    let part = AT_ONCE.max((beat + 63) / 64);
+    let gone = (settled - begun * PARTS).div_euclid(part * PARTS) + 1;
+    begun + (gone * part).min(beat)
 }
 
 /// The steps in one beat, at least one.
@@ -252,7 +321,7 @@ impl Run {
         let entries = (system.bodies.iter())
             .map(|b| entry(b, 0))
             .collect::<Result<Vec<_>, _>>()?;
-        let matter: Vec<Matter> = system.bodies.iter().map(orbit::matter).collect();
+        let matter: Vec<Matter> = entries.iter().map(matter_of).collect();
         let first = energy(&matter, &front).all();
         let climates = (system.bodies.iter().enumerate())
             .filter_map(|(k, b)| Some((k, State::new(b.climate.as_ref()?))))
@@ -283,6 +352,7 @@ impl Run {
             },
             steps: 0,
             work: 0,
+            begun: None,
             system,
         })
     }
@@ -392,20 +462,14 @@ impl Run {
         let (was, before) = (self.clock, self.work);
         let wanted = steps.max(0);
         let stop = before.saturating_add(cap.max(1));
-        let Some((target, end)) =
-            (self.clock.checked_add(wanted)).and_then(|t| Some((t, fine(t)?)))
-        else {
+        let target = self.clock.saturating_add(wanted).min(LAST);
+        if self.clock >= LAST {
             self.halt.get_or_insert(Halt {
                 at: self.clock * PARTS,
                 why: "its clock is at its end: start it over".into(),
             });
-            return Went {
-                steps: 0,
-                wanted,
-                work: 0,
-            };
-        };
-        self.ahead(end, stop);
+        }
+        self.ahead(target * PARTS, stop);
         let known = match &self.halt {
             Some(halt) => halt.at,
             None => self.front.at,
@@ -413,7 +477,7 @@ impl Run {
         let mut reach = target.min(known.div_euclid(PARTS)).max(self.clock);
         let beat = beat_of(&self.system);
         loop {
-            let next = (self.settled.div_euclid(beat * PARTS) + 1) * beat;
+            let next = next_mark(self.settled, beat);
             if next > reach {
                 break;
             }
@@ -424,15 +488,25 @@ impl Run {
                 reach = next - 1;
                 break;
             }
-            if let Err(why) = self.settle(next * PARTS) {
-                self.halt = Some(Halt {
-                    at: self.settled,
-                    why,
-                });
-                reach = reach.min(self.settled.div_euclid(PARTS)).max(self.clock);
-                break;
+            match self.settle(next * PARTS, stop) {
+                Ok(true) => {}
+                // The clock stands just before it until it is all there.
+                Ok(false) => {
+                    reach = (next - 1).max(self.clock);
+                    break;
+                }
+                Err(why) => {
+                    self.halt = Some(Halt {
+                        at: self.settled,
+                        why,
+                    });
+                    reach = reach.min(self.settled.div_euclid(PARTS)).max(self.clock);
+                    break;
+                }
             }
-            self.close_beat(next / beat);
+            if next % beat == 0 {
+                self.close_beat(next / beat);
+            }
         }
         self.clock = reach.max(self.clock);
         self.prune();
@@ -520,10 +594,9 @@ impl Run {
         self.steps += 1;
         self.work += work;
         let radii: Vec<[f64; 2]> = (self.who.iter().zip(self.matter.iter()))
-            .map(|(k, m)| match &self.entries[*k].course {
-                Some(course) => [course.at(now), course.until(path.to)]
-                    .map(|s| s.map_or(m.radius, |s| s.radius)),
-                None => [m.radius; 2],
+            .map(|(k, m)| {
+                let entry = &self.entries[*k];
+                [(now, false), (path.to, true)].map(|(at, b)| entry.sized(m, at, b).radius)
             })
             .collect();
         let found = path
@@ -641,13 +714,29 @@ impl Run {
             );
             return self.halt(at, why);
         }
-        match meet::merge(&self.matter, &self.front, which, &ids, &grounded, *sure) {
-            Ok((matter, front, merged)) => {
+        // As large as they are right now, which for a star may not be the size
+        // it began with.
+        let mut sized = (*self.matter).clone();
+        for k in which {
+            sized[*k] = self.entries[self.who[*k]].sized(&sized[*k], at, true);
+        }
+        match meet::merge(&sized, &self.front, which, &ids, &grounded, *sure) {
+            Ok((mut matter, front, merged)) => {
                 self.books.merged += merged.moved - merged.inside;
                 let who = (self.who.iter().zip(&ids))
                     .filter(|(_, id)| !merged.gone.contains(id))
                     .map(|(k, _)| *k)
                     .collect();
+                let who: Vec<usize> = who;
+                let left = (who.iter())
+                    .position(|k| self.entries[*k].body.id == merged.into)
+                    .expect("one of them is left");
+                let entry = &self.entries[who[left]];
+                let one = Matter {
+                    radius: 1.0,
+                    ..matter[left]
+                };
+                matter[left].radius /= entry.sized(&one, at, true).radius;
                 self.who = Arc::new(who);
                 self.matter = Arc::new(matter);
                 self.front = Arc::new(front);
@@ -672,65 +761,85 @@ impl Run {
     }
 
     /// Light and climate from where they are worked out to `to`, which the
-    /// solver has to be past. Nothing is kept of it unless all of it went
-    /// well.
-    fn settle(&mut self, to: Fine) -> Result<(), String> {
+    /// solver has to be past. False when `stop` came first: the next call
+    /// goes on with it. Nothing shows of it unless all of it went well.
+    fn settle(&mut self, to: Fine, stop: Work) -> Result<bool, String> {
         if to <= self.settled {
-            return Ok(());
+            return Ok(true);
         }
-        let busy = !self.system.posts.is_empty() || !self.climates.is_empty();
-        if !busy {
+        if self.system.posts.is_empty() && self.climates.is_empty() {
             self.settled = to;
-            return Ok(());
+            return Ok(true);
         }
-        let (mut open, mut climates) = (self.open.clone(), self.climates.clone());
-        let (mut from, mut work, mut ice) = (self.settled, 0, Vec::new());
-        while from < to {
-            let view = View::new(&self.paths, &self.entries, from, to)
-                .ok_or("its light can't be worked out for this moment: start it over")?;
-            let end = to.min(view.end);
-            let lost =
-                || "its light can't be worked out for this moment: start it over".to_string();
-            let here = |id: &str| (view.who.iter()).position(|k| self.entries[*k].body.id == id);
-            for (post, open) in self.system.posts.iter().zip(&mut open) {
-                let Some(body) = here(&post.body) else {
-                    continue;
-                };
-                let got = light::arrives(&view, body, way(post.at), from, end).ok_or_else(lost)?;
-                open.light += got.light;
-                open.clear += got.clear;
-                work += LIGHT_WORK * view.count() as u64;
-            }
-            for (k, state) in &mut climates {
-                let Some(body) = view.who.iter().position(|w| w == k) else {
-                    continue;
-                };
-                let about = &self.entries[*k].body;
-                let climate = about.climate.as_ref().expect("only those have one");
-                let tide = |a, b| view.warmed(body, a, b);
-                let (changed, cost) = climate::go_on(climate, state, &view, body, &tide, from, end)
-                    .ok_or_else(lost)?;
-                work += LIGHT_WORK + cost;
-                if changed > 0 {
-                    ice.push(Event {
-                        at: end,
-                        what: What::Ice {
-                            body: about.id.clone(),
-                            bands: changed,
-                        },
-                    });
+        let begun = self.begun.take().filter(|b| b.to == to);
+        let mut s = begun.unwrap_or_else(|| {
+            Box::new(Settling {
+                to,
+                from: self.settled,
+                done: 0,
+                open: self.open.clone(),
+                climates: self.climates.clone(),
+                ice: Vec::new(),
+            })
+        });
+        let lost = || "its light can't be worked out for this moment: start it over".to_string();
+        let (posts, warm) = (
+            self.system.posts.len(),
+            self.climates.keys().copied().collect::<Vec<_>>(),
+        );
+        while s.from < to {
+            let view = View::new(&self.paths, &self.entries, s.from, to).ok_or_else(lost)?;
+            let (from, end) = (s.from, to.min(view.end));
+            let mut looks = Vec::new();
+            while s.done < posts + warm.len() {
+                let before = view.looks.get();
+                let mut lit = 0;
+                if let Some(post) = self.system.posts.get(s.done) {
+                    if let Some(body) = view.index(&post.body) {
+                        let look =
+                            look_of(&mut looks, &view, body, [from, end]).ok_or_else(lost)?;
+                        let got = look.arrives(way(post.at)).ok_or_else(lost)?;
+                        s.open[s.done].light += got.light;
+                        s.open[s.done].clear += got.clear;
+                    }
+                } else {
+                    let k = warm[s.done - posts];
+                    if let Some(body) = view.who.iter().position(|w| *w == k) {
+                        let about = &self.entries[k].body;
+                        let climate = about.climate.as_ref().expect("only those have one");
+                        let tide = |a, b| view.warmed(body, a, b);
+                        let look =
+                            look_of(&mut looks, &view, body, [from, end]).ok_or_else(lost)?;
+                        let state = s.climates.get_mut(&k).expect("the same ones");
+                        let (bands, cost) =
+                            climate::go_on(climate, state, look, &tide).ok_or_else(lost)?;
+                        lit = cost;
+                        if bands > 0 {
+                            let body = about.id.clone();
+                            s.ice.push(Event {
+                                at: end,
+                                what: What::Ice { body, bands },
+                            });
+                        }
+                    }
+                }
+                s.done += 1;
+                self.work += (view.looks.get() - before) * LOOK_WORK + lit * BAND_WORK;
+                let all = end == to && s.done == posts + warm.len();
+                if self.work >= stop && !all {
+                    self.begun = Some(s);
+                    return Ok(false);
                 }
             }
-            from = end;
+            (s.from, s.done) = (end, 0);
         }
-        (self.open, self.climates, self.settled) = (open, climates, to);
-        self.work += work;
-        for event in ice {
+        (self.open, self.climates, self.settled) = (s.open, s.climates, to);
+        for event in s.ice {
             let after = self.events.iter().rposition(|e| e.at <= event.at);
             self.events.insert(after.map_or(0, |k| k + 1), event);
         }
         trim(&mut self.events, EVENTS);
-        Ok(())
+        Ok(true)
     }
 
     fn close_beat(&mut self, number: i64) {
@@ -739,9 +848,14 @@ impl Run {
             posts: BTreeMap::new(),
             warm: BTreeMap::new(),
         };
+        let there = match self.stretch(self.settled) {
+            Some(s) if self.settled != self.front.at => s.who.clone(),
+            _ => self.who.clone(),
+        };
         for (post, open) in self.system.posts.iter().zip(&mut self.open) {
             beat.posts.insert(post.id.clone(), std::mem::take(open));
-            let k = self.entries.iter().position(|e| e.body.id == post.body);
+            // Nothing is warm where its body is gone.
+            let k = (there.iter().copied()).find(|k| self.entries[*k].body.id == post.body);
             if let Some(state) = k.and_then(|k| self.climates.get(&k)) {
                 (beat.warm).insert(post.id.clone(), climate::warm_at(state, post.at[0]));
             }
@@ -842,7 +956,7 @@ impl Run {
             _ => (&self.who, &self.matter),
         };
         (who.iter().zip(matter.iter()))
-            .map(|(k, m)| (&self.entries[*k], *m))
+            .map(|(k, m)| (&self.entries[*k], self.entries[*k].sized(m, at, false)))
             .collect()
     }
 
@@ -942,7 +1056,7 @@ impl Run {
             return Err("this moment isn't worked out: try again".into());
         }
         // Light up to now came from how things were.
-        self.settle(at)?;
+        self.settle(at, Work::MAX)?;
         let (front, matter, who) = self
             .front_now()
             .ok_or("this moment isn't worked out: try again")?;
@@ -1006,17 +1120,20 @@ impl Run {
                         body.id
                     ));
                 }
-                if self.entries.len() >= crate::check::MOST_BODIES {
+                if who.len() >= crate::check::MOST_BODIES {
+                    return Err(format!("{} bodies is the most: take one out", who.len()));
+                }
+                if self.entries.len() >= MOST_EVER {
                     return Err(format!(
-                        "{} bodies is the most: take one out",
-                        self.entries.len()
+                        "{MOST_EVER} bodies have come and gone, and it remembers no more: start it over"
                     ));
                 }
                 let (here, speed) = self.newcomer(body, &front, &matter, &who)?;
                 let (turn, spin) = orbit::turning(&body.spin);
                 for (k, other) in front.places.iter().enumerate() {
                     let far = here.from(other, f64::MAX).map_or(0.0, |v| v.length());
-                    if far <= matter[k].radius + body.radius {
+                    let other = self.entries[who[k]].sized(&matter[k], at, false);
+                    if far <= other.radius + body.radius {
                         return Err(format!(
                             "{} would start inside {}: put it elsewhere",
                             body.name, self.entries[who[k]].body.name
@@ -1029,12 +1146,13 @@ impl Run {
                 front.extra.extend(spin.to_array());
                 front.extra.push(0.0);
                 front.turns.push(turn);
-                matter.push(orbit::matter(body));
+                let new = entry(body, at)?;
+                matter.push(matter_of(&new));
                 who.push(self.entries.len());
                 if let Some(climate) = &body.climate {
                     (self.climates).insert(self.entries.len(), State::new(climate));
                 }
-                self.entries.push(entry(body, at)?);
+                self.entries.push(new);
             }
             Change::Remove { body } => {
                 let k = place(body)?;
@@ -1081,6 +1199,7 @@ impl Run {
         (self.matter, self.who) = (Arc::new(matter), Arc::new(who));
         self.halt = None;
         self.generation += 1;
+        self.begun = None;
         // Something can be asked for at once, before the next step.
         self.ahead(at + 1, self.work.saturating_add(1));
         Ok(())
@@ -1099,6 +1218,7 @@ impl Run {
                 start: Start::default(),
                 ..body.clone()
             }],
+            solver: self.system.solver,
             ..System::default()
         };
         if let Some(why) = crate::check::stops(&lone) {
@@ -1133,13 +1253,26 @@ impl Run {
 }
 
 pub(crate) fn entry(body: &Body, since: Fine) -> Result<Entry, String> {
+    let course = match &body.star {
+        Some(star) => Some(Arc::new(Course::new(body, star, since)?)),
+        None => None,
+    };
+    let first = (course.as_ref())
+        .and_then(|c| c.at(since))
+        .map_or(body.radius, |s| s.radius);
     Ok(Entry {
-        course: match &body.star {
-            Some(star) => Some(Arc::new(Course::new(body, star, since)?)),
-            None => None,
-        },
+        course,
         body: body.clone(),
         since,
+        first,
+    })
+}
+
+/// What a body is made of as it comes in, as large as its course says.
+fn matter_of(entry: &Entry) -> Matter {
+    orbit::matter(&Body {
+        radius: entry.first,
+        ..entry.body.clone()
     })
 }
 
@@ -1173,6 +1306,8 @@ pub struct View<'a> {
     matter: Arc<Vec<Matter>>,
     /// It holds up to here.
     pub end: Fine,
+    /// How often it was asked for anything.
+    looks: Cell<u64>,
 }
 
 impl<'a> View<'a> {
@@ -1202,6 +1337,7 @@ impl<'a> View<'a> {
             entries,
             who: start.who.clone(),
             matter: start.matter.clone(),
+            looks: Cell::new(0),
         })
     }
 
@@ -1221,7 +1357,8 @@ impl<'a> View<'a> {
     }
 
     fn over(&self, from: Fine, to: Fine) -> impl Iterator<Item = &&'a Stretch> {
-        (self.paths.iter()).filter(move |s| s.path.start.at < to && s.until > from)
+        let first = self.paths.partition_point(|s| s.until <= from);
+        (self.paths[first..].iter()).take_while(move |s| s.path.start.at < to)
     }
 
     pub fn index(&self, id: &str) -> Option<usize> {
@@ -1239,23 +1376,32 @@ impl Moments for View<'_> {
     }
 
     fn spot(&self, body: usize, at: Fine) -> Option<Spot> {
+        self.looks.set(self.looks.get() + 1);
         let path = self.path(at)?;
         let s = path.share(at);
-        let shine = match &self.entries[self.who[body]].course {
-            Some(course) => Some(course.at(at).or_else(|| course.until(at))?),
+        let entry = &self.entries[self.who[body]];
+        let radius = entry.sized(&self.matter[body], at, false).radius;
+        let shine = match &entry.course {
+            Some(course) => {
+                let shine = course.at(at).or_else(|| course.until(at))?;
+                Some(Shine { radius, ..shine })
+            }
             None => None,
         };
         Some(Spot {
             at: path.place(body, s)?,
             turn: path.turn(body, s),
-            radius: shine.map_or(self.matter[body].radius, |s| s.radius),
+            radius,
             shine,
         })
     }
 
     fn fastest(&self, a: usize, b: usize, from: Fine, to: Fine) -> Option<f64> {
         let most = (self.over(from, to))
-            .map(|s| s.path.fastest_between(a, b))
+            .map(|s| {
+                self.looks.set(self.looks.get() + 1);
+                s.path.fastest_between(a, b)
+            })
             .fold(0.0, f64::max);
         Some(most)
     }

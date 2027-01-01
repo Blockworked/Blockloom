@@ -57,13 +57,19 @@ began with, what changes put in and what merging moved.
 `light.rs` works out the share of a star a place sees past everything before
 it, as one shape, so two moons never count twice. Light over a stretch of time
 is split where an edge meets an edge and where a star changes its course.
+A star that took something in is as many times the size its life says as it
+got larger then, for light, touching and drawing alike.
 
 Posts, climates and the living world settle one *beat* at a time, on a grid of
 the clock that has nothing to do with ticks or speed. A change is made at the
 moment the clock shows: light up to then is settled as things were, and what
-the solver had worked out past it is thrown away and done again.
+the solver had worked out past it is thrown away and done again. A long beat
+is settled in parts of 10 seconds or 64 parts, and a tick that runs out of work
+stops between two posts or climates: the clock waits until the rest is there.
 
-A climate is a few bands of one area each. It is solved exactly for light that
+The shadow on a climate is looked at across whatever is smaller, the shadow or
+the body, so a small moon behind a large planet goes dark all over. A climate
+is a few bands of one area each. It is solved exactly for light that
 changes as a curve, and split where ice comes or goes. Each band keeps its own
 books: what came, what it sent back and out, what its neighbours passed on and
 what the tide inside gave it.

@@ -392,6 +392,17 @@ fn one(system: &System, k: usize, body: &Body) -> Vec<Trouble> {
                 ),
             );
         }
+        // Ground that soaks up more as it freezes would thaw at once, and
+        // freeze again, for ever.
+        if fine && c.ice_reflects < c.reflects && c.thaws - c.freezes < 0.1 {
+            say(
+                "climate",
+                true,
+                format!(
+                    "Ice darker than the ground on {name} would come and go without end: have it thaw at least 0.1 degrees warmer than it freezes"
+                ),
+            );
+        }
     }
     all
 }
