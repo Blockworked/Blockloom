@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -578,6 +579,103 @@ def flow_captures(shell, work, env, args):
     check(count > 10, f"only {count} files were looked through")
     built = next(p for p in out.iterdir() if p.is_dir())
     run_player(built, 6, env)
+
+
+def flow_lantern(shell, work, env, args):
+    """A lantern of somebody's own, matched to how it was shown to swing, and then pushed in the built game, where nothing of the example is left."""
+    shell.run(f'create-project name="Lantern" location="{work}" mode=ThreeD')
+    for old in actors(shell.run("sync-status")["state"]):
+        shell.run(f'remove-actor actorId="{old["id"]}"')
+
+    def give(command, **values):
+        return shell.run(command + "".join(f" {k}={json.dumps(v)}" for k, v in values.items()))["result"]
+
+    def part(actor, name):
+        own = next(a for a in actors(shell.run("sync-status")["state"]) if a["id"] == actor)
+        return next(c for c in own["components"] if c["component"] == name)[name.lower()]
+
+    def thing(name, size, at):
+        own = give("add-actor", shape="Cuboid", name=name)
+        give("set-actor-placement", actorId=own, placement={"position": at, "rotation": [0, 0, 0], "scale": 1.0})
+        give("set-actor-visual", actorId=own, visual={"shape": "Cuboid", "color": "#aa7733", "size": size})
+        give("add-collider", actorId=own, collider={"geometry": {"kind": "FromLook"}})
+        return own
+
+    thing("Post", [0.1, 1.4, 0.3], [-0.3, 0.7, 0])
+    lantern = thing("Lantern", [0.3, 0.4, 0.3], [0, 1.2, 0])
+    give("set-rigidbody", actorId=lantern, rigidbody={"mass": {"mode": "Explicit", "mass": 1.5}, "angular_damping": 0.0})
+    give("add-constraint", actorId=lantern, constraint={"kind": "Hinge", "axis": [0, 0, 1], "anchor": [0, 0.6, 0]})
+
+    def settings(holds, bounce):
+        hinge = part(lantern, "Constraint")
+        hinge["motor"].update({"mode": "Position", "stiffness": 0.0, "damping": holds, "target": 0.0})
+        give("set-constraint", constraint=hinge)
+        own = part(lantern, "Collider")
+        own["material_overrides"] = {"bounciness": bounce, "bounce_combine": "Maximum"}
+        give("set-collider", collider=own)
+
+    def script():
+        write_script(shell, lantern, """
+use blockloom::*;
+use std::cell::Cell;
+thread_local!(static AT: Cell<u32> = const { Cell::new(0) });
+fn tick(me: &Actor, _dt: f32) {
+    let n = AT.get() + 1;
+    AT.set(n);
+    if n == 30 {
+        me.add_force_mode(ForceMode::Impulse, 2.5, 0.0, 0.0);
+    }
+    if n >= 30 && n % 6 == 0 && n <= 240 {
+        eprintln!("Lantern {n} {:.3}", me.pose().rotation[2]);
+    }
+}
+blockloom::export!(tick = tick);
+""")
+
+    def pushed(name):
+        """Builds the game, pushes the lantern in it, and gives back how it turned."""
+        out = work / f"lantern-{name}"
+        shell.run(f'build-game path="{out}"')
+        folder, = [p for p in out.iterdir() if p.is_dir()]
+        run_player(folder, max(args.player_seconds, 20.0), env)
+        text = (folder / "smoke-player.log").read_text(errors="replace")
+        turns = {int(n): float(v) for n, v in re.findall(r"Lantern (\d+) (-?[\d.]+)", text)}
+        check(len(turns) > 20, f"the lantern in the {name} game said nothing:\n{text[-2000:]}")
+        return out, turns
+
+    # It is shown with settings that are then taken away again.
+    settings(0.05, 0.55)
+    script()
+    _, shown = pushed("shown")
+    motion = give("create-motion", name="Lantern and post", actor=lantern, follows="Turn")["motion"]
+    for role, at in (("Learn", 40.0), ("Check", 65.0)):
+        give("record-motion", motion=motion, how={"name": f"From {at}", "role": role, "seconds": 4.0, "start": {"at": at, "speed": 0.0}})
+    settings(0.4, 0.1)
+    _, before = pushed("before")
+    give("edit-motion", motion=motion, change={"leave": {"basis": "Synthetic", "note": "The smoke test", "share": True}})
+    found = give("match-motion", motion=motion)
+    # From one release it foretells another. What else could be true of it is
+    # said, and then somebody has to choose.
+    picked = next(c for c in found["candidates"] if c["id"] == found["pick"])
+    kept = picked["check"][0]
+    check(kept["worst"] < 2.0 and kept["landings"]["is"] == "Same", f"the other release went wrong: {found['says']}, {kept}")
+    give("apply-motion", motion=motion, candidate=found["pick"], key=found["key"], mine=True)
+    out, after = pushed("matched")
+    off = lambda turns: max(abs(turns[n] - shown[n]) for n in shown if n in turns)
+    check(min(shown.values()) < -5 and max(shown.values()) > 15, f"the push did next to nothing: {shown}")
+    check(off(after) < 3.0, f"pushed in the built game it is off by {off(after):.2f} degrees: {shown} {after}")
+    check(off(before) > 2 * off(after), "it went like that before it was matched")
+    print(f"    pushed in the built game it is off by {off(after):.2f} degrees, and by {off(before):.2f} before")
+    for file in (p for p in out.rglob("*") if p.is_file()):
+        parts = [file.read_bytes()] if file.stat().st_size < 20_000_000 else []
+        if zipfile.is_zipfile(file):
+            with zipfile.ZipFile(file) as inside:
+                parts += [inside.read(n) for n in inside.namelist()]
+        for held in parts:
+            found = [w for w in ("blockmotion", "blocktrack", "blockmatch", "lantern-and-post") if w.encode() in held]
+            check(not found, f"{file.name} in the built game holds {found}")
+
+
 def flow_creatures(shell, work, env, args):
     """The terrarium: a variant tried on real physics, bodies that stand and grow in Play, the same ones after a restart, and a built game."""
     shell.run(f'create-project name="Terrarium" location="{work}" mode=ThreeD sample=terrarium')
@@ -782,9 +880,10 @@ FLOWS = {
     "lan": flow_lan,
     "living": flow_living,
     "captures": flow_captures,
-    "motions": flow_motions,
+    "lantern": flow_lantern,
     "machines": flow_machines,
     "creatures": flow_creatures,
+    "motions": flow_motions,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),

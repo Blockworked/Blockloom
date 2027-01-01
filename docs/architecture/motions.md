@@ -35,8 +35,14 @@ links it.
   learning trials and no others.
 - `report.rs`: plays what was found through the kept trials, once and at the
   end, and gives it a `Standing`.
-- `suggest.rs`: among trials somebody could do, the one where the candidates
-  come out farthest apart.
+- `suggest.rs`: among trials somebody could do, the shortest in which every two
+  of the candidates come apart by twice what passes, and what the candidates do
+  after the same push.
+- `beat.rs`: how two motions differ in the words people use: turning points,
+  time of a swing, what a swing keeps, order of hits, how far it comes back. None
+  of it decides anything.
+- `film.rs`: follows marks through the pictures of a clip, and makes a track of
+  where they were.
 
 It asks for runs through `Stage`. `toy.rs` is a stage for its own tests, worked
 out by the book.
@@ -51,16 +57,24 @@ out by the book.
    out, and feeling around where landings jump).
 4. If that doesn't pass either, spots all over, and downhill from the best three
    that are apart.
-5. For each setting, how far it can go either way with the others free to make
+5. Something held that hits something has its bounce gone through once more in
+   small steps (`comb`). How it comes back jumps with the step a hit falls in, so
+   a much better value can be right beside one that passes.
+6. What it is now, the author's try and what was read off go before a search, in
+   that order, if they pass and are no more than a tenth of what passes worse.
+   And a setting that can stay as it is does.
+7. For each setting, how far it can go either way with the others free to make
    up for it. That range is what the trials leave open, in the terms of what
    passes. It is not a statistic.
-6. Ends of ranges that are loose, and other answers that pass, are candidates of
+8. Ends of ranges that are loose, and other answers that pass, are candidates of
    their own. Each goes downhill once more with the setting that is farthest
    away held there, so it is as good a match as one that far off can be.
 
 A range is loose when it goes from one value to twice that, or over 15 percent
 of where it was looked for. What passes (3 cm, 3 pixels, 2 degrees, one step for
-a landing) was set before anything was matched and hasn't moved since.
+a landing) was set before anything was matched and hasn't moved since. A track
+from pictures says how late an instant of it can be (`Track::late`), and its
+hits get that much more room.
 
 `MOST` is 900 recipes. When they run out it says so, and the match can't be
 settled.
@@ -72,6 +86,40 @@ Only `Checked` and `CheckedAgain` go in by themselves. `Several`, `NotShown`,
 is kept with what was applied. A kept trial remembers the keys of the matches it
 was held against (`looked`), so one that somebody saw before they changed
 something gives `CheckedAgain` at best.
+
+## Following a clip
+
+`film.rs` knows pictures only as shades of grey behind a `Reel`. A mark is a round
+patch, looked for by how alike it is once brightness is taken out, and turned
+along with the prop. It is followed from every picture it was put in by hand, both
+ways, and where two of those don't agree it goes by the nearer. A place that looks
+too little like it, lies under a mask or leaves its circle about the pivot isn't
+taken: the picture is `lost`, and the track has a gap there.
+
+Spots of the background that don't belong to the prop are looked for again all
+along the clip. If most of them move, the camera does. `Sign::stops` says that no
+track may be made: a camera that moves, nothing to scale by, a mark lost in most
+pictures, a mark whose distance to its pivot changes by over 15 percent.
+
+What one view can't say is said and not worked out: that the prop goes flat across
+it, as far away as what was measured.
+
+Hits are where the speed jumps by three times what it usually changes, and it
+comes back. What is gentler than that can't be told in the clip. The track says how
+much that is (`Track::faint`), and a hit as gentle isn't counted for or against
+anything.
+
+Something held at first is let go between two pictures. `Film::lead` tells when,
+to a part of a picture, from the start from rest that fits what follows best, and
+the track counts from there in thousandths. Without that the start is a curve
+through the first seventh of a second.
+
+`commands/motions/clip.rs` takes a clip apart. Videos go through the `ffmpeg` and
+`ffprobe` of the computer, with files as their only protocol. Pictures are kept at
+1280 wide at most, under `footage/<first of its SHA-256>/`, with a `.gitignore`
+that leaves out all of it. A document names the clip by its hash and holds what
+was marked. Only following it makes a track, and a track holds the hash of the
+marks it was made with, so a stale one shows.
 
 ## Playing a prop
 
@@ -111,8 +159,9 @@ A built game refuses the switch, as it has a pack beside it.
 
 `fields.rs` is the whole list of what can change: a collider's
 `material_overrides.bounciness` (in 2D the bounciness of a material only this
-prop has), a Rigidbody's `linear_damping`, `gravity_scale`, `angular_damping`
-and `mass`, and the `motor` of its hinge.
+prop has) and both its frictions, a Rigidbody's `linear_damping`,
+`gravity_scale`, `angular_damping` and `mass`, and the `motor` of its hinge or
+slider, or the `spring` of a Spring.
 
 ## What leaves
 
@@ -126,8 +175,10 @@ any other number.
 
 ## Not here yet
 
-- Friction, rolling, ropes, two props at once, soft bodies.
-- Recordings of the player's own hand, or video.
+- Rolling, ropes, two props at once, soft bodies.
+- Recordings of the player's own hand in Play. It needs the running game to say
+  where a prop is at every step, which the protocol doesn't.
+- A camera that moves, depth, or more than one camera.
 - Ranges that hold for more than one step rate or floor: each needs a match.
 
 ## The sample
@@ -138,4 +189,10 @@ weight on it, and the same sign without one, which can't be settled.
 `res/samples/motion-yard/make.py` made them with the runtime itself and holds
 what they were made with. `--match` matches them again and prints how near it
 came. That they come from the same solver makes them an easy case. The tests add
-trials worked out by the book (`blockloom-app/tests/motions.rs`).
+trials worked out by the book (`blockloom-app/tests/motions/`), and props made in
+an empty project.
+
+`scripts/motion_clip.py` films a feeder that swings into a post, in Blender, and
+`scripts/motion_clip_match.py` matches it from one release and then plays two
+others it never saw. `scripts/smoke.py lantern` pushes a matched lantern in a
+built game.
