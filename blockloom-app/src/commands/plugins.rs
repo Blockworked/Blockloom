@@ -1892,21 +1892,43 @@ pub(crate) fn plugin_call(
         }
         CommandAction::Module { op } => {
             // A module has no running world in the editor, so it also sees
-            // the plugin's own resources, under a key no argument can take.
+            // the plugin's own part of the project, under a key no argument
+            // can take.
             let mut args = args;
-            args["$project"] = own_resources(state, &plugin)?;
+            args["$project"] = own_part(state, &plugin)?;
             with_module(state, app, &plugin, |module| module.call_json(&op, &args))
         }
     }
 }
 
-/// `plugin`'s project resources, shaped as `world.start` takes them.
-fn own_resources(state: &SharedState, plugin: &str) -> Result<Value, String> {
+/// `plugin`'s project resources, and its components in the open scene when it
+/// has any, shaped as `world.start` takes them.
+fn own_part(state: &SharedState, plugin: &str) -> Result<Value, String> {
     let s = lock(state)?;
     let project = s
         .project()
         .ok_or("No project is open: open or create one on the Dashboard")?;
-    Ok(project_resources(project, plugin))
+    let mut part = project_resources(project, plugin);
+    let mut records: Vec<Value> = Vec::new();
+    for actor in &project.actors {
+        for r in actor
+            .components
+            .plugin_records()
+            .filter(|r| r.plugin == plugin)
+        {
+            records.push(json!({
+                "actor": actor.id,
+                "type_id": r.type_id,
+                "schema_version": r.schema_version,
+                "payload": r.payload,
+                "position": actor.placement().position,
+            }));
+        }
+    }
+    if !records.is_empty() {
+        part["records"] = Value::Array(records);
+    }
+    Ok(part)
 }
 
 pub(super) fn project_resources(project: &Project, plugin: &str) -> Value {

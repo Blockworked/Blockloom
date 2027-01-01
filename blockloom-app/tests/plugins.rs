@@ -140,7 +140,9 @@ fn a_native_plugin_command_runs_in_its_module() {
     std::fs::copy(&built, pkg.join(&library)).unwrap();
     std::fs::write(
         pkg.join("schemas/commands.json"),
-        json!({"commands": [{
+        json!({"components": [{
+            "type_id": "mark", "fields": [{"name": "text", "type": "text", "default": ""}]
+        }], "commands": [{
             "name": "echo", "summary": "Answer with the arguments.",
             "args": [{"name": "word", "type": "text", "default": "hi"}],
             "action": {"do": "module", "op": "echo"}
@@ -182,6 +184,26 @@ fn a_native_plugin_command_runs_in_its_module() {
     assert_eq!(answer["word"], "loom");
     // With no running world, a module also sees its plugin's own resources.
     assert_eq!(answer["$project"], json!({"resources": []}));
+    // And its own components in the open scene, once there are some.
+    let state = invoke("add_actor", json!({"shape": "Rect", "name": "Marked"}));
+    let actor = state["id"].as_str().or(state.as_str()).unwrap().to_string();
+    invoke(
+        "add_plugin_component",
+        json!({"actorId": actor, "component": "com.example.native/mark", "payload": {"text": "here"}}),
+    );
+    invoke(
+        "set_actor_placement",
+        json!({"actorId": actor, "placement": {"position": [3.0, 4.0, 0.0]}}),
+    );
+    let answer = invoke(
+        "plugin_call",
+        json!({"command": "com.example.native/echo", "args": {"word": "loom"}}),
+    );
+    let records = answer["$project"]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["actor"], actor);
+    assert_eq!(records[0]["payload"]["text"], "here");
+    assert_eq!(records[0]["position"][0], 3.0);
     // A panic in the module comes back as an error, not a dead editor.
     assert!(
         backend
