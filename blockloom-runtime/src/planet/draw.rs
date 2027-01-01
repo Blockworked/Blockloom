@@ -121,6 +121,7 @@ pub struct Drawn {
 /// One planet's tiles.
 pub struct Sheet {
     root: Entity,
+    stands: Stands,
     /// What the corners were turned by when they were made.
     turn: DQuat,
     /// The ground that is shown now.
@@ -278,7 +279,9 @@ pub(super) fn draw(
     mut seas: ResMut<Assets<SeaMaterial>>,
 ) {
     drawn.sheets.retain(|body, sheet| {
-        let stays = planets.all.iter().any(|p| p.body == *body);
+        // One that was stood on and is in the sky of the next scene, or the
+        // other way round, is drawn from the start.
+        let stays = (planets.all.iter()).any(|p| p.body == *body && p.stands == sheet.stands);
         if !stays {
             commands.entity(sheet.root).despawn();
         }
@@ -480,6 +483,7 @@ impl Sheet {
     fn new(root: Entity, live: &Live, turn: DQuat) -> Self {
         let mut sheet = Self {
             root,
+            stands: live.stands,
             turn,
             ground: live.ground.clone(),
             have: TileMap::default(),

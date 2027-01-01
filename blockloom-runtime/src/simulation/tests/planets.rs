@@ -890,3 +890,104 @@ fn what_was_changed_is_there_again_after_everything_was_closed() {
     let engine = again.world().non_send::<Engine>();
     assert_eq!(engine.project.planets[0], planet);
 }
+
+#[test]
+fn a_picture_that_loads_late_has_what_was_changed_before() {
+    use crate::server::{ClientInput, Following, ServerLink, ServerTick};
+    struct Own;
+    impl ServerLink for Own {
+        fn ticks(&mut self) -> Vec<ServerTick> {
+            Vec::new()
+        }
+        fn send(&mut self, _: ClientInput) {}
+        fn editor(&mut self, _: blockloom_protocol::EditorMessage) {}
+        fn is_running(&self) -> bool {
+            true
+        }
+    }
+    let project = {
+        let app = stood(&little("home"), [0.0, 0.0], Vec::new());
+        app.world().non_send::<Engine>().project.clone()
+    };
+    let news = News {
+        body: "home".into(),
+        from: 0,
+        edits: vec![Edit::Stroke(blockloom_core::planet::kernel::doc::Stroke {
+            id: 1,
+            act: Act::Raise,
+            size: 12.0,
+            amount: 5.0,
+            along: vec![from_lat_lon([0.0, 2.0]).to_array()],
+        })],
+    };
+    // The news comes before the planets were made, or after them but before
+    // the picture's run began.
+    for first in [true, false] {
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        engine.project = project.clone();
+        engine.running = false;
+        let mut app = App::new();
+        app.insert_engine(engine);
+        app.insert_resource(Following::new(Box::new(Own)));
+        app.init_resource::<Planets>();
+        app.add_systems(Update, crate::planet::stand);
+        if !first {
+            app.update();
+        }
+        app.world_mut()
+            .resource_mut::<Planets>()
+            .hear(vec![news.clone()]);
+        app.update();
+        app.world_mut().non_send_mut::<Engine>().running = true;
+        app.update();
+        let planets = app.world().resource::<Planets>();
+        assert_eq!(planets.home().unwrap().edits.all.len(), 1, "first: {first}");
+        // When the run ends the author's own planet is there again.
+        app.world_mut().non_send_mut::<Engine>().running = false;
+        app.update();
+        let planets = app.world().resource::<Planets>();
+        assert!(planets.home().unwrap().edits.all.is_empty());
+    }
+}
+
+#[test]
+fn nobody_is_left_inside_ground_that_rose() {
+    let mut planet = little("home");
+    level(&mut planet, [0.0, 0.0], 30.0);
+    let hill = |id, amount| {
+        Edit::Stroke(blockloom_core::planet::kernel::doc::Stroke {
+            id,
+            act: Act::Raise,
+            size: 14.0,
+            amount,
+            along: vec![from_lat_lon([0.0, 0.0]).to_array()],
+        })
+    };
+    let rock = ball("rock", (from_lat_lon([0.0, 2.0]) * (R + 3.0)).as_vec3());
+    let mut app = stood(&planet, [0.0, 0.0], vec![rock]);
+    settle(&mut app, 60);
+    let stands = over(&app, "Player");
+    let project = app.world().non_send::<Engine>().project.clone();
+    // Under their feet, higher than they are tall.
+    app.world_mut()
+        .resource_mut::<Planets>()
+        .make("home", hill(1, 6.0))
+        .unwrap();
+    settle(&mut app, 30);
+    assert!(over(&app, "rock") > 0.2, "{}", over(&app, "rock"));
+    assert!((over(&app, "Player") - stands).abs() < 0.3);
+    assert!(grounded("Player"));
+    drop(app);
+
+    // And where a run begins on a hill from an earlier one.
+    let mut app = run_with(project, |engine| {
+        let all = vec![hill(1, 6.0)];
+        let edits = blockloom_core::planet::kernel::edit::Edits { all };
+        engine.save_data.planets.insert("home".into(), edits);
+    });
+    settle(&mut app, 60);
+    assert!((over(&app, "Player") - stands).abs() < 0.3);
+    assert!(over(&app, "rock") > 0.2, "{}", over(&app, "rock"));
+    assert!(grounded("Player"));
+}

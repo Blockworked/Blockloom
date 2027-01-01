@@ -436,7 +436,7 @@ pub fn stand(
         verbs::save(&mut planets, &mut engine);
     }
     let engine = &*engine;
-    if !engine.running {
+    if ran && !engine.running {
         planets.early.clear();
         (planets.told, planets.sent) = (None, false);
     }
@@ -462,8 +462,11 @@ pub fn stand(
             continue;
         }
         let old = was.remove(&spec.body);
+        // The game's own world may have said what was changed while this one
+        // was still loading.
+        let goes_on = ran == engine.running || (following.is_some() && engine.running);
         let edits = match &old {
-            Some(old) if engine.running && ran => old.edits.clone(),
+            Some(old) if goes_on => old.edits.clone(),
             // A client gets them from its server, in order.
             _ if engine.running && following.is_none() && spec.saves => {
                 let saved = engine.save_data.planets.get(&spec.body);

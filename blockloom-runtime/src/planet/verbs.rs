@@ -8,11 +8,17 @@ use crate::engine::{Engine, PendingEffects};
 use crate::simulation::SimStep;
 use crate::verbs::calls;
 use bevy::prelude::*;
+use bevy_rapier3d::prelude as rp;
+use bevy_rapier3d::rapier::math::Pose;
 use blockloom_core::planet::Edit;
+use blockloom_core::planet::kernel::Ground;
 use blockloom_core::planet::kernel::doc::{Act, Dig, Stroke};
 use blockloom_core::planet::kernel::edit::MOST_EDITS;
+use blockloom_core::vm::Effect;
 use blockloom_protocol::RuntimeMessage;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Fixed steps a change waits for more before the save is written.
 const WRITE_EVERY: u32 = 30;
@@ -28,6 +34,10 @@ pub(super) fn register(app: &mut App) {
                 .after(SimStep::Verbs)
                 .before(SimStep::Lifetimes),
             look.after(SimStep::Verbs).before(SimStep::Lifetimes),
+            unbury
+                .run_if(|engine: NonSend<Engine>| engine.authority)
+                .after(change)
+                .before(SimStep::Lifetimes),
         )
             .in_set(crate::world::SimulationSet),
     )
@@ -155,6 +165,75 @@ fn change(mut planets: ResMut<Planets>, effects: Res<PendingEffects>, engine: No
     for (actor, edit) in asked {
         if let Err(why) = edit.and_then(|(body, edit)| planets.make(&body, edit)) {
             complain(&actor, why);
+        }
+    }
+}
+
+/// Lifts whoever stood on the ground when it rose over their feet: under a
+/// raise, and where a run begins on ground that was raised in an earlier one.
+fn unbury(
+    planets: Res<Planets>,
+    engine: NonSend<Engine>,
+    mut effects: ResMut<PendingEffects>,
+    mut seen: Local<(u64, HashMap<String, Arc<Ground>>)>,
+    actors: Query<(&Transform, Option<&rp::RigidBody>, Option<&Children>)>,
+    colliders: Query<&rp::Collider>,
+) {
+    if !engine.running {
+        seen.1.clear();
+        return;
+    }
+    if seen.0 != engine.document {
+        *seen = (engine.document, HashMap::new());
+    }
+    for live in planets.here() {
+        let was = match seen.1.get(&live.body) {
+            Some(was) if Arc::ptr_eq(was, &live.ground) => continue,
+            Some(was) => was.clone(),
+            None if live.edits.all.is_empty() => live.ground.clone(),
+            None => Arc::new(live.ground.edited(live.authored.clone())),
+        };
+        seen.1.insert(live.body.clone(), live.ground.clone());
+        if Arc::ptr_eq(&was, &live.ground) {
+            continue;
+        }
+        for (id, entity) in &engine.entities {
+            let Ok((at, body, children)) = actors.get(*entity) else {
+                continue;
+            };
+            let moves = body == Some(&rp::RigidBody::Dynamic)
+                || blockloom_core::physics::controller::spec_of(id).is_some();
+            if !moves || engine.actor(id).is_none_or(|a| a.parent().is_some()) {
+                continue;
+            }
+            let local = live.local(at.translation);
+            let Some(way) = local.try_normalize() else {
+                continue;
+            };
+            let (old, new) = (was.height(way), live.ground.height(way));
+            if new <= old {
+                continue;
+            }
+            let Some(collider) = (std::iter::once(*entity))
+                .chain(children.into_iter().flatten().copied())
+                .find_map(|e| colliders.get(e).ok())
+            else {
+                continue;
+            };
+            let up = live.frame.turn.mul_vec3(way).as_vec3();
+            let level = Quat::from_rotation_arc(up, Vec3::Y) * at.rotation;
+            let shape = (collider.raw).compute_aabb(&Pose::from_parts(Vec3::ZERO, level));
+            let foot = local.length() + f64::from(shape.mins.y);
+            // Who was further in than it can sink stood in a dig site or a
+            // cellar, and stays there.
+            if foot + 0.2 < live.ground.radius() + old || foot >= live.ground.radius() + new {
+                continue;
+            }
+            let lift = live.ground.radius() + new - foot + 0.02;
+            effects.0.push(Effect::GoTo {
+                actor: id.clone(),
+                position: (at.translation + up * lift as f32).to_array(),
+            });
         }
     }
 }

@@ -438,8 +438,9 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
         }
     })?;
     project.planets = vec![sea.clone(), red.clone()];
+    let first = project.active_scene.clone();
+    project.rename_scene(&first, "Seabright")?;
     let scene = project.active_scene_mut();
-    scene.name = "Seabright".into();
     world(scene, 21_000.0);
     if let Some(player) = scene.actor_mut(&id) {
         if let Some(ActorComponent::Camera { camera }) = player.components.get_mut("Camera") {
@@ -506,6 +507,23 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_is_called_the_same_once_it_is_a_file() {
+        let project = build("Round", Mode::ThreeD).unwrap();
+        let names: Vec<_> = (project.scenes.iter())
+            .map(|s| {
+                (
+                    s.name.as_str(),
+                    crate::project::scene_name_for_path(&s.path),
+                )
+            })
+            .collect();
+        assert_eq!(names.len(), 2);
+        for ((name, file), is) in names.iter().zip(["Seabright", "Ember"]) {
+            assert_eq!((*name, file.as_str()), (is, is));
+        }
+    }
 
     #[test]
     fn both_worlds_hold_together() {
