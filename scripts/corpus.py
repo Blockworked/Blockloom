@@ -41,6 +41,7 @@ ENTRIES = {
     "ui-puzzle": ("sample", ("ui-puzzle", "TwoD")),
     "corridor-valley": ("sample", ("corridor-valley", "ThreeD")),
     "gatehouse": ("sample", ("gatehouse", "ThreeD")),
+    "scar-light": ("sample", ("scar-light", "ThreeD")),
     "captured-workshop": ("sample", ("captured-workshop", "ThreeD")),
 }
 

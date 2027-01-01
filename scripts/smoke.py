@@ -477,6 +477,31 @@ def flow_ways(shell, work, env, args):
         shell.run("close-project")
 
 
+def flow_scar(shell, work, env, args):
+    """The scar light sample: its own test, then a built copy that is closed half way and started cold, twice."""
+    shell.run(f'create-project name="Scar light" location="{work}" mode=ThreeD sample=scar-light')
+    tests = shell.run("run-tests")["result"]
+    check("fail" not in json.dumps(tests).lower() or tests.get("failed") == 0, f"the sample's test failed: {tests}")
+    moon = next(a["id"] for a in shell.run("sync-status")["state"]["project"]["actors"] if a["name"] == "Moon")
+    out = work / "build-scar"
+    shell.run(f'build-game path="{out}" fast=false')
+    shell.run("close-project")
+    folder = next(p for p in out.iterdir() if p.is_dir())
+    exe = next(p for p in folder.iterdir() if p.is_file() and os.access(p, os.X_OK) and p.suffix in ("", ".exe"))
+
+    def turned(run):
+        """Plays from wherever the save is for 360 ticks and answers where the moon's front then points, in degrees."""
+        snapshot = work / f"scar-{run}.json"
+        cold = dict(env, BLOCKLOOM_RECORD_TICKS="360", BLOCKLOOM_RECORD_OUT=str(snapshot))
+        with open(work / f"scar-{run}.log", "w") as log:
+            code = subprocess.run([str(exe)], env=cold, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout).returncode
+        check(code == 0 and snapshot.exists(), f"the built game exited {code} without a snapshot")
+        return next(a for a in json.loads(snapshot.read_text())["actors"] if a["id"] == moon)["rotation"]
+
+    first, second = turned("first"), turned("second")
+    check(first != second, f"the moon began again at {first} instead of going on")
+
+
 def flow_machines(shell, work, env, args):
     """The gatehouse: checked, walked through by a body, watched while it plays, then closed and opened again."""
     shell.run(f'create-project name="Gatehouse" location="{work}" mode=ThreeD sample=gatehouse')
@@ -701,6 +726,7 @@ FLOWS = {
     "living": flow_living,
     "captures": flow_captures,
     "machines": flow_machines,
+    "scar": flow_scar,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),

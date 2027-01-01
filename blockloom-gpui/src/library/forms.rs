@@ -120,6 +120,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Captured outcrop",
             "Ground, a ledge and boulders worked out from photos and a few depth maps, which takes a while to make. Find three stakes, or open Captures to correct it.",
         ),
+        "scar-light" => (
+            "Scar light",
+            "Follow a strip of warm light out of a dark workshop to the hot crater on a turning moon. Stop time and look at it from three places.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -536,6 +540,7 @@ mod tests {
                     | "gatehouse"
                     | "captured-workshop"
                     | "captured-outcrop"
+                    | "scar-light"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -558,6 +563,7 @@ mod tests {
                         | "gatehouse"
                         | "captured-workshop"
                         | "captured-outcrop"
+                        | "scar-light"
                 ) {
                     ""
                 } else {
