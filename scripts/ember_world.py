@@ -115,7 +115,7 @@ def facing(eye, at):
 def sky(make):
     make.run("set-background", color="#04030A")
     make.run("set-lighting", lighting={
-        "light_direction": [-7.0, 2.2, 3.5], "light_color": "#FFE2C4", "illuminance": 5.0,
+        "light_direction": [5.0, 2.4, 6.0], "light_color": "#FFE2C4", "illuminance": 5.0,
         "ambient_color": "#8A93C8", "ambient_brightness": 0.8, "shadow_map_size": 4096,
     })
     dark = {"top": "#04030A", "middle": "#090611", "bottom": "#020206", "warmth": 0.0, "brightness": 1.0}
@@ -125,17 +125,16 @@ def sky(make):
     })
     # Fixed, so that whatever gets brighter on a wall really does.
     make.run("set-post-process", post={
-        "exposure_ev": 3.2, "tonemapping": "ReinhardLuminance", "bloom_enabled": True, "bloom_intensity": 0.02,
+        "exposure_ev": 3.2, "tonemapping": "ReinhardLuminance", "bloom_enabled": True, "bloom_intensity": 0.002,
     })
 
 
 def world(make, art):
-    make.run("import-assets", paths=[str(art / "moon.png"), str(art / "moon-bumps.png")])
-    found = {Path(p).name: p for p in assets(make)}
+    # A built game carries what is under assets.
+    files = [str(art / "moon.png"), str(art / "moon-bumps.png")]
+    ground, bumps = make.run("import-assets", parent="assets", paths=files)
     ball = {"shape": "Sphere", "color": "#9A6A55", "radius": RADIUS}
-    ember = make.actor(
-        WORLD, ball, CENTER, albedo_texture=found["moon.png"], normal_texture=found["moon-bumps.png"]
-    )
+    ember = make.actor(WORLD, ball, CENTER, albedo_texture=ground, normal_texture=bumps)
     # The Great Rift: laid down as a line of points, then a branch, a pool and
     # a cold island in it.
     rift = make.run("add-glow", actorId=ember, kind="fissure", at=[-14, 92], name="Great Rift")["glow"]
@@ -180,20 +179,6 @@ def world(make, art):
         "y": at(1), "z": at(2),
     }]})
     return ember
-
-
-def assets(make):
-    def walk(node):
-        if isinstance(node, dict):
-            path = node.get("path")
-            if isinstance(path, str):
-                yield path
-            for value in node.values():
-                yield from walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                yield from walk(value)
-    return list(walk(make.run("list-assets")))
 
 
 def lamp(make, name, at, color):

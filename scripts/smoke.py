@@ -529,6 +529,8 @@ def play_twice_cold(shell, work, env, args, name, body):
         with open(work / f"{name}-{run}.log", "w") as log:
             code = subprocess.run([str(exe)], env=cold, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout).returncode
         check(code == 0 and snapshot.exists(), f"the built game exited {code} without a snapshot")
+        lost = [line for line in (work / f"{name}-{run}.log").read_text(errors="replace").splitlines() if "not found" in line]
+        check(not lost, f"the built game misses files: {lost[:3]}")
         return next(a for a in json.loads(snapshot.read_text())["actors"] if a["id"] == turning)["rotation"]
 
     first, second = turned("first"), turned("second")

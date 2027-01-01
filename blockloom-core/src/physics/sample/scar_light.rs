@@ -748,7 +748,7 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
     world.post.exposure_ev = 3.0;
     world.post.tonemapping = TonemapName::ReinhardLuminance;
     world.post.bloom_enabled = true;
-    world.post.bloom_intensity = 0.015;
+    world.post.bloom_intensity = 0.002;
 
     let library = &library;
     let scene = project.active_scene_mut();
