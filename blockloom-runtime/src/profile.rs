@@ -7,6 +7,7 @@
 //! its `Update` spans, and the fixed step's cost. It
 //! writes the summary as JSON and quits. Vsync is off unless
 //! `BLOCKLOOM_PROFILE_VSYNC=1`, so frame times are the game's, not the display's.
+//! `BLOCKLOOM_PROFILE_SIZE=2560x1440` asks for a window of that many pixels.
 //! `BLOCKLOOM_PROFILE_PASSES=0` leaves the per-pass timers out, which cost a
 //! little themselves.
 
@@ -32,6 +33,7 @@ pub struct Profiler {
     seconds: f64,
     /// Off with `BLOCKLOOM_PROFILE_VSYNC=1`.
     uncapped: bool,
+    size: Option<(u32, u32)>,
     out: std::path::PathBuf,
     /// When the run started, then when sampling did.
     began: Option<Instant>,
@@ -196,7 +198,14 @@ impl Profiler {
             .and_then(|w| w.parse().ok())
             .unwrap_or(3.0);
         let uncapped = std::env::var("BLOCKLOOM_PROFILE_VSYNC").map_or(true, |v| v == "0");
+        let size = std::env::var("BLOCKLOOM_PROFILE_SIZE")
+            .ok()
+            .and_then(|size| {
+                let (wide, high) = size.split_once('x')?;
+                Some((wide.parse().ok()?, high.parse().ok()?))
+            });
         Some(Self {
+            size,
             trace: meshes::Writer::open(),
             uploads: None,
             warmup,
@@ -277,6 +286,13 @@ pub fn sample(
         if let Ok(mut window) = windows.single_mut() {
             window.present_mode = bevy::window::PresentMode::AutoNoVsync;
         }
+    }
+    if p.began.is_none()
+        && let Some((wide, high)) = p.size
+        && let Ok(mut window) = windows.single_mut()
+    {
+        window.resolution.set_scale_factor_override(Some(1.0));
+        window.resolution.set_physical_resolution(wide, high);
     }
     let began = *p.began.get_or_insert(now);
     let last = p.last.replace(now);
