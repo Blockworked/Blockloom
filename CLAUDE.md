@@ -245,10 +245,11 @@ and installs only the bridge beside the editor.
   along it, the baked picture and solid, and what movement (`Track`), worldgen
   (`Footprint`) and navigation (`Network`) read. No Bevy and no I/O. See
   Corridors in `docs/architecture/corridors.md`.
-- **`blockloom-curved`** - the geometry of curved ground (ball, saddle, flat):
-  points, straight ways and what they turn, upright solids, walking, sight and
-  the picture an eye has of it. No Bevy, no I/O and nothing of Blockloom's. See
-  Curved worlds in `docs/architecture/curved-worlds.md`.
+- **`blockloom-curved`** - the geometry of curved ground (ball, saddle, flat)
+  and, in `volume/`, of space that curves every way (H³, S³): points, poses,
+  straight ways and what they turn, solids, sweeps and sight. No Bevy, no I/O
+  and nothing of Blockloom's. See `docs/architecture/curved-worlds.md` and
+  `docs/architecture/curved-space.md`.
 - **`blockloom-capture`** - photos, depth maps and scans of a real place worked
   out into pieces an author can correct: calibration, depth, surfaces, openings,
   textures and the checks. No Bevy, no I/O, and only the editor links it - see
@@ -402,7 +403,8 @@ The rest of the architecture lives in `docs/architecture/`, one page per area. R
 - `docs/architecture/physics.md` (Physics): Physics document, Physics runtime, Physics queries, Physics inspector, Character controller, Character motor and input actions, Player camera, presets and profiles, Constraints and integration, Upgrade, samples and shipping, Doorways between turned rooms.
 - `docs/architecture/plugins.md` (Plugins): Plugins.
 - `docs/architecture/corridors.md` (Corridors): Kernel, In a project, Editing one, Reading one, In a game, Not here yet, The sample.
-- `docs/architecture/curved-worlds.md` (Curved worlds): What is curved, The kernel, In a project, In a game, Editing one, Not here.
+- `docs/architecture/curved-worlds.md` (Curved ground): What is curved, The kernel, In a project, In a game, Editing one, Not here.
+- `docs/architecture/curved-space.md` (Curved space): What study 527 settled and what it didn't, The model, In a project, In a game, Limits, Not here.
 - `docs/architecture/captures.md` (Captures): The crate, What is claimed, Where the raw files are, Adopting, In the editor, Not here yet, The samples.
 - `docs/architecture/machines.md` (Machines): The document, The reducer, In a game, Working it out, The editor, Not here yet, The sample.
 - `docs/architecture/blocks-and-scripts.md` (Blocks, scripts and compiled logic): Block verbs, Playmode tests, Scripts, Script sandbox and guest languages, Compiling the blocks.

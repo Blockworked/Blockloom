@@ -1,10 +1,11 @@
-# Curved worlds
+# Curved ground
 
 Ground that is itself curved: a saddle, where there is more room the farther
 out you go, or a ball. Going straight, standing apart, looking and carrying
 all follow the ground, so a needle carried round a loop comes home pointing
 somewhere else. Study 527 is where the decisions come from. How to make one is
-in [Curved worlds](../curved-worlds.md).
+in [Curved worlds](../curved-worlds.md). Scenes whose whole space curves, up and
+down too, are in [Curved space](curved-space.md).
 
 It is a setting of one 3D scene, `World.geometry`. A scene where it is Off runs
 none of this, and a project without it saves and packs as it always did.
