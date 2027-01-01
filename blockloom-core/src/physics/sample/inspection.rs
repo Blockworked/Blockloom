@@ -414,10 +414,7 @@ fn board(views: &[View], other: &str) -> Actor {
         .collect();
     told.push(write(
         "keys",
-        Value::text(format!(
-            "{}   L Front light   M {other}",
-            views.join("   ")
-        )),
+        Value::text(format!("{}   L Front light   M {other}", views.join("   "))),
     ));
     for name in ["maps", "keys"] {
         told.push(K::SetUiProp {
