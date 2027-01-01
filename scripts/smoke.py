@@ -480,26 +480,59 @@ def flow_ways(shell, work, env, args):
 def flow_scar(shell, work, env, args):
     """The scar light sample: its own test, then a built copy that is closed half way and started cold, twice."""
     shell.run(f'create-project name="Scar light" location="{work}" mode=ThreeD sample=scar-light')
+    play_twice_cold(shell, work, env, args, "scar", "Moon")
+
+
+def flow_ember(shell, work, env, args):
+    """A volcanic world made from nothing: edited, undone, saved and opened again, then its own test and a built copy."""
+    import ember_world
+
+    folder = ember_world.build(shell, work)
+
+    def glows():
+        found = actors(shell.run("sync-status")["state"])
+        ember = next(a for a in found if a["name"] == ember_world.WORLD)
+        part = next(c for c in ember["components"] if c["component"] == "LuminousBody")
+        return ember["id"], part["body"]["events"]
+
+    ember, made = glows()
+    check(len(made) == 3, f"{len(made)} glows were made in place of 3")
+    shell.run(f'paint-glow actorId={ember} glow="Great Rift" points=[[10,125],[20,131]] width=2')
+    check(glows()[1] != made, "a stroke changed nothing")
+    shell.run("undo")
+    check(glows()[1] == made, "undo didn't take the stroke away")
+    shell.run("redo")
+    painted = glows()[1]
+    check(painted != made, "redo didn't lay the stroke again")
+    shell.run("save-project")
+    shell.run("close-project")
+    shell.run(f'open-project path="{folder}"')
+    check(glows()[1] == painted, "the glows changed on the way to the disk and back")
+    play_twice_cold(shell, work, env, args, "ember", ember_world.WORLD)
+
+
+def play_twice_cold(shell, work, env, args, name, body):
+    """Runs the open project's tests, builds it, and plays the copy twice: `body` has to go on turning from the save."""
     tests = shell.run("run-tests")["result"]
-    check("fail" not in json.dumps(tests).lower() or tests.get("failed") == 0, f"the sample's test failed: {tests}")
-    moon = next(a["id"] for a in shell.run("sync-status")["state"]["project"]["actors"] if a["name"] == "Moon")
-    out = work / "build-scar"
+    check(tests["failed"] == 0 and tests["passed"], f"the project's own test failed: {tests}")
+    turning = next(a["id"] for a in actors(shell.run("sync-status")["state"]) if a["name"] == body)
+    out = work / f"build-{name}"
     shell.run(f'build-game path="{out}" fast=false')
     shell.run("close-project")
     folder = next(p for p in out.iterdir() if p.is_dir())
     exe = next(p for p in folder.iterdir() if p.is_file() and os.access(p, os.X_OK) and p.suffix in ("", ".exe"))
 
     def turned(run):
-        """Plays from wherever the save is for 360 ticks and answers where the moon's front then points, in degrees."""
-        snapshot = work / f"scar-{run}.json"
+        """Plays from wherever the save is for 360 ticks and answers where the body's front then points, in degrees."""
+        snapshot = work / f"{name}-{run}.json"
         cold = dict(env, BLOCKLOOM_RECORD_TICKS="360", BLOCKLOOM_RECORD_OUT=str(snapshot))
-        with open(work / f"scar-{run}.log", "w") as log:
+        with open(work / f"{name}-{run}.log", "w") as log:
             code = subprocess.run([str(exe)], env=cold, stdout=log, stderr=subprocess.STDOUT, timeout=args.timeout).returncode
         check(code == 0 and snapshot.exists(), f"the built game exited {code} without a snapshot")
-        return next(a for a in json.loads(snapshot.read_text())["actors"] if a["id"] == moon)["rotation"]
+        return next(a for a in json.loads(snapshot.read_text())["actors"] if a["id"] == turning)["rotation"]
 
     first, second = turned("first"), turned("second")
-    check(first != second, f"the moon began again at {first} instead of going on")
+    check(first != second, f"{body} began again at {first} instead of going on")
 
 
 def flow_machines(shell, work, env, args):
@@ -727,6 +760,7 @@ FLOWS = {
     "captures": flow_captures,
     "machines": flow_machines,
     "scar": flow_scar,
+    "ember": flow_ember,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),
