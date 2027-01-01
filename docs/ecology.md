@@ -3,8 +3,8 @@
 A terrain's scatter and grass layers can follow rules about what is around
 them: ferns under trees, flowers out of the wind behind a boulder, moss along a
 log, driftwood where the tide left it, plants worn down beside a path. Open
-**View, Ecology** with a terrain selected, or press **Open in Ecology** on its
-Terrain in the inspector.
+**Ecology** from the bottom tab strip or the command palette with a terrain
+selected, or press **Ecology** at the foot of its inspector.
 
 `examples/coastal-trail` is a whole walk made this way. Open the folder as a
 project.

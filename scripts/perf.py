@@ -38,6 +38,7 @@ BUDGETS = {
 
 PERF_ENTRIES = dict(ENTRIES)
 PERF_ENTRIES["third-person"] = ("sample", ("third-person", "ThreeD"))
+PERF_ENTRIES["coastal-trail"] = ("folder", ROOT / "examples" / "coastal-trail")
 
 
 def release_shell():

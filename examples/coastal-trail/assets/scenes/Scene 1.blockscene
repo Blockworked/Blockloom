@@ -1,0 +1,5741 @@
+{
+  "id": "0c604497e7534499a6542d145eed62b0",
+  "name": "Scene 1",
+  "format": 1,
+  "components": [
+    {
+      "component": "Dimension",
+      "mode": "ThreeD"
+    },
+    {
+      "component": "Background",
+      "color": "#1B2431"
+    },
+    {
+      "component": "Physics",
+      "gravity": [
+        0.0,
+        -9.81,
+        0.0
+      ],
+      "fixed_rate": 60.0
+    },
+    {
+      "component": "Camera",
+      "camera": {
+        "position": [
+          0.0,
+          6.0,
+          14.0
+        ],
+        "look_at": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "zoom": 1.0
+      }
+    },
+    {
+      "component": "SpeechBubble",
+      "style": {
+        "background": "#FFFFFF",
+        "border": "#B8C0CC",
+        "text": "#172033",
+        "font_size": 18.0,
+        "max_width": 260.0,
+        "padding": [
+          12.0,
+          8.0
+        ],
+        "offset": [
+          0.0,
+          -12.0
+        ],
+        "font_asset": null
+      }
+    },
+    {
+      "component": "Lighting",
+      "lighting": {
+        "light_direction": [
+          7.0,
+          8.0,
+          12.0
+        ],
+        "light_color": "#FFF8EE",
+        "illuminance": 60000.0,
+        "ambient_color": "#CFE0F5",
+        "ambient_brightness": 1500.0,
+        "ao_enabled": false,
+        "shadow_map_size": 2048,
+        "shadow_bias": 0.02,
+        "shadows": {
+          "filter": "Gaussian",
+          "distance": 150.0,
+          "cascades": 4,
+          "first_cascade": 5.0,
+          "cascade_blend": 0.2,
+          "fade": 0.1,
+          "normal_bias": 1.8,
+          "sun_size": 0.0,
+          "contact": false,
+          "contact_length": 0.3,
+          "contact_thickness": 0.1
+        },
+        "sun_cookie": "",
+        "sun_cookie_size": 20.0,
+        "ray_tracing": {
+          "enabled": false,
+          "bounces": 3,
+          "samples": 8,
+          "denoiser": "Auto",
+          "gi_distance": 50.0,
+          "mode": "Hybrid",
+          "paths": 1
+        }
+      }
+    },
+    {
+      "component": "Soundscape",
+      "soundscape": {
+        "weather": [],
+        "ducking": [],
+        "underwater": {
+          "buses": [],
+          "amount": 0.7,
+          "fade": 0.1
+        },
+        "reverb": {
+          "mix": 0.0,
+          "size": 0.5,
+          "decay": 1.5,
+          "damping": 0.5,
+          "excursion": 0.2
+        },
+        "reverb_impulse": "",
+        "reverb_buses": [
+          "Sfx"
+        ],
+        "occlusion": {
+          "enabled": false,
+          "wall_gain": 0.6,
+          "wall_muffle": 0.45,
+          "max_walls": 3,
+          "obstruction": 0.35
+        }
+      }
+    },
+    {
+      "component": "Post",
+      "post": {
+        "exposure_ev": 12.4,
+        "auto_exposure": {
+          "enabled": false,
+          "metering": "Spot",
+          "min_ev": 2.0,
+          "max_ev": 16.0,
+          "speed_up": 3.0,
+          "speed_down": 1.0,
+          "compensation": 0.0
+        },
+        "tonemapping": "TonyMcMapface",
+        "bloom_enabled": false,
+        "bloom_threshold": 1.0,
+        "bloom_intensity": 0.15,
+        "bloom_knee": 0.5,
+        "bloom_scatter": 0.7,
+        "bloom_dirt": "",
+        "bloom_dirt_intensity": 0.0,
+        "vignette_strength": 0.0,
+        "tone": {
+          "toe": 0.0,
+          "shoulder": 0.0
+        },
+        "grading": {
+          "temperature": 0.0,
+          "tint": 0.0,
+          "lift": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "gamma": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "gain": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "saturation": 1.0,
+          "contrast": 1.0,
+          "lut": "",
+          "lut_contribution": 1.0
+        },
+        "depth_of_field": {
+          "enabled": false,
+          "target": "",
+          "focus_distance": 10.0,
+          "f_stops": 2.8,
+          "bokeh": "Hexagonal",
+          "near": true,
+          "far_limit": 0.0,
+          "max_blur": 32.0
+        },
+        "motion_blur": {
+          "enabled": false,
+          "shutter_angle": 180.0,
+          "samples": 4
+        },
+        "ao": {
+          "radius": 0.7285,
+          "intensity": 1.0
+        },
+        "ssr": {
+          "enabled": false,
+          "roughness_cutoff": 0.4,
+          "thickness": 0.25
+        },
+        "chromatic_aberration": 0.0,
+        "grain": {
+          "intensity": 0.0,
+          "size": 1.5,
+          "response": 0.8
+        },
+        "sharpen": 0.0
+      }
+    },
+    {
+      "component": "Navigation",
+      "settings": {
+        "areas": [],
+        "links": []
+      }
+    },
+    {
+      "component": "Sky",
+      "sky": {
+        "kind": "Physical",
+        "sun": {
+          "mode": "Light",
+          "azimuth": 135.0,
+          "elevation": 54.7,
+          "latitude": 40.0,
+          "longitude": 0.0,
+          "day_of_year": 172,
+          "time_of_day": 12.0,
+          "utc_offset": 0.0
+        },
+        "physical": {
+          "sun_size": 0.53,
+          "limb_darkening": 0.6,
+          "sun_intensity": 1.0,
+          "tint_sun": true,
+          "moon": false,
+          "moon_size": 0.52,
+          "moon_phase": 0.5,
+          "moon_brightness": 2500.0,
+          "moon_halo": 0.03,
+          "moon_halo_power": 1000.0,
+          "moon_azimuth": 300.0,
+          "moon_elevation": 30.0,
+          "rayleigh": [
+            5.802,
+            13.558,
+            33.1
+          ],
+          "mie": 3.996,
+          "mie_g": 0.8,
+          "ozone": [
+            0.65,
+            1.881,
+            0.085
+          ],
+          "rayleigh_height": 8.0,
+          "mie_height": 1.2,
+          "ground_albedo": "#5A5A5A",
+          "horizon_curve": 1.0,
+          "planet_radius": 6360.0,
+          "atmosphere_height": 100.0,
+          "night_color": "#1A2B4D",
+          "night_brightness": 1.0,
+          "night_ramp": [
+            2.0,
+            -12.0
+          ],
+          "moon_light": true,
+          "moon_lux": 0.25,
+          "moon_color": "#C9D6FF",
+          "moon_shadows": false
+        },
+        "gradient": {
+          "top": "#2F6BC4",
+          "middle": "#A9CBE8",
+          "bottom": "#3A3F47",
+          "horizon_offset": 0.0,
+          "softness": 0.4,
+          "warmth": 0.5,
+          "warm_color": "#FF9A50",
+          "dither": true,
+          "brightness": 1000.0
+        },
+        "hdri": {
+          "path": "",
+          "brightness": 1000.0,
+          "rotation": 0.0,
+          "tilt": 0.0,
+          "tint": "#FFFFFF",
+          "blur": 0.0,
+          "seam_fix": 0.0
+        },
+        "background": true,
+        "reflections": true,
+        "lighting": true,
+        "ambient_dimmer": 1.0,
+        "exposure": 0.0,
+        "stars": {
+          "enabled": false,
+          "density": 0.35,
+          "brightness": 60.0,
+          "magnitude_slope": 3.0,
+          "color_variation": 0.5,
+          "twinkle": 0.3,
+          "twinkle_speed": 1.5,
+          "horizon_fade": 8.0,
+          "sun_fade": [
+            -2.0,
+            -14.0
+          ],
+          "milky_way": "",
+          "milky_way_brightness": 2.0,
+          "milky_way_rotation": 0.0,
+          "milky_way_tilt": 60.0
+        },
+        "aurora": {
+          "enabled": false,
+          "kp": 4.0,
+          "layers": 2,
+          "altitude": 100.0,
+          "height": 150.0,
+          "width": 60.0,
+          "ray_scale": 1.5,
+          "bottom_color": "#38FF8A",
+          "top_color": "#A64DFF",
+          "brightness": 8.0,
+          "speed": 1.0,
+          "horizon_glow": 0.3,
+          "pole_azimuth": 0.0
+        }
+      }
+    },
+    {
+      "component": "Fog",
+      "fog": {
+        "height": {
+          "enabled": false,
+          "base_height": 0.0,
+          "falloff": 0.05,
+          "distance": 400.0,
+          "start": 0.0,
+          "day_color": "#C2CAD2",
+          "dusk_color": "#E8A778",
+          "night_color": "#2A3344",
+          "sun_boost": 0.5,
+          "sun_boost_g": 0.75
+        },
+        "volumetric": {
+          "enabled": false,
+          "density": 0.02,
+          "base_height": 0.0,
+          "falloff": 0.1,
+          "anisotropy": 0.6,
+          "albedo": "#FFFFFF",
+          "emissive": "#000000",
+          "emissive_strength": 0.0,
+          "noise": 0.5,
+          "noise_scale": 12.0,
+          "noise_wind": [
+            1.0,
+            0.0,
+            0.5
+          ],
+          "range": 96.0,
+          "quality": "Medium",
+          "sun": true,
+          "ambient": 1.0,
+          "dust": {
+            "enabled": false,
+            "count": 600,
+            "size": 0.012,
+            "alpha": 0.6,
+            "twinkle": 0.5,
+            "drift": 0.05
+          },
+          "dust_height": 3.0
+        },
+        "aerial": {
+          "enabled": true,
+          "distance": 900.0,
+          "tint": "#FFFFFF",
+          "desaturation": 0.4,
+          "height_scale": 1200.0,
+          "blue_shift": 0.7
+        }
+      }
+    },
+    {
+      "component": "Clouds",
+      "clouds": {
+        "enabled": false,
+        "quality": "High",
+        "coverage": 0.5,
+        "density": 0.8,
+        "cloud_type": 0.7,
+        "bottom": 1500.0,
+        "top": 3500.0,
+        "tiling_km": 12.0,
+        "shear": [
+          0.0,
+          0.0
+        ],
+        "toe": 0.2,
+        "shoulder": 0.8,
+        "detail_scale": 6.0,
+        "erosion": 0.35,
+        "detail_speed": 1.0,
+        "anvil": 0.3,
+        "billow": 0.15,
+        "feather": 0.2,
+        "forward": 0.8,
+        "backward": -0.2,
+        "back_blend": 0.2,
+        "powder": 1.0,
+        "lightbleed": 0.3,
+        "ambient": 1.0,
+        "bottom_occlusion": 0.65,
+        "shadows": true,
+        "sun_shadows": true,
+        "moon_shadows": true,
+        "shadow_strength": 0.7,
+        "shadow_range": 20000.0,
+        "threshold": 0.01,
+        "shape_volume": "",
+        "detail_volume": "",
+        "blockiness": 0.0,
+        "step_size": 8.0,
+        "edge_softness": 0.25,
+        "top_tint": "#FFF9F3",
+        "underside_tint": "#D3E1FF",
+        "sun_light": 1.0,
+        "reuse": false
+      }
+    },
+    {
+      "component": "CloudLayers",
+      "layers": []
+    },
+    {
+      "component": "Lightning",
+      "lightning": {
+        "storm": false,
+        "rate": 6.0,
+        "region_min": [
+          -200.0,
+          0.0,
+          -200.0
+        ],
+        "region_max": [
+          200.0,
+          0.0,
+          200.0
+        ],
+        "intensity": 20000000.0,
+        "color": "#D8E4FF",
+        "decay": 0.35,
+        "flash_height": 60.0,
+        "range": 2000.0,
+        "sky_pulse": 6.0,
+        "thunder": true,
+        "thunder_volume": 80.0,
+        "thunder_sound": "",
+        "seed": 1
+      }
+    },
+    {
+      "component": "Wind",
+      "wind": {
+        "direction": 90.0,
+        "speed": 5.0,
+        "gust": 3.0,
+        "gust_frequency": 0.2,
+        "veer": 15.0,
+        "profile": true,
+        "reference_height": 10.0,
+        "roughness": 0.1,
+        "ground": 0.0,
+        "storm": 0.0,
+        "seed": 1,
+        "clouds": {
+          "altitude": 1500.0,
+          "follow": 1.0,
+          "advection": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "erosion": [
+            0.0,
+            0.5,
+            0.0
+          ],
+          "layer_scroll": 1.0,
+          "time_lapse": 1.0,
+          "seed": 1
+        }
+      }
+    },
+    {
+      "component": "Director",
+      "director": {
+        "enabled": false,
+        "time_of_day": 12.0,
+        "day_length": 600.0,
+        "loop_enabled": true,
+        "sun_azimuth": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "sun_elevation": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "moon_azimuth": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "moon_elevation": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "exposure": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "temperature": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "fog_density": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "cloud_coverage": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "cloud_type": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "precipitation": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "wetness": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "wind_speed": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "wind_direction": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "aurora_kp": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "lut_weight": {
+          "keys": [],
+          "loop_enabled": false
+        },
+        "presets": []
+      }
+    },
+    {
+      "component": "Surface",
+      "surface": {
+        "snow": 0.0,
+        "wetness": 0.0
+      }
+    },
+    {
+      "component": "Vfx",
+      "settings": {
+        "budget": 200000,
+        "cpu_only": false
+      }
+    },
+    {
+      "component": "Cutscenes",
+      "cutscenes": [
+        {
+          "name": "Guided walk",
+          "duration": 10.0,
+          "shots": [
+            {
+              "camera": "Guide",
+              "fov": 65.0,
+              "dur": 138.0,
+              "path": []
+            }
+          ],
+          "signals": [],
+          "slowmo": [],
+          "volumes": []
+        }
+      ]
+    },
+    {
+      "component": "Interface",
+      "screen": {
+        "version": 2,
+        "nodes": [],
+        "theme": "Dark",
+        "scale": "ConstantPixel",
+        "reference_size": [
+          960.0,
+          720.0
+        ],
+        "safe_area": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "component": "Lighting2d",
+      "lighting2d": {
+        "enabled": false,
+        "ambient_color": "#FFFFFF",
+        "ambient": 0.3,
+        "unlit_above": 100,
+        "ramp": [],
+        "sunrise": 6.0,
+        "sunset": 18.0,
+        "bounce": 0.0,
+        "bounce_color": "#B4B4B4",
+        "bounce_cell": 8.0
+      }
+    },
+    {
+      "component": "Post2d",
+      "post2d": {
+        "pixelation": 0,
+        "levels": 0,
+        "palette": [],
+        "dither": 0.0,
+        "outline": {
+          "strength": 0.0,
+          "color": "#000000",
+          "threshold": 0.2
+        },
+        "crt": {
+          "scanlines": 0.0,
+          "curvature": 0.0,
+          "vignette": 0.0,
+          "mask": 0.0
+        },
+        "split": 0.0
+      }
+    },
+    {
+      "component": "Camera2d",
+      "camera2d": {
+        "lock_x": false,
+        "lock_y": false,
+        "bounds": null,
+        "soft_edge": 0.0,
+        "zoom_height": 0.0,
+        "zoom": null,
+        "pixel_snap": false,
+        "rotation": 0.0,
+        "shake": {
+          "max_offset": 24.0,
+          "max_angle": 3.0,
+          "frequency": 25.0,
+          "decay": 1.5
+        }
+      }
+    }
+  ],
+  "actors": [
+    {
+      "id": "42e234be96274204b19220044dba12f3",
+      "name": "Player",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -96.0,
+              12.494048,
+              34.0
+            ],
+            "rotation": [
+              0.0,
+              -53.130104,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Sphere",
+            "color": "#4C97FF",
+            "radius": 0.5
+          }
+        },
+        {
+          "component": "Render",
+          "visible": false,
+          "layer": 0
+        },
+        {
+          "component": "Rigidbody",
+          "rigidbody": {
+            "id": "42e234be96274204b19220044dba12f3-rigidbody",
+            "body_type": "Kinematic",
+            "simulated": true,
+            "mass": {
+              "mode": "Density",
+              "density": 1.0
+            },
+            "linear_damping": 0.0,
+            "angular_damping": 0.05,
+            "use_gravity": true,
+            "gravity_scale": 1.0,
+            "interpolation": "Interpolate",
+            "collision_detection": "Discrete",
+            "constraints": {
+              "freeze_position": [
+                false,
+                false,
+                false
+              ],
+              "freeze_rotation": [
+                true,
+                true,
+                true
+              ]
+            },
+            "max_linear_velocity": 10000.0,
+            "max_angular_velocity": 7.0,
+            "sleep_threshold": 0.005,
+            "max_depenetration_velocity": 10.0
+          }
+        },
+        {
+          "component": "Collider",
+          "collider": {
+            "id": "42e234be96274204b19220044dba12f3-collider",
+            "name": "Legacy shape",
+            "enabled": true,
+            "geometry": {
+              "kind": "FromLook"
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "material": {
+              "kind": "Asset",
+              "id": "material-1"
+            },
+            "trigger": false,
+            "layer": 1,
+            "queryable": true,
+            "one_way": false
+          }
+        },
+        {
+          "component": "CharacterController",
+          "controller": {
+            "id": "d7adfab234ad424b980c7e8c0f5a3d13",
+            "enabled": true,
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "radius": 0.5,
+            "height": 2.0,
+            "slope_limit": 45.0,
+            "step_offset": 0.3,
+            "skin_width": 0.08,
+            "min_move_distance": 0.001,
+            "detect_collisions": true,
+            "overlap_recovery": true,
+            "layer": 1,
+            "up": [
+              0.0,
+              1.0,
+              0.0
+            ]
+          }
+        },
+        {
+          "component": "CharacterMotor",
+          "motor": {
+            "id": "26be6e0f94384c19b62f0a7351f62a99",
+            "enabled": true,
+            "owner": "Player",
+            "player": 0,
+            "space": "Camera",
+            "top_down": false,
+            "walk_speed": 2.4,
+            "sprint_speed": 5.0,
+            "crouch_speed": 2.5,
+            "ground_acceleration": 50.0,
+            "ground_braking": 60.0,
+            "air_acceleration": 15.0,
+            "air_control": 1.0,
+            "turn_speed": 0.0,
+            "normalize_input": true,
+            "gravity_scale": 1.0,
+            "terminal_fall_speed": 50.0,
+            "ground_snap_distance": 0.3,
+            "slide_on_steep": false,
+            "slide_speed": 6.0,
+            "jump_height": 1.2,
+            "max_jumps": 1,
+            "jump_cut": 0.5,
+            "coyote_time": 0.1,
+            "jump_buffer": 0.1,
+            "crouch_height": 1.0,
+            "external_drag": 20.0
+          }
+        },
+        {
+          "component": "Camera",
+          "camera": {
+            "view": "FirstPerson",
+            "offset": [
+              0.0,
+              0.7,
+              0.0
+            ],
+            "distance": 6.0,
+            "pitch": 0.0,
+            "fov": 75.0
+          }
+        },
+        {
+          "component": "PlayerCamera",
+          "player_camera": {
+            "enabled": true,
+            "player": 0,
+            "look": true,
+            "sensitivity": 0.12,
+            "stick_speed": 180.0,
+            "invert_y": false,
+            "min_pitch": -80.0,
+            "max_pitch": 80.0,
+            "turn_body": true,
+            "smoothing": 0.0,
+            "collision": false,
+            "collision_radius": 0.25,
+            "min_distance": 0.6,
+            "zoom": false,
+            "zoom_min": 2.0,
+            "zoom_max": 12.0,
+            "zoom_speed": 1.0,
+            "dead_zone": [
+              0.0,
+              0.0
+            ],
+            "look_ahead": 0.0,
+            "look_ahead_smoothing": 0.25,
+            "eye_follows_stance": true
+          }
+        }
+      ],
+      "strands": [],
+      "floating_values": [],
+      "comments": [],
+      "variables": [],
+      "lists": [],
+      "dicts": [],
+      "block_defs": []
+    },
+    {
+      "id": "2d1e557b5047498ab6c87e2a9824bc0d",
+      "name": "Coast",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0.0,
+              -8.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Terrain",
+          "terrain": {
+            "size": [
+              256.0,
+              256.0
+            ],
+            "height": 40.0,
+            "resolution": 513,
+            "heights": "2573d039c91af4934a165536",
+            "splat": "ec9fe8823532eebea066a5af",
+            "holes": "",
+            "layers": [
+              {
+                "name": "Turf",
+                "color": "#CDD3AE",
+                "albedo_texture": "assets/ground/forrest_ground_01_diffuse.jpg",
+                "normal_texture": "assets/ground/forrest_ground_01_normal.jpg",
+                "roughness_texture": "assets/ground/forrest_ground_01_rough.jpg",
+                "roughness": 0.85,
+                "texel_density": 0.33333334,
+                "rules": {
+                  "enabled": false,
+                  "slope": [
+                    0.0,
+                    90.0
+                  ],
+                  "height": [
+                    -100000.0,
+                    100000.0
+                  ],
+                  "curvature": 0.0,
+                  "softness": 0.3
+                }
+              },
+              {
+                "name": "Sand",
+                "color": "#DCE0CE",
+                "albedo_texture": "assets/ground/withered_grass_diffuse.jpg",
+                "normal_texture": "assets/ground/withered_grass_normal.jpg",
+                "roughness_texture": "assets/ground/withered_grass_rough.jpg",
+                "roughness": 0.85,
+                "texel_density": 0.2857143,
+                "rules": {
+                  "enabled": true,
+                  "slope": [
+                    0.0,
+                    32.0
+                  ],
+                  "height": [
+                    -100.0,
+                    10.0
+                  ],
+                  "curvature": 0.0,
+                  "softness": 0.25
+                }
+              },
+              {
+                "name": "Litter",
+                "color": "#B5A88F",
+                "albedo_texture": "assets/ground/forest_leaves_02_diffuse.jpg",
+                "normal_texture": "assets/ground/forest_leaves_02_normal.jpg",
+                "roughness_texture": "assets/ground/forest_leaves_02_rough.jpg",
+                "roughness": 0.85,
+                "texel_density": 0.33333334,
+                "rules": {
+                  "enabled": false,
+                  "slope": [
+                    0.0,
+                    90.0
+                  ],
+                  "height": [
+                    -100000.0,
+                    100000.0
+                  ],
+                  "curvature": 0.0,
+                  "softness": 0.3
+                }
+              },
+              {
+                "name": "Trail",
+                "color": "#FFFFFF",
+                "albedo_texture": "assets/ground/rocky_trail_diffuse.jpg",
+                "normal_texture": "assets/ground/rocky_trail_normal.jpg",
+                "roughness_texture": "assets/ground/rocky_trail_rough.jpg",
+                "roughness": 0.85,
+                "texel_density": 0.41666666,
+                "rules": {
+                  "enabled": false,
+                  "slope": [
+                    0.0,
+                    90.0
+                  ],
+                  "height": [
+                    -100000.0,
+                    100000.0
+                  ],
+                  "curvature": 0.0,
+                  "softness": 0.3
+                }
+              }
+            ],
+            "pixel_error": 4.0,
+            "collision": true,
+            "texturing": {
+              "stochastic": true,
+              "stochastic_contrast": 0.5,
+              "macro_texture": "",
+              "macro_size": 37.0,
+              "macro_strength": 0.45,
+              "detail_texture": "",
+              "detail_size": 0.5,
+              "detail_strength": 0.0,
+              "detail_distance": 20.0,
+              "masks": {
+                "slope": {
+                  "enabled": false,
+                  "start": 35.0,
+                  "blend": 10.0,
+                  "invert": false,
+                  "color": "#6E6A64",
+                  "strength": 1.0,
+                  "roughness": 0.8
+                },
+                "height": {
+                  "enabled": false,
+                  "start": 35.0,
+                  "blend": 10.0,
+                  "invert": false,
+                  "color": "#6E6A64",
+                  "strength": 1.0,
+                  "roughness": 0.8
+                },
+                "cavity": {
+                  "enabled": false,
+                  "start": 1.0,
+                  "blend": 10.0,
+                  "invert": false,
+                  "color": "#6E6A64",
+                  "strength": 1.0,
+                  "roughness": 0.8
+                },
+                "snow": {
+                  "enabled": false,
+                  "amount": 1.0,
+                  "max_slope": 50.0,
+                  "min_height": -100000.0,
+                  "blend": 8.0,
+                  "color": "#F2F5F8",
+                  "roughness": 0.75
+                },
+                "wetness": {
+                  "enabled": false,
+                  "amount": 1.0,
+                  "darken": 0.4,
+                  "roughness": 0.08,
+                  "puddles": 0.5
+                }
+              }
+            },
+            "grass": [
+              {
+                "name": "Turf: mat",
+                "layer": 0,
+                "density": 58.0,
+                "height": [
+                  0.04,
+                  0.11
+                ],
+                "width": 0.013,
+                "base_color": "#74853F",
+                "tip_color": "#9DAE5E",
+                "variation": 0.35,
+                "stiffness": 0.5,
+                "wind": 1.0,
+                "max_slope": 44.0,
+                "fade_start": 16.0,
+                "cull_distance": 16.0,
+                "density_map": "",
+                "seed": 84,
+                "rules": [
+                  {
+                    "name": "Shaded out under the trees",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 2.2,
+                    "fade": 2.0,
+                    "effect": "Less",
+                    "amount": 0.9,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Cropped by the wind",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.15,
+                    "fade": 0.4,
+                    "effect": "Resize",
+                    "amount": 1.0,
+                    "size": 0.55
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Logs*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              },
+              {
+                "name": "Turf: green",
+                "layer": 0,
+                "density": 44.0,
+                "height": [
+                  0.08,
+                  0.24
+                ],
+                "width": 0.013,
+                "base_color": "#6B7A3C",
+                "tip_color": "#A9B567",
+                "variation": 0.35,
+                "stiffness": 0.5,
+                "wind": 1.0,
+                "max_slope": 44.0,
+                "fade_start": 30.0,
+                "cull_distance": 30.0,
+                "density_map": "",
+                "seed": 81,
+                "rules": [
+                  {
+                    "name": "Shaded out under the trees",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 2.2,
+                    "fade": 2.0,
+                    "effect": "Less",
+                    "amount": 0.9,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Cropped by the wind",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.15,
+                    "fade": 0.4,
+                    "effect": "Resize",
+                    "amount": 1.0,
+                    "size": 0.55
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Logs*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              },
+              {
+                "name": "Turf: straw",
+                "layer": 0,
+                "density": 18.0,
+                "height": [
+                  0.14,
+                  0.42
+                ],
+                "width": 0.013,
+                "base_color": "#8C8450",
+                "tip_color": "#D6C88E",
+                "variation": 0.35,
+                "stiffness": 0.5,
+                "wind": 1.0,
+                "max_slope": 44.0,
+                "fade_start": 30.0,
+                "cull_distance": 42.0,
+                "density_map": "",
+                "seed": 83,
+                "rules": [
+                  {
+                    "name": "Shaded out under the trees",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 2.2,
+                    "fade": 2.0,
+                    "effect": "Less",
+                    "amount": 0.9,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Cropped by the wind",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.15,
+                    "fade": 0.4,
+                    "effect": "Resize",
+                    "amount": 1.0,
+                    "size": 0.55
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Logs*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              },
+              {
+                "name": "Marram",
+                "layer": -1,
+                "density": 30.0,
+                "height": [
+                  0.35,
+                  0.8
+                ],
+                "width": 0.02,
+                "base_color": "#5F6B3A",
+                "tip_color": "#C3BC86",
+                "variation": 0.2,
+                "stiffness": 0.5,
+                "wind": 1.0,
+                "max_slope": 40.0,
+                "fade_start": 30.0,
+                "cull_distance": 52.0,
+                "density_map": "",
+                "seed": 82,
+                "rules": [
+                  {
+                    "name": "On the dune",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 1.9,
+                    "to": 3.6,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Only behind the beach",
+                    "enabled": true,
+                    "source": "Shore",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 15.0,
+                    "to": 44.0,
+                    "fade": 6.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              }
+            ],
+            "scatter": [
+              {
+                "name": "Rocks: slabs",
+                "model": "assets/nature/namaqualand_boulder_02/rock_slab.gltf",
+                "model_lod1": "assets/nature/namaqualand_boulder_02/rock_slab_far.gltf",
+                "shape": "Rock",
+                "color": "#FFFFFF",
+                "density": 1.1,
+                "spacing": 5.0,
+                "clumping": 0.7,
+                "clump_size": 22.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.5,
+                  1.5
+                ],
+                "tint": 0.1,
+                "align": 0.7,
+                "sink": 0.14,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.85,
+                "lod1_distance": 26.0,
+                "billboard": "assets/nature/namaqualand_boulder_02/rock_slab_speck.gltf",
+                "billboard_distance": 70.0,
+                "cull_distance": 190.0,
+                "density_map": "",
+                "seed": 11,
+                "rules": [
+                  {
+                    "name": "Where the wind strips the soil",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 0.3,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.9,
+                    "fade": 1.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Rocks: rubble",
+                "model": "assets/nature/namaqualand_boulder_05/rock_small.gltf",
+                "model_lod1": "assets/nature/namaqualand_boulder_05/rock_small_far.gltf",
+                "shape": "Rock",
+                "color": "#FFFFFF",
+                "density": 16.0,
+                "spacing": 1.3,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.25,
+                  0.8
+                ],
+                "tint": 0.12,
+                "align": 0.8,
+                "sink": 0.08,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.45,
+                "lod1_distance": 12.0,
+                "billboard": "assets/nature/namaqualand_boulder_05/rock_small_speck.gltf",
+                "billboard_distance": 34.0,
+                "cull_distance": 80.0,
+                "density_map": "",
+                "seed": 12,
+                "rules": [
+                  {
+                    "name": "Broken off the slabs",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks: slabs",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.6,
+                    "fade": 2.6,
+                    "effect": "Only",
+                    "amount": 0.97,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "By the boulders too",
+                    "enabled": true,
+                    "source": "Actor",
+                    "of": "Boulder*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.5,
+                    "fade": 2.0,
+                    "effect": "Grow",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 0.7,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Trees: leaning",
+                "model": "assets/nature/island_tree_01/tree_leaning.gltf",
+                "model_lod1": "assets/nature/island_tree_01/tree_leaning_far.gltf",
+                "shape": "Tree",
+                "color": "#FFFFFF",
+                "density": 2.1,
+                "spacing": 4.6,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.85,
+                  1.35
+                ],
+                "tint": 0.12,
+                "align": 0.0,
+                "sink": 0.1,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.34,
+                "lod1_distance": 16.0,
+                "billboard": "assets/nature/island_tree_01/tree_leaning_speck.gltf",
+                "billboard_distance": 60.0,
+                "cull_distance": 170.0,
+                "density_map": "",
+                "seed": 21,
+                "rules": [
+                  {
+                    "name": "In the painted grove",
+                    "enabled": true,
+                    "source": "Mask",
+                    "of": "Grove",
+                    "side": "Around",
+                    "from": 1.0,
+                    "to": 1.0,
+                    "fade": 1.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Out of the wind",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.45,
+                    "to": 1.0,
+                    "fade": 0.3,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.2,
+                    "fade": 0.8,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Trees: low",
+                "model": "assets/nature/island_tree_02/tree_low.gltf",
+                "model_lod1": "assets/nature/island_tree_02/tree_low_far.gltf",
+                "shape": "Tree",
+                "color": "#FFFFFF",
+                "density": 2.1,
+                "spacing": 4.6,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.85,
+                  1.35
+                ],
+                "tint": 0.12,
+                "align": 0.0,
+                "sink": 0.1,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.34,
+                "lod1_distance": 16.0,
+                "billboard": "assets/nature/island_tree_02/tree_low_speck.gltf",
+                "billboard_distance": 60.0,
+                "cull_distance": 170.0,
+                "density_map": "",
+                "seed": 22,
+                "rules": [
+                  {
+                    "name": "In the painted grove",
+                    "enabled": true,
+                    "source": "Mask",
+                    "of": "Grove",
+                    "side": "Around",
+                    "from": 1.0,
+                    "to": 1.0,
+                    "fade": 1.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Out of the wind",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.45,
+                    "to": 1.0,
+                    "fade": 0.3,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.2,
+                    "fade": 0.8,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Room for the leaning ones",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees: leaning",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 2.2,
+                    "fade": 1.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Logs: stout",
+                "model": "assets/nature/dead_tree_trunk_02/log.gltf",
+                "model_lod1": "assets/nature/dead_tree_trunk_02/log_far.gltf",
+                "shape": "Rock",
+                "color": "#FFFFFF",
+                "density": 1.1,
+                "spacing": 7.0,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.8,
+                  1.15
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.24,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.4,
+                "length": 4.0,
+                "lod1_distance": 14.0,
+                "billboard": "assets/nature/dead_tree_trunk_02/log_speck.gltf",
+                "billboard_distance": 40.0,
+                "cull_distance": 95.0,
+                "density_map": "",
+                "seed": 31,
+                "rules": [
+                  {
+                    "name": "In the painted grove",
+                    "enabled": true,
+                    "source": "Mask",
+                    "of": "Grove",
+                    "side": "Around",
+                    "from": 1.0,
+                    "to": 1.0,
+                    "fade": 1.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Under Trees*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 1.0,
+                    "to": 7.0,
+                    "fade": 3.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.6,
+                    "fade": 0.6,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Logs: thin",
+                "model": "assets/nature/dead_tree_trunk/log_thin.gltf",
+                "model_lod1": "assets/nature/dead_tree_trunk/log_thin_far.gltf",
+                "shape": "Rock",
+                "color": "#FFFFFF",
+                "density": 1.8,
+                "spacing": 7.0,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.7,
+                  1.2
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.05,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.13,
+                "length": 3.0,
+                "lod1_distance": 12.0,
+                "billboard": "assets/nature/dead_tree_trunk/log_thin_speck.gltf",
+                "billboard_distance": 34.0,
+                "cull_distance": 80.0,
+                "density_map": "",
+                "seed": 32,
+                "rules": [
+                  {
+                    "name": "In the painted grove",
+                    "enabled": true,
+                    "source": "Mask",
+                    "of": "Grove",
+                    "side": "Around",
+                    "from": 1.0,
+                    "to": 1.0,
+                    "fade": 1.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Under Trees*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 1.0,
+                    "to": 7.0,
+                    "fade": 3.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.6,
+                    "fade": 0.6,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Bushes: wide",
+                "model": "assets/nature/searsia_burchellii/bush_wide.gltf",
+                "model_lod1": "assets/nature/searsia_burchellii/bush_wide_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 3.4,
+                "spacing": 2.8,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.45,
+                  0.95
+                ],
+                "tint": 0.12,
+                "align": 0.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.9,
+                "lod1_distance": 12.0,
+                "billboard": "assets/nature/searsia_burchellii/bush_wide_speck.gltf",
+                "billboard_distance": 34.0,
+                "cull_distance": 130.0,
+                "density_map": "",
+                "seed": 41,
+                "rules": [
+                  {
+                    "name": "At the edge of the trees",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 2.0,
+                    "to": 6.0,
+                    "fade": 2.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.1,
+                    "fade": 2.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Logs*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Bushes: small",
+                "model": "assets/nature/searsia_lucida/bush_round.gltf",
+                "model_lod1": "assets/nature/searsia_lucida/bush_round_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 26.0,
+                "spacing": 1.5,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.55,
+                  1.05
+                ],
+                "tint": 0.12,
+                "align": 0.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.45,
+                "lod1_distance": 11.0,
+                "billboard": "assets/nature/searsia_lucida/bush_round_speck.gltf",
+                "billboard_distance": 30.0,
+                "cull_distance": 100.0,
+                "density_map": "",
+                "seed": 42,
+                "rules": [
+                  {
+                    "name": "In the lee of rocks",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks: slabs",
+                    "side": "Lee",
+                    "from": 0.0,
+                    "to": 1.8,
+                    "fade": 1.4,
+                    "effect": "Only",
+                    "amount": 0.985,
+                    "size": 1.3
+                  },
+                  {
+                    "name": "By the boulders too",
+                    "enabled": true,
+                    "source": "Actor",
+                    "of": "Boulder*",
+                    "side": "Lee",
+                    "from": 0.0,
+                    "to": 3.2,
+                    "fade": 2.0,
+                    "effect": "Grow",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.4,
+                    "fade": 1.4,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Ferns",
+                "model": "assets/nature/fern_02/fern.gltf",
+                "model_lod1": "assets/nature/fern_02/fern_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 100.0,
+                "spacing": 0.7,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  50.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.6,
+                  1.3
+                ],
+                "tint": 0.12,
+                "align": 0.5,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.4,
+                "lod1_distance": 8.0,
+                "billboard": "assets/nature/fern_02/fern_speck.gltf",
+                "billboard_distance": 20.0,
+                "cull_distance": 55.0,
+                "density_map": "",
+                "seed": 51,
+                "rules": [
+                  {
+                    "name": "Under Trees*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 0.3,
+                    "to": 2.6,
+                    "fade": 2.0,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Thick along the logs",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.5,
+                    "fade": 1.0,
+                    "effect": "Grow",
+                    "amount": 1.0,
+                    "size": 1.2
+                  },
+                  {
+                    "name": "Keep off Trees*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Logs*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              },
+              {
+                "name": "Periwinkles",
+                "model": "assets/nature/periwinkle_plant/periwinkle.gltf",
+                "model_lod1": "assets/nature/periwinkle_plant/periwinkle_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 100.0,
+                "spacing": 0.5,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.6,
+                  1.1
+                ],
+                "tint": 0.12,
+                "align": 0.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.1,
+                "lod1_distance": 7.0,
+                "billboard": "assets/nature/periwinkle_plant/periwinkle_speck.gltf",
+                "billboard_distance": 16.0,
+                "cull_distance": 36.0,
+                "density_map": "",
+                "seed": 52,
+                "rules": [
+                  {
+                    "name": "In the rot along the logs",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.35,
+                    "fade": 0.7,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Logs*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Logs*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.1,
+                    "fade": 0.9,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Bark",
+                "model": "assets/nature/bark_debris_01/bark.gltf",
+                "model_lod1": "assets/nature/bark_debris_01/bark_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 60.0,
+                "spacing": 0.8,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.7,
+                  1.5
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.0,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.1,
+                "length": 0.4,
+                "lod1_distance": 6.0,
+                "billboard": "assets/nature/bark_debris_01/bark_speck.gltf",
+                "billboard_distance": 14.0,
+                "cull_distance": 30.0,
+                "density_map": "",
+                "seed": 53,
+                "rules": [
+                  {
+                    "name": "Shed by the trees",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Trees*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.2,
+                    "fade": 1.6,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.6,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Succulents",
+                "model": "assets/nature/cheiridopsis_succulent/succulent.gltf",
+                "model_lod1": "assets/nature/cheiridopsis_succulent/succulent_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 60.0,
+                "spacing": 0.9,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.5,
+                  1.15
+                ],
+                "tint": 0.12,
+                "align": 0.9,
+                "sink": 0.05,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.3,
+                "lod1_distance": 8.0,
+                "billboard": "assets/nature/cheiridopsis_succulent/succulent_speck.gltf",
+                "billboard_distance": 20.0,
+                "cull_distance": 50.0,
+                "density_map": "",
+                "seed": 61,
+                "rules": [
+                  {
+                    "name": "In the lee of rocks",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Lee",
+                    "from": 0.0,
+                    "to": 1.0,
+                    "fade": 1.0,
+                    "effect": "Only",
+                    "amount": 0.99,
+                    "size": 1.25
+                  },
+                  {
+                    "name": "By the boulders too",
+                    "enabled": true,
+                    "source": "Actor",
+                    "of": "Boulder*",
+                    "side": "Lee",
+                    "from": 0.0,
+                    "to": 1.6,
+                    "fade": 2.0,
+                    "effect": "Grow",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 1.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Gazanias",
+                "model": "assets/nature/flower_gazania/gazania.gltf",
+                "model_lod1": "assets/nature/flower_gazania/gazania_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 55.0,
+                "spacing": 0.7,
+                "clumping": 0.9,
+                "clump_size": 7.0,
+                "layer": 0,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.7,
+                  1.2
+                ],
+                "tint": 0.12,
+                "align": 0.4,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.15,
+                "lod1_distance": 7.0,
+                "billboard": "assets/nature/flower_gazania/gazania_speck.gltf",
+                "billboard_distance": 18.0,
+                "cull_distance": 42.0,
+                "density_map": "",
+                "seed": 62,
+                "rules": [
+                  {
+                    "name": "Open ground only",
+                    "enabled": true,
+                    "source": "Mask",
+                    "of": "Grove",
+                    "side": "Around",
+                    "from": 0.1,
+                    "to": 1.0,
+                    "fade": 0.1,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              },
+              {
+                "name": "Tussocks",
+                "model": "assets/nature/grass_medium_02/tussock.gltf",
+                "model_lod1": "assets/nature/grass_medium_02/tussock_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 100.0,
+                "spacing": 0.55,
+                "clumping": 0.5,
+                "clump_size": 5.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  46.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.9,
+                  2.1
+                ],
+                "tint": 0.12,
+                "align": 0.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.15,
+                "lod1_distance": 7.0,
+                "billboard": "assets/nature/grass_medium_02/tussock_speck.gltf",
+                "billboard_distance": 18.0,
+                "cull_distance": 48.0,
+                "density_map": "",
+                "seed": 63,
+                "rules": [
+                  {
+                    "name": "Thinner where the grove shades it",
+                    "enabled": true,
+                    "source": "Mask",
+                    "of": "Grove",
+                    "side": "Around",
+                    "from": 0.5,
+                    "to": 1.0,
+                    "fade": 0.5,
+                    "effect": "Less",
+                    "amount": 0.9,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Kept low by the wind",
+                    "enabled": true,
+                    "source": "Shelter",
+                    "of": "",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.15,
+                    "fade": 0.4,
+                    "effect": "Less",
+                    "amount": 0.45,
+                    "size": 0.6
+                  },
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Keep off Rocks*",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Rocks*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.0,
+                    "fade": 0.3,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Worn down beside Trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.3,
+                    "fade": 3.0,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 0.5
+                  }
+                ]
+              },
+              {
+                "name": "Iceplants",
+                "model": "assets/nature/crystalline_iceplant/iceplant.gltf",
+                "model_lod1": "assets/nature/crystalline_iceplant/iceplant_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 70.0,
+                "spacing": 0.9,
+                "clumping": 0.85,
+                "clump_size": 6.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  40.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  1.0,
+                  2.4
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.2,
+                "lod1_distance": 7.0,
+                "billboard": "assets/nature/crystalline_iceplant/iceplant_speck.gltf",
+                "billboard_distance": 18.0,
+                "cull_distance": 42.0,
+                "density_map": "",
+                "seed": 64,
+                "rules": [
+                  {
+                    "name": "On the foot of the dune",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 1.5,
+                    "to": 2.6,
+                    "fade": 0.4,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Clear of the trail",
+                    "enabled": true,
+                    "source": "Paint",
+                    "of": "Trail",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.2,
+                    "fade": 0.8,
+                    "effect": "Less",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Driftwood: trunks",
+                "model": "assets/nature/dead_quiver_trunk/driftwood.gltf",
+                "model_lod1": "assets/nature/dead_quiver_trunk/driftwood_far.gltf",
+                "shape": "Rock",
+                "color": "#FFFFFF",
+                "density": 9.0,
+                "spacing": 2.6,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  24.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.6,
+                  1.5
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.05,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.14,
+                "length": 2.0,
+                "lod1_distance": 12.0,
+                "billboard": "assets/nature/dead_quiver_trunk/driftwood_speck.gltf",
+                "billboard_distance": 34.0,
+                "cull_distance": 90.0,
+                "density_map": "",
+                "seed": 71,
+                "rules": [
+                  {
+                    "name": "Thrown up by storms",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 0.75,
+                    "to": 1.15,
+                    "fade": 0.3,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Driftwood: branches",
+                "model": "assets/nature/dry_branches_medium_01/branch.gltf",
+                "model_lod1": "assets/nature/dry_branches_medium_01/branch_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 100.0,
+                "spacing": 0.55,
+                "clumping": 0.5,
+                "clump_size": 4.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  24.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.35,
+                  0.9
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.12,
+                "length": 1.2,
+                "lod1_distance": 8.0,
+                "billboard": "assets/nature/dry_branches_medium_01/branch_speck.gltf",
+                "billboard_distance": 22.0,
+                "cull_distance": 55.0,
+                "density_map": "",
+                "seed": 72,
+                "rules": [
+                  {
+                    "name": "Left by the last high tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 0.6,
+                    "to": 0.84,
+                    "fade": 0.12,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Driftwood: roots",
+                "model": "assets/nature/root_cluster_02/roots.gltf",
+                "model_lod1": "assets/nature/root_cluster_02/roots_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 100.0,
+                "spacing": 0.6,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  24.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.35,
+                  0.9
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.01,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.1,
+                "length": 1.2,
+                "lod1_distance": 8.0,
+                "billboard": "assets/nature/root_cluster_02/roots_speck.gltf",
+                "billboard_distance": 20.0,
+                "cull_distance": 46.0,
+                "density_map": "",
+                "seed": 73,
+                "rules": [
+                  {
+                    "name": "Left by the last high tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 0.6,
+                    "to": 0.84,
+                    "fade": 0.12,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Shells",
+                "model": "assets/nature/lambis_shell/shell.gltf",
+                "model_lod1": "assets/nature/lambis_shell/shell_far.gltf",
+                "shape": "Bush",
+                "color": "#FFFFFF",
+                "density": 60.0,
+                "spacing": 0.6,
+                "clumping": 0.0,
+                "clump_size": 24.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  24.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.6,
+                  1.3
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.005,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.06,
+                "lod1_distance": 5.0,
+                "billboard": "assets/nature/lambis_shell/shell_speck.gltf",
+                "billboard_distance": 11.0,
+                "cull_distance": 26.0,
+                "density_map": "",
+                "seed": 74,
+                "rules": [
+                  {
+                    "name": "Below the wrack",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 0.15,
+                    "to": 0.7,
+                    "fade": 0.15,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
+                  {
+                    "name": "Caught in the driftwood",
+                    "enabled": true,
+                    "source": "Layer",
+                    "of": "Driftwood*",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 0.25,
+                    "fade": 0.4,
+                    "effect": "More",
+                    "amount": 3.0,
+                    "size": 1.0
+                  }
+                ]
+              },
+              {
+                "name": "Pebbles",
+                "model": "assets/nature/namaqualand_rocks_01/pebble.gltf",
+                "model_lod1": "assets/nature/namaqualand_rocks_01/pebble_far.gltf",
+                "shape": "Rock",
+                "color": "#FFFFFF",
+                "density": 90.0,
+                "spacing": 0.6,
+                "clumping": 0.9,
+                "clump_size": 5.0,
+                "layer": -1,
+                "slope": [
+                  0.0,
+                  24.0
+                ],
+                "altitude": [
+                  -100000.0,
+                  100000.0
+                ],
+                "scale": [
+                  0.4,
+                  1.3
+                ],
+                "tint": 0.12,
+                "align": 1.0,
+                "sink": 0.02,
+                "avoid_actors": true,
+                "collide": true,
+                "radius": 0.11,
+                "lod1_distance": 6.0,
+                "billboard": "assets/nature/namaqualand_rocks_01/pebble_speck.gltf",
+                "billboard_distance": 14.0,
+                "cull_distance": 34.0,
+                "density_map": "",
+                "seed": 75,
+                "rules": [
+                  {
+                    "name": "Sorted by the waves",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 0.0,
+                    "to": 1.0,
+                    "fade": 0.3,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  }
+                ]
+              }
+            ],
+            "ecology": {
+              "enabled": true,
+              "wind": 90.0,
+              "masks": [
+                {
+                  "name": "Grove",
+                  "map": "5e9981fa2ac44fb82415b456",
+                  "keep_clear": false
+                },
+                {
+                  "name": "Lookout",
+                  "map": "4190e5c024d31789efa10a12",
+                  "keep_clear": true
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "strands": [],
+      "floating_values": [],
+      "comments": [],
+      "variables": [],
+      "lists": [],
+      "dicts": [],
+      "block_defs": []
+    },
+    {
+      "id": "f6d17bbd38c04a8eba7f2cae95ab464e",
+      "name": "Sea",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Water",
+          "water": {
+            "kind": "Ocean",
+            "size": [
+              40.0,
+              40.0
+            ],
+            "depth": 30.0,
+            "waves": {
+              "amplitude": 0.16,
+              "wavelength": 11.0,
+              "steepness": 0.5,
+              "chop": 0.4,
+              "count": 10,
+              "direction": 20.0,
+              "spread": 40.0,
+              "follow_wind": false,
+              "wind": 0.0,
+              "fetch": 2.0,
+              "speed": 1.0,
+              "seed": 1,
+              "turn": 6.0
+            },
+            "detail": {
+              "strength": 1.0,
+              "scale": 3.0
+            },
+            "look": {
+              "shallow": "#4F8F86",
+              "deep": "#123C4C",
+              "absorption": 6.0,
+              "clarity": 0.85,
+              "refraction": 0.3,
+              "roughness": 0.06,
+              "glint": 1.0
+            },
+            "foam": {
+              "amount": 1.0,
+              "color": "#F2F6F8",
+              "shore": 0.5,
+              "crest": 0.45,
+              "scale": 2.5,
+              "drift": 0.2
+            },
+            "reflections": {
+              "mode": "Auto",
+              "probe_resolution": 128,
+              "probe_refresh": 30,
+              "strength": 1.0,
+              "planar_scale": 0.5
+            },
+            "flow": [
+              0.0,
+              0.0
+            ],
+            "underwater": {
+              "fog": "#0F4C5C",
+              "distance": 18.0,
+              "caustics": 1.0,
+              "caustics_scale": 3.0,
+              "caustics_texture": ""
+            },
+            "splash": {
+              "min_speed": 1.5,
+              "particles": 16,
+              "ripples": true,
+              "sound": ""
+            },
+            "ripples": {
+              "enabled": true,
+              "speed": 2.0,
+              "fade": 3.0,
+              "wake": 1.0,
+              "extent": 48.0
+            }
+          }
+        }
+      ],
+      "strands": [],
+      "floating_values": [],
+      "comments": [],
+      "variables": [],
+      "lists": [],
+      "dicts": [],
+      "block_defs": []
+    },
+    {
+      "id": "3dfa049a07c7401ab80d6d4f6dccae55",
+      "name": "Boulder: lookout",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -83.0,
+              10.756951,
+              31.0
+            ],
+            "rotation": [
+              0.0,
+              35.0,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Model",
+            "path": "assets/nature/namaqualand_boulder_03/boulder_tall.gltf",
+            "tint": "#FFFFFF",
+            "scale": [
+              1.5,
+              1.5,
+              1.5
+            ],
+            "animation": ""
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Collider",
+          "collider": {
+            "id": "b62d4a26678b4e868fbf36d1c3847c38",
+            "name": "",
+            "enabled": true,
+            "geometry": {
+              "kind": "Shape",
+              "shape": {
+                "kind": "TriangleMesh",
+                "mesh": "assets/nature/namaqualand_boulder_03/boulder_tall_far.gltf"
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "material": {
+              "kind": "Default"
+            },
+            "trigger": false,
+            "layer": 1,
+            "queryable": true,
+            "one_way": false
+          }
+        }
+      ],
+      "strands": [],
+      "floating_values": [],
+      "comments": [],
+      "variables": [],
+      "lists": [],
+      "dicts": [],
+      "block_defs": []
+    },
+    {
+      "id": "ea2468ee36b94d3680b56659bde9c93b",
+      "name": "Boulder: bend",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -60.0,
+              14.728071,
+              -7.0
+            ],
+            "rotation": [
+              0.0,
+              110.0,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Model",
+            "path": "assets/nature/namaqualand_boulder_04/boulder_wide.gltf",
+            "tint": "#FFFFFF",
+            "scale": [
+              1.3,
+              1.3,
+              1.3
+            ],
+            "animation": ""
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Collider",
+          "collider": {
+            "id": "a029507ac7f84355a9b32f3e9e323d91",
+            "name": "",
+            "enabled": true,
+            "geometry": {
+              "kind": "Shape",
+              "shape": {
+                "kind": "TriangleMesh",
+                "mesh": "assets/nature/namaqualand_boulder_04/boulder_wide_far.gltf"
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "material": {
+              "kind": "Default"
+            },
+            "trigger": false,
+            "layer": 1,
+            "queryable": true,
+            "one_way": false
+          }
+        }
+      ],
+      "strands": [],
+      "floating_values": [],
+      "comments": [],
+      "variables": [],
+      "lists": [],
+      "dicts": [],
+      "block_defs": []
+    },
+    {
+      "id": "6c3f2fcec1554d62809c96aeee73dde3",
+      "name": "Boulder: tide",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              72.0,
+              -0.10292652,
+              15.5
+            ],
+            "rotation": [
+              0.0,
+              250.0,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Look",
+          "visual": {
+            "shape": "Model",
+            "path": "assets/nature/namaqualand_boulder_04/boulder_wide.gltf",
+            "tint": "#FFFFFF",
+            "scale": [
+              1.1,
+              1.1,
+              1.1
+            ],
+            "animation": ""
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        },
+        {
+          "component": "Collider",
+          "collider": {
+            "id": "6b6c035fb4214d1c8d3a94453e14a16b",
+            "name": "",
+            "enabled": true,
+            "geometry": {
+              "kind": "Shape",
+              "shape": {
+                "kind": "TriangleMesh",
+                "mesh": "assets/nature/namaqualand_boulder_04/boulder_wide_far.gltf"
+              }
+            },
+            "center": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "material": {
+              "kind": "Default"
+            },
+            "trigger": false,
+            "layer": 1,
+            "queryable": true,
+            "one_way": false
+          }
+        }
+      ],
+      "strands": [],
+      "floating_values": [],
+      "comments": [],
+      "variables": [],
+      "lists": [],
+      "dicts": [],
+      "block_defs": []
+    },
+    {
+      "id": "3e0ef013bfcc42b7b7572dd238a052b7",
+      "name": "Guide",
+      "components": [
+        {
+          "component": "Place",
+          "placement": {
+            "position": [
+              -96.0,
+              13.044047,
+              34.0
+            ],
+            "rotation": [
+              0.0,
+              -55.650764,
+              0.0
+            ],
+            "scale": 1.0
+          }
+        },
+        {
+          "component": "Render",
+          "visible": true,
+          "layer": 0
+        }
+      ],
+      "strands": [
+        {
+          "id": "79eb716b51864f95b518f4f85f0ce4ca",
+          "x": 40,
+          "y": 40,
+          "instructions": [
+            {
+              "id": "5418116dc05e44ae91d47aa5612865df",
+              "kind": {
+                "type": "WhenKeyPressed",
+                "key": "t"
+              }
+            },
+            {
+              "id": "babb004af7574378ad40c376f20a3dcb",
+              "kind": {
+                "type": "SetVariable",
+                "name": "step",
+                "value": {
+                  "kind": "Number",
+                  "value": 1.0
+                }
+              }
+            },
+            {
+              "id": "48f25c0ad74148a2832e1f40e4860c59",
+              "kind": {
+                "type": "PlayCutscene",
+                "cutscene": {
+                  "kind": "Text",
+                  "value": "Guided walk"
+                }
+              }
+            },
+            {
+              "id": "a8a06fdfd0c84763bc5711d4f808ea96",
+              "kind": {
+                "type": "Repeat",
+                "count": {
+                  "kind": "Number",
+                  "value": 136.0
+                },
+                "body": [
+                  {
+                    "id": "8bbf50a5a40e4b60a433b03a35b9ecec",
+                    "kind": {
+                      "type": "TweenRotation",
+                      "axis": "Y",
+                      "degrees": {
+                        "kind": "Op",
+                        "op": "ListItem",
+                        "args": [
+                          {
+                            "kind": "Var",
+                            "name": "step"
+                          },
+                          {
+                            "kind": "Text",
+                            "value": "turn"
+                          }
+                        ],
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      },
+                      "seconds": {
+                        "kind": "Number",
+                        "value": 1.0
+                      },
+                      "easing": "Linear"
+                    }
+                  },
+                  {
+                    "id": "04ae2409571c4fca98b4a22d49d3b664",
+                    "kind": {
+                      "type": "Glide",
+                      "seconds": {
+                        "kind": "Number",
+                        "value": 1.0
+                      },
+                      "x": {
+                        "kind": "Op",
+                        "op": "ListItem",
+                        "args": [
+                          {
+                            "kind": "Var",
+                            "name": "step"
+                          },
+                          {
+                            "kind": "Text",
+                            "value": "x"
+                          }
+                        ],
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      },
+                      "y": {
+                        "kind": "Op",
+                        "op": "ListItem",
+                        "args": [
+                          {
+                            "kind": "Var",
+                            "name": "step"
+                          },
+                          {
+                            "kind": "Text",
+                            "value": "y"
+                          }
+                        ],
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      },
+                      "z": {
+                        "kind": "Op",
+                        "op": "ListItem",
+                        "args": [
+                          {
+                            "kind": "Var",
+                            "name": "step"
+                          },
+                          {
+                            "kind": "Text",
+                            "value": "z"
+                          }
+                        ],
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      },
+                      "easing": "Linear"
+                    }
+                  },
+                  {
+                    "id": "ba9b6ea9167e47d4a326ae11dc75fe8b",
+                    "kind": {
+                      "type": "ChangeVariable",
+                      "name": "step",
+                      "value": {
+                        "kind": "Number",
+                        "value": 1.0
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "floating_values": [],
+      "comments": [],
+      "variables": [
+        {
+          "name": "step",
+          "value": {
+            "kind": "Number",
+            "value": 1.0
+          }
+        }
+      ],
+      "lists": [
+        {
+          "name": "x",
+          "items": [
+            {
+              "kind": "Number",
+              "value": -94.75
+            },
+            {
+              "kind": "Number",
+              "value": -93.44000244140625
+            },
+            {
+              "kind": "Number",
+              "value": -91.91000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -90.66000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -89.33000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -87.94999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -86.55999755859375
+            },
+            {
+              "kind": "Number",
+              "value": -85.16000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -83.77999877929688
+            },
+            {
+              "kind": "Number",
+              "value": -82.44000244140625
+            },
+            {
+              "kind": "Number",
+              "value": -81.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -80.0
+            },
+            {
+              "kind": "Number",
+              "value": -78.88999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -77.80999755859375
+            },
+            {
+              "kind": "Number",
+              "value": -76.75
+            },
+            {
+              "kind": "Number",
+              "value": -75.72000122070312
+            },
+            {
+              "kind": "Number",
+              "value": -74.69000244140625
+            },
+            {
+              "kind": "Number",
+              "value": -73.68000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -72.66000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -71.6500015258789
+            },
+            {
+              "kind": "Number",
+              "value": -70.62999725341797
+            },
+            {
+              "kind": "Number",
+              "value": -69.58999633789062
+            },
+            {
+              "kind": "Number",
+              "value": -68.54000091552734
+            },
+            {
+              "kind": "Number",
+              "value": -67.47000122070312
+            },
+            {
+              "kind": "Number",
+              "value": -66.37000274658203
+            },
+            {
+              "kind": "Number",
+              "value": -65.25
+            },
+            {
+              "kind": "Number",
+              "value": -64.0999984741211
+            },
+            {
+              "kind": "Number",
+              "value": -62.93000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -61.7400016784668
+            },
+            {
+              "kind": "Number",
+              "value": -60.54999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -59.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -58.130001068115234
+            },
+            {
+              "kind": "Number",
+              "value": -56.900001525878906
+            },
+            {
+              "kind": "Number",
+              "value": -55.27000045776367
+            },
+            {
+              "kind": "Number",
+              "value": -53.63999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -52.0099983215332
+            },
+            {
+              "kind": "Number",
+              "value": -50.400001525878906
+            },
+            {
+              "kind": "Number",
+              "value": -48.79999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -47.20000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -45.599998474121094
+            },
+            {
+              "kind": "Number",
+              "value": -44.0
+            },
+            {
+              "kind": "Number",
+              "value": -42.400001525878906
+            },
+            {
+              "kind": "Number",
+              "value": -40.79999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -39.20000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -37.599998474121094
+            },
+            {
+              "kind": "Number",
+              "value": -36.0
+            },
+            {
+              "kind": "Number",
+              "value": -34.400001525878906
+            },
+            {
+              "kind": "Number",
+              "value": -32.810001373291016
+            },
+            {
+              "kind": "Number",
+              "value": -31.229999542236328
+            },
+            {
+              "kind": "Number",
+              "value": -30.049999237060547
+            },
+            {
+              "kind": "Number",
+              "value": -28.8700008392334
+            },
+            {
+              "kind": "Number",
+              "value": -27.700000762939453
+            },
+            {
+              "kind": "Number",
+              "value": -26.520000457763672
+            },
+            {
+              "kind": "Number",
+              "value": -25.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -24.149999618530273
+            },
+            {
+              "kind": "Number",
+              "value": -22.950000762939453
+            },
+            {
+              "kind": "Number",
+              "value": -21.739999771118164
+            },
+            {
+              "kind": "Number",
+              "value": -20.510000228881836
+            },
+            {
+              "kind": "Number",
+              "value": -19.260000228881836
+            },
+            {
+              "kind": "Number",
+              "value": -18.0
+            },
+            {
+              "kind": "Number",
+              "value": -16.709999084472656
+            },
+            {
+              "kind": "Number",
+              "value": -15.40999984741211
+            },
+            {
+              "kind": "Number",
+              "value": -14.09000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -12.75
+            },
+            {
+              "kind": "Number",
+              "value": -11.399999618530273
+            },
+            {
+              "kind": "Number",
+              "value": -10.039999961853027
+            },
+            {
+              "kind": "Number",
+              "value": -8.670000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -7.300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": -5.460000038146973
+            },
+            {
+              "kind": "Number",
+              "value": -3.630000114440918
+            },
+            {
+              "kind": "Number",
+              "value": -1.809999942779541
+            },
+            {
+              "kind": "Number",
+              "value": 0.0
+            },
+            {
+              "kind": "Number",
+              "value": 1.8300000429153442
+            },
+            {
+              "kind": "Number",
+              "value": 3.700000047683716
+            },
+            {
+              "kind": "Number",
+              "value": 5.590000152587891
+            },
+            {
+              "kind": "Number",
+              "value": 7.489999771118164
+            },
+            {
+              "kind": "Number",
+              "value": 9.380000114440918
+            },
+            {
+              "kind": "Number",
+              "value": 11.229999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 13.039999961853027
+            },
+            {
+              "kind": "Number",
+              "value": 14.779999732971191
+            },
+            {
+              "kind": "Number",
+              "value": 16.440000534057617
+            },
+            {
+              "kind": "Number",
+              "value": 18.0
+            },
+            {
+              "kind": "Number",
+              "value": 19.43000030517578
+            },
+            {
+              "kind": "Number",
+              "value": 20.75
+            },
+            {
+              "kind": "Number",
+              "value": 21.979999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 22.850000381469727
+            },
+            {
+              "kind": "Number",
+              "value": 23.700000762939453
+            },
+            {
+              "kind": "Number",
+              "value": 24.520000457763672
+            },
+            {
+              "kind": "Number",
+              "value": 25.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": 26.170000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 27.0
+            },
+            {
+              "kind": "Number",
+              "value": 27.860000610351562
+            },
+            {
+              "kind": "Number",
+              "value": 28.75
+            },
+            {
+              "kind": "Number",
+              "value": 29.68000030517578
+            },
+            {
+              "kind": "Number",
+              "value": 30.969999313354492
+            },
+            {
+              "kind": "Number",
+              "value": 32.22999954223633
+            },
+            {
+              "kind": "Number",
+              "value": 33.4900016784668
+            },
+            {
+              "kind": "Number",
+              "value": 34.75
+            },
+            {
+              "kind": "Number",
+              "value": 36.04999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 37.380001068115234
+            },
+            {
+              "kind": "Number",
+              "value": 38.790000915527344
+            },
+            {
+              "kind": "Number",
+              "value": 40.27000045776367
+            },
+            {
+              "kind": "Number",
+              "value": 41.45000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 42.689998626708984
+            },
+            {
+              "kind": "Number",
+              "value": 44.0
+            },
+            {
+              "kind": "Number",
+              "value": 45.36000061035156
+            },
+            {
+              "kind": "Number",
+              "value": 46.75
+            },
+            {
+              "kind": "Number",
+              "value": 48.16999816894531
+            },
+            {
+              "kind": "Number",
+              "value": 49.630001068115234
+            },
+            {
+              "kind": "Number",
+              "value": 51.13999938964844
+            },
+            {
+              "kind": "Number",
+              "value": 52.689998626708984
+            },
+            {
+              "kind": "Number",
+              "value": 54.290000915527344
+            },
+            {
+              "kind": "Number",
+              "value": 55.95000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 57.68000030517578
+            },
+            {
+              "kind": "Number",
+              "value": 59.470001220703125
+            },
+            {
+              "kind": "Number",
+              "value": 61.33000183105469
+            },
+            {
+              "kind": "Number",
+              "value": 63.279998779296875
+            },
+            {
+              "kind": "Number",
+              "value": 65.30000305175781
+            },
+            {
+              "kind": "Number",
+              "value": 67.47000122070312
+            },
+            {
+              "kind": "Number",
+              "value": 69.06999969482422
+            },
+            {
+              "kind": "Number",
+              "value": 70.7699966430664
+            },
+            {
+              "kind": "Number",
+              "value": 72.58000183105469
+            },
+            {
+              "kind": "Number",
+              "value": 74.44999694824219
+            },
+            {
+              "kind": "Number",
+              "value": 76.38999938964844
+            },
+            {
+              "kind": "Number",
+              "value": 78.37000274658203
+            },
+            {
+              "kind": "Number",
+              "value": 80.37000274658203
+            },
+            {
+              "kind": "Number",
+              "value": 82.37999725341797
+            },
+            {
+              "kind": "Number",
+              "value": 84.37999725341797
+            },
+            {
+              "kind": "Number",
+              "value": 86.3499984741211
+            },
+            {
+              "kind": "Number",
+              "value": 88.2699966430664
+            },
+            {
+              "kind": "Number",
+              "value": 90.13999938964844
+            },
+            {
+              "kind": "Number",
+              "value": 91.91999816894531
+            },
+            {
+              "kind": "Number",
+              "value": 93.61000061035156
+            },
+            {
+              "kind": "Number",
+              "value": 95.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": 97.29000091552734
+            },
+            {
+              "kind": "Number",
+              "value": 99.05000305175781
+            }
+          ],
+          "editor_visible": false,
+          "editor_x": 0,
+          "editor_y": 0
+        },
+        {
+          "name": "y",
+          "items": [
+            {
+              "kind": "Number",
+              "value": 13.020000457763672
+            },
+            {
+              "kind": "Number",
+              "value": 12.9399995803833
+            },
+            {
+              "kind": "Number",
+              "value": 13.0600004196167
+            },
+            {
+              "kind": "Number",
+              "value": 13.180000305175781
+            },
+            {
+              "kind": "Number",
+              "value": 13.329999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 13.229999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 13.25
+            },
+            {
+              "kind": "Number",
+              "value": 13.300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 13.300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 13.270000457763672
+            },
+            {
+              "kind": "Number",
+              "value": 13.3100004196167
+            },
+            {
+              "kind": "Number",
+              "value": 13.359999656677246
+            },
+            {
+              "kind": "Number",
+              "value": 13.390000343322754
+            },
+            {
+              "kind": "Number",
+              "value": 13.470000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 13.619999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 13.6899995803833
+            },
+            {
+              "kind": "Number",
+              "value": 13.819999694824219
+            },
+            {
+              "kind": "Number",
+              "value": 13.949999809265137
+            },
+            {
+              "kind": "Number",
+              "value": 14.180000305175781
+            },
+            {
+              "kind": "Number",
+              "value": 14.170000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 14.260000228881836
+            },
+            {
+              "kind": "Number",
+              "value": 14.279999732971191
+            },
+            {
+              "kind": "Number",
+              "value": 14.470000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 14.640000343322754
+            },
+            {
+              "kind": "Number",
+              "value": 14.859999656677246
+            },
+            {
+              "kind": "Number",
+              "value": 15.0600004196167
+            },
+            {
+              "kind": "Number",
+              "value": 15.329999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 15.710000038146973
+            },
+            {
+              "kind": "Number",
+              "value": 16.06999969482422
+            },
+            {
+              "kind": "Number",
+              "value": 16.329999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 16.639999389648438
+            },
+            {
+              "kind": "Number",
+              "value": 16.989999771118164
+            },
+            {
+              "kind": "Number",
+              "value": 17.469999313354492
+            },
+            {
+              "kind": "Number",
+              "value": 18.239999771118164
+            },
+            {
+              "kind": "Number",
+              "value": 18.940000534057617
+            },
+            {
+              "kind": "Number",
+              "value": 19.780000686645508
+            },
+            {
+              "kind": "Number",
+              "value": 20.579999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 21.389999389648438
+            },
+            {
+              "kind": "Number",
+              "value": 22.399999618530273
+            },
+            {
+              "kind": "Number",
+              "value": 23.15999984741211
+            },
+            {
+              "kind": "Number",
+              "value": 23.84000015258789
+            },
+            {
+              "kind": "Number",
+              "value": 24.219999313354492
+            },
+            {
+              "kind": "Number",
+              "value": 24.329999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 24.110000610351562
+            },
+            {
+              "kind": "Number",
+              "value": 23.700000762939453
+            },
+            {
+              "kind": "Number",
+              "value": 23.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": 22.56999969482422
+            },
+            {
+              "kind": "Number",
+              "value": 21.950000762939453
+            },
+            {
+              "kind": "Number",
+              "value": 21.229999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 20.6200008392334
+            },
+            {
+              "kind": "Number",
+              "value": 20.06999969482422
+            },
+            {
+              "kind": "Number",
+              "value": 19.559999465942383
+            },
+            {
+              "kind": "Number",
+              "value": 18.829999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 18.229999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 17.770000457763672
+            },
+            {
+              "kind": "Number",
+              "value": 17.3700008392334
+            },
+            {
+              "kind": "Number",
+              "value": 17.0
+            },
+            {
+              "kind": "Number",
+              "value": 16.639999389648438
+            },
+            {
+              "kind": "Number",
+              "value": 16.219999313354492
+            },
+            {
+              "kind": "Number",
+              "value": 15.75
+            },
+            {
+              "kind": "Number",
+              "value": 15.380000114440918
+            },
+            {
+              "kind": "Number",
+              "value": 14.960000038146973
+            },
+            {
+              "kind": "Number",
+              "value": 14.550000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 14.199999809265137
+            },
+            {
+              "kind": "Number",
+              "value": 13.949999809265137
+            },
+            {
+              "kind": "Number",
+              "value": 13.800000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 13.59000015258789
+            },
+            {
+              "kind": "Number",
+              "value": 13.3100004196167
+            },
+            {
+              "kind": "Number",
+              "value": 13.100000381469727
+            },
+            {
+              "kind": "Number",
+              "value": 12.869999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 12.550000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 12.15999984741211
+            },
+            {
+              "kind": "Number",
+              "value": 11.84000015258789
+            },
+            {
+              "kind": "Number",
+              "value": 11.5
+            },
+            {
+              "kind": "Number",
+              "value": 10.859999656677246
+            },
+            {
+              "kind": "Number",
+              "value": 10.3100004196167
+            },
+            {
+              "kind": "Number",
+              "value": 9.859999656677246
+            },
+            {
+              "kind": "Number",
+              "value": 9.390000343322754
+            },
+            {
+              "kind": "Number",
+              "value": 9.0
+            },
+            {
+              "kind": "Number",
+              "value": 8.470000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 8.039999961853027
+            },
+            {
+              "kind": "Number",
+              "value": 7.639999866485596
+            },
+            {
+              "kind": "Number",
+              "value": 7.28000020980835
+            },
+            {
+              "kind": "Number",
+              "value": 7.059999942779541
+            },
+            {
+              "kind": "Number",
+              "value": 6.849999904632568
+            },
+            {
+              "kind": "Number",
+              "value": 6.730000019073486
+            },
+            {
+              "kind": "Number",
+              "value": 6.659999847412109
+            },
+            {
+              "kind": "Number",
+              "value": 6.5
+            },
+            {
+              "kind": "Number",
+              "value": 6.329999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 6.090000152587891
+            },
+            {
+              "kind": "Number",
+              "value": 5.900000095367432
+            },
+            {
+              "kind": "Number",
+              "value": 5.650000095367432
+            },
+            {
+              "kind": "Number",
+              "value": 5.369999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 5.190000057220459
+            },
+            {
+              "kind": "Number",
+              "value": 5.0
+            },
+            {
+              "kind": "Number",
+              "value": 4.940000057220459
+            },
+            {
+              "kind": "Number",
+              "value": 4.840000152587891
+            },
+            {
+              "kind": "Number",
+              "value": 4.800000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 4.670000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 4.480000019073486
+            },
+            {
+              "kind": "Number",
+              "value": 3.8499999046325684
+            },
+            {
+              "kind": "Number",
+              "value": 3.25
+            },
+            {
+              "kind": "Number",
+              "value": 2.809999942779541
+            },
+            {
+              "kind": "Number",
+              "value": 2.359999895095825
+            },
+            {
+              "kind": "Number",
+              "value": 2.119999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 1.7699999809265137
+            },
+            {
+              "kind": "Number",
+              "value": 1.5800000429153442
+            },
+            {
+              "kind": "Number",
+              "value": 1.649999976158142
+            },
+            {
+              "kind": "Number",
+              "value": 1.7300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 1.7899999618530273
+            },
+            {
+              "kind": "Number",
+              "value": 1.7899999618530273
+            },
+            {
+              "kind": "Number",
+              "value": 1.7400000095367432
+            },
+            {
+              "kind": "Number",
+              "value": 1.7799999713897705
+            },
+            {
+              "kind": "Number",
+              "value": 1.8700000047683716
+            },
+            {
+              "kind": "Number",
+              "value": 1.9700000286102295
+            },
+            {
+              "kind": "Number",
+              "value": 1.899999976158142
+            },
+            {
+              "kind": "Number",
+              "value": 1.8200000524520874
+            },
+            {
+              "kind": "Number",
+              "value": 1.7300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 1.600000023841858
+            },
+            {
+              "kind": "Number",
+              "value": 1.6399999856948853
+            },
+            {
+              "kind": "Number",
+              "value": 1.6799999475479126
+            },
+            {
+              "kind": "Number",
+              "value": 1.7300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 1.809999942779541
+            },
+            {
+              "kind": "Number",
+              "value": 1.8899999856948853
+            },
+            {
+              "kind": "Number",
+              "value": 1.8899999856948853
+            },
+            {
+              "kind": "Number",
+              "value": 1.8700000047683716
+            },
+            {
+              "kind": "Number",
+              "value": 1.8700000047683716
+            },
+            {
+              "kind": "Number",
+              "value": 1.8799999952316284
+            },
+            {
+              "kind": "Number",
+              "value": 1.8700000047683716
+            },
+            {
+              "kind": "Number",
+              "value": 1.909999966621399
+            },
+            {
+              "kind": "Number",
+              "value": 1.9900000095367432
+            },
+            {
+              "kind": "Number",
+              "value": 1.9800000190734863
+            },
+            {
+              "kind": "Number",
+              "value": 1.9600000381469727
+            },
+            {
+              "kind": "Number",
+              "value": 2.0199999809265137
+            },
+            {
+              "kind": "Number",
+              "value": 2.0799999237060547
+            },
+            {
+              "kind": "Number",
+              "value": 2.1700000762939453
+            }
+          ],
+          "editor_visible": false,
+          "editor_x": 0,
+          "editor_y": 0
+        },
+        {
+          "name": "z",
+          "items": [
+            {
+              "kind": "Number",
+              "value": 33.119998931884766
+            },
+            {
+              "kind": "Number",
+              "value": 32.22999954223633
+            },
+            {
+              "kind": "Number",
+              "value": 31.200000762939453
+            },
+            {
+              "kind": "Number",
+              "value": 30.350000381469727
+            },
+            {
+              "kind": "Number",
+              "value": 29.440000534057617
+            },
+            {
+              "kind": "Number",
+              "value": 28.479999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 27.469999313354492
+            },
+            {
+              "kind": "Number",
+              "value": 26.420000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 25.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": 24.239999771118164
+            },
+            {
+              "kind": "Number",
+              "value": 23.1200008392334
+            },
+            {
+              "kind": "Number",
+              "value": 22.0
+            },
+            {
+              "kind": "Number",
+              "value": 20.829999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 19.56999969482422
+            },
+            {
+              "kind": "Number",
+              "value": 18.239999771118164
+            },
+            {
+              "kind": "Number",
+              "value": 16.850000381469727
+            },
+            {
+              "kind": "Number",
+              "value": 15.430000305175781
+            },
+            {
+              "kind": "Number",
+              "value": 13.970000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 12.510000228881836
+            },
+            {
+              "kind": "Number",
+              "value": 11.0600004196167
+            },
+            {
+              "kind": "Number",
+              "value": 9.619999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 8.220000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 6.869999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 5.579999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 4.380000114440918
+            },
+            {
+              "kind": "Number",
+              "value": 3.259999990463257
+            },
+            {
+              "kind": "Number",
+              "value": 2.1600000858306885
+            },
+            {
+              "kind": "Number",
+              "value": 1.090000033378601
+            },
+            {
+              "kind": "Number",
+              "value": 0.05000000074505806
+            },
+            {
+              "kind": "Number",
+              "value": -0.9599999785423279
+            },
+            {
+              "kind": "Number",
+              "value": -1.940000057220459
+            },
+            {
+              "kind": "Number",
+              "value": -2.880000114440918
+            },
+            {
+              "kind": "Number",
+              "value": -3.7699999809265137
+            },
+            {
+              "kind": "Number",
+              "value": -4.909999847412109
+            },
+            {
+              "kind": "Number",
+              "value": -5.960000038146973
+            },
+            {
+              "kind": "Number",
+              "value": -6.920000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -7.800000190734863
+            },
+            {
+              "kind": "Number",
+              "value": -8.529999732971191
+            },
+            {
+              "kind": "Number",
+              "value": -9.050000190734863
+            },
+            {
+              "kind": "Number",
+              "value": -9.399999618530273
+            },
+            {
+              "kind": "Number",
+              "value": -9.649999618530273
+            },
+            {
+              "kind": "Number",
+              "value": -9.829999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -10.010000228881836
+            },
+            {
+              "kind": "Number",
+              "value": -10.239999771118164
+            },
+            {
+              "kind": "Number",
+              "value": -10.579999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -11.079999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -11.779999732971191
+            },
+            {
+              "kind": "Number",
+              "value": -12.739999771118164
+            },
+            {
+              "kind": "Number",
+              "value": -13.930000305175781
+            },
+            {
+              "kind": "Number",
+              "value": -14.9399995803833
+            },
+            {
+              "kind": "Number",
+              "value": -16.020000457763672
+            },
+            {
+              "kind": "Number",
+              "value": -17.170000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -18.350000381469727
+            },
+            {
+              "kind": "Number",
+              "value": -19.549999237060547
+            },
+            {
+              "kind": "Number",
+              "value": -20.75
+            },
+            {
+              "kind": "Number",
+              "value": -21.93000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -23.059999465942383
+            },
+            {
+              "kind": "Number",
+              "value": -24.1299991607666
+            },
+            {
+              "kind": "Number",
+              "value": -25.1200008392334
+            },
+            {
+              "kind": "Number",
+              "value": -26.0
+            },
+            {
+              "kind": "Number",
+              "value": -26.829999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -27.65999984741211
+            },
+            {
+              "kind": "Number",
+              "value": -28.479999542236328
+            },
+            {
+              "kind": "Number",
+              "value": -29.280000686645508
+            },
+            {
+              "kind": "Number",
+              "value": -30.049999237060547
+            },
+            {
+              "kind": "Number",
+              "value": -30.790000915527344
+            },
+            {
+              "kind": "Number",
+              "value": -31.469999313354492
+            },
+            {
+              "kind": "Number",
+              "value": -32.099998474121094
+            },
+            {
+              "kind": "Number",
+              "value": -32.81999969482422
+            },
+            {
+              "kind": "Number",
+              "value": -33.38999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -33.790000915527344
+            },
+            {
+              "kind": "Number",
+              "value": -34.0
+            },
+            {
+              "kind": "Number",
+              "value": -34.0099983215332
+            },
+            {
+              "kind": "Number",
+              "value": -33.86000061035156
+            },
+            {
+              "kind": "Number",
+              "value": -33.540000915527344
+            },
+            {
+              "kind": "Number",
+              "value": -33.09000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -32.5
+            },
+            {
+              "kind": "Number",
+              "value": -31.790000915527344
+            },
+            {
+              "kind": "Number",
+              "value": -30.979999542236328
+            },
+            {
+              "kind": "Number",
+              "value": -30.059999465942383
+            },
+            {
+              "kind": "Number",
+              "value": -29.06999969482422
+            },
+            {
+              "kind": "Number",
+              "value": -28.0
+            },
+            {
+              "kind": "Number",
+              "value": -26.799999237060547
+            },
+            {
+              "kind": "Number",
+              "value": -25.40999984741211
+            },
+            {
+              "kind": "Number",
+              "value": -23.8700008392334
+            },
+            {
+              "kind": "Number",
+              "value": -22.639999389648438
+            },
+            {
+              "kind": "Number",
+              "value": -21.3700008392334
+            },
+            {
+              "kind": "Number",
+              "value": -20.059999465942383
+            },
+            {
+              "kind": "Number",
+              "value": -18.739999771118164
+            },
+            {
+              "kind": "Number",
+              "value": -17.40999984741211
+            },
+            {
+              "kind": "Number",
+              "value": -16.09000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -14.8100004196167
+            },
+            {
+              "kind": "Number",
+              "value": -13.5600004196167
+            },
+            {
+              "kind": "Number",
+              "value": -12.380000114440918
+            },
+            {
+              "kind": "Number",
+              "value": -10.869999885559082
+            },
+            {
+              "kind": "Number",
+              "value": -9.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -7.809999942779541
+            },
+            {
+              "kind": "Number",
+              "value": -6.300000190734863
+            },
+            {
+              "kind": "Number",
+              "value": -4.800000190734863
+            },
+            {
+              "kind": "Number",
+              "value": -3.3499999046325684
+            },
+            {
+              "kind": "Number",
+              "value": -1.9600000381469727
+            },
+            {
+              "kind": "Number",
+              "value": -0.6399999856948853
+            },
+            {
+              "kind": "Number",
+              "value": 0.30000001192092896
+            },
+            {
+              "kind": "Number",
+              "value": 1.1799999475479126
+            },
+            {
+              "kind": "Number",
+              "value": 2.0
+            },
+            {
+              "kind": "Number",
+              "value": 2.7799999713897705
+            },
+            {
+              "kind": "Number",
+              "value": 3.5399999618530273
+            },
+            {
+              "kind": "Number",
+              "value": 4.28000020980835
+            },
+            {
+              "kind": "Number",
+              "value": 4.989999771118164
+            },
+            {
+              "kind": "Number",
+              "value": 5.670000076293945
+            },
+            {
+              "kind": "Number",
+              "value": 6.289999961853027
+            },
+            {
+              "kind": "Number",
+              "value": 6.880000114440918
+            },
+            {
+              "kind": "Number",
+              "value": 7.400000095367432
+            },
+            {
+              "kind": "Number",
+              "value": 7.860000133514404
+            },
+            {
+              "kind": "Number",
+              "value": 8.260000228881836
+            },
+            {
+              "kind": "Number",
+              "value": 8.579999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 8.819999694824219
+            },
+            {
+              "kind": "Number",
+              "value": 8.970000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 9.010000228881836
+            },
+            {
+              "kind": "Number",
+              "value": 8.960000038146973
+            },
+            {
+              "kind": "Number",
+              "value": 8.850000381469727
+            },
+            {
+              "kind": "Number",
+              "value": 8.6899995803833
+            },
+            {
+              "kind": "Number",
+              "value": 8.479999542236328
+            },
+            {
+              "kind": "Number",
+              "value": 8.220000267028809
+            },
+            {
+              "kind": "Number",
+              "value": 7.940000057220459
+            },
+            {
+              "kind": "Number",
+              "value": 7.619999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 7.289999961853027
+            },
+            {
+              "kind": "Number",
+              "value": 6.940000057220459
+            },
+            {
+              "kind": "Number",
+              "value": 6.579999923706055
+            },
+            {
+              "kind": "Number",
+              "value": 6.21999979019165
+            },
+            {
+              "kind": "Number",
+              "value": 5.860000133514404
+            },
+            {
+              "kind": "Number",
+              "value": 5.510000228881836
+            },
+            {
+              "kind": "Number",
+              "value": 5.179999828338623
+            },
+            {
+              "kind": "Number",
+              "value": 4.869999885559082
+            },
+            {
+              "kind": "Number",
+              "value": 4.46999979019165
+            },
+            {
+              "kind": "Number",
+              "value": 4.150000095367432
+            }
+          ],
+          "editor_visible": false,
+          "editor_x": 0,
+          "editor_y": 0
+        },
+        {
+          "name": "turn",
+          "items": [
+            {
+              "kind": "Number",
+              "value": -55.689998626708984
+            },
+            {
+              "kind": "Number",
+              "value": -55.33000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -54.70000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -53.91999816894531
+            },
+            {
+              "kind": "Number",
+              "value": -52.93000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -51.70000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -50.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -48.25
+            },
+            {
+              "kind": "Number",
+              "value": -45.95000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -43.470001220703125
+            },
+            {
+              "kind": "Number",
+              "value": -41.04999923706055
+            },
+            {
+              "kind": "Number",
+              "value": -38.91999816894531
+            },
+            {
+              "kind": "Number",
+              "value": -37.279998779296875
+            },
+            {
+              "kind": "Number",
+              "value": -36.119998931884766
+            },
+            {
+              "kind": "Number",
+              "value": -35.40999984741211
+            },
+            {
+              "kind": "Number",
+              "value": -35.130001068115234
+            },
+            {
+              "kind": "Number",
+              "value": -35.27000045776367
+            },
+            {
+              "kind": "Number",
+              "value": -35.83000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -36.84000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -38.31999969482422
+            },
+            {
+              "kind": "Number",
+              "value": -40.220001220703125
+            },
+            {
+              "kind": "Number",
+              "value": -42.209999084472656
+            },
+            {
+              "kind": "Number",
+              "value": -44.16999816894531
+            },
+            {
+              "kind": "Number",
+              "value": -45.970001220703125
+            },
+            {
+              "kind": "Number",
+              "value": -47.470001220703125
+            },
+            {
+              "kind": "Number",
+              "value": -48.66999816894531
+            },
+            {
+              "kind": "Number",
+              "value": -49.869998931884766
+            },
+            {
+              "kind": "Number",
+              "value": -51.099998474121094
+            },
+            {
+              "kind": "Number",
+              "value": -52.58000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -54.130001068115234
+            },
+            {
+              "kind": "Number",
+              "value": -55.7599983215332
+            },
+            {
+              "kind": "Number",
+              "value": -57.5
+            },
+            {
+              "kind": "Number",
+              "value": -59.59000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -62.81999969482422
+            },
+            {
+              "kind": "Number",
+              "value": -66.80000305175781
+            },
+            {
+              "kind": "Number",
+              "value": -71.2300033569336
+            },
+            {
+              "kind": "Number",
+              "value": -75.7300033569336
+            },
+            {
+              "kind": "Number",
+              "value": -79.5
+            },
+            {
+              "kind": "Number",
+              "value": -81.51000213623047
+            },
+            {
+              "kind": "Number",
+              "value": -81.62999725341797
+            },
+            {
+              "kind": "Number",
+              "value": -79.87000274658203
+            },
+            {
+              "kind": "Number",
+              "value": -76.29000091552734
+            },
+            {
+              "kind": "Number",
+              "value": -71.12999725341797
+            },
+            {
+              "kind": "Number",
+              "value": -65.19999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -60.029998779296875
+            },
+            {
+              "kind": "Number",
+              "value": -55.2400016784668
+            },
+            {
+              "kind": "Number",
+              "value": -51.22999954223633
+            },
+            {
+              "kind": "Number",
+              "value": -48.279998779296875
+            },
+            {
+              "kind": "Number",
+              "value": -46.33000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -45.43000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -45.11000061035156
+            },
+            {
+              "kind": "Number",
+              "value": -45.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -46.119998931884766
+            },
+            {
+              "kind": "Number",
+              "value": -47.4900016784668
+            },
+            {
+              "kind": "Number",
+              "value": -49.5
+            },
+            {
+              "kind": "Number",
+              "value": -51.810001373291016
+            },
+            {
+              "kind": "Number",
+              "value": -53.97999954223633
+            },
+            {
+              "kind": "Number",
+              "value": -55.88999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -57.41999816894531
+            },
+            {
+              "kind": "Number",
+              "value": -58.45000076293945
+            },
+            {
+              "kind": "Number",
+              "value": -59.34000015258789
+            },
+            {
+              "kind": "Number",
+              "value": -60.5
+            },
+            {
+              "kind": "Number",
+              "value": -61.959999084472656
+            },
+            {
+              "kind": "Number",
+              "value": -64.11000061035156
+            },
+            {
+              "kind": "Number",
+              "value": -66.73999786376953
+            },
+            {
+              "kind": "Number",
+              "value": -69.93000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -73.73999786376953
+            },
+            {
+              "kind": "Number",
+              "value": -78.13999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -83.52999877929688
+            },
+            {
+              "kind": "Number",
+              "value": -89.05999755859375
+            },
+            {
+              "kind": "Number",
+              "value": -94.33999633789062
+            },
+            {
+              "kind": "Number",
+              "value": -99.08999633789062
+            },
+            {
+              "kind": "Number",
+              "value": -103.27999877929688
+            },
+            {
+              "kind": "Number",
+              "value": -107.12999725341797
+            },
+            {
+              "kind": "Number",
+              "value": -110.7300033569336
+            },
+            {
+              "kind": "Number",
+              "value": -114.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -117.55000305175781
+            },
+            {
+              "kind": "Number",
+              "value": -121.3499984741211
+            },
+            {
+              "kind": "Number",
+              "value": -125.83000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -130.72000122070312
+            },
+            {
+              "kind": "Number",
+              "value": -135.07000732421875
+            },
+            {
+              "kind": "Number",
+              "value": -139.3300018310547
+            },
+            {
+              "kind": "Number",
+              "value": -142.9199981689453
+            },
+            {
+              "kind": "Number",
+              "value": -145.4600067138672
+            },
+            {
+              "kind": "Number",
+              "value": -147.05999755859375
+            },
+            {
+              "kind": "Number",
+              "value": -147.66000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -147.6300048828125
+            },
+            {
+              "kind": "Number",
+              "value": -146.99000549316406
+            },
+            {
+              "kind": "Number",
+              "value": -145.7100067138672
+            },
+            {
+              "kind": "Number",
+              "value": -143.72999572753906
+            },
+            {
+              "kind": "Number",
+              "value": -142.24000549316406
+            },
+            {
+              "kind": "Number",
+              "value": -141.1699981689453
+            },
+            {
+              "kind": "Number",
+              "value": -140.42999267578125
+            },
+            {
+              "kind": "Number",
+              "value": -139.9499969482422
+            },
+            {
+              "kind": "Number",
+              "value": -139.49000549316406
+            },
+            {
+              "kind": "Number",
+              "value": -138.38999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -136.61000061035156
+            },
+            {
+              "kind": "Number",
+              "value": -134.55999755859375
+            },
+            {
+              "kind": "Number",
+              "value": -132.00999450683594
+            },
+            {
+              "kind": "Number",
+              "value": -128.97999572753906
+            },
+            {
+              "kind": "Number",
+              "value": -125.79000091552734
+            },
+            {
+              "kind": "Number",
+              "value": -122.83000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -120.63999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -118.76000213623047
+            },
+            {
+              "kind": "Number",
+              "value": -117.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -115.62999725341797
+            },
+            {
+              "kind": "Number",
+              "value": -113.83999633789062
+            },
+            {
+              "kind": "Number",
+              "value": -111.83999633789062
+            },
+            {
+              "kind": "Number",
+              "value": -109.63999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -107.29000091552734
+            },
+            {
+              "kind": "Number",
+              "value": -104.79000091552734
+            },
+            {
+              "kind": "Number",
+              "value": -102.19999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -99.52999877929688
+            },
+            {
+              "kind": "Number",
+              "value": -96.70999908447266
+            },
+            {
+              "kind": "Number",
+              "value": -94.19999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -91.66000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -89.19999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -86.91000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -84.94000244140625
+            },
+            {
+              "kind": "Number",
+              "value": -83.70999908447266
+            },
+            {
+              "kind": "Number",
+              "value": -82.69999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -81.87000274658203
+            },
+            {
+              "kind": "Number",
+              "value": -81.18000030517578
+            },
+            {
+              "kind": "Number",
+              "value": -80.61000061035156
+            },
+            {
+              "kind": "Number",
+              "value": -80.13999938964844
+            },
+            {
+              "kind": "Number",
+              "value": -79.75
+            },
+            {
+              "kind": "Number",
+              "value": -79.44999694824219
+            },
+            {
+              "kind": "Number",
+              "value": -79.22000122070312
+            },
+            {
+              "kind": "Number",
+              "value": -79.08000183105469
+            },
+            {
+              "kind": "Number",
+              "value": -79.02999877929688
+            },
+            {
+              "kind": "Number",
+              "value": -79.16000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -79.16000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -79.16000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -79.16000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -79.16000366210938
+            },
+            {
+              "kind": "Number",
+              "value": -79.16000366210938
+            }
+          ],
+          "editor_visible": false,
+          "editor_x": 0,
+          "editor_y": 0
+        }
+      ],
+      "dicts": [],
+      "block_defs": []
+    }
+  ]
+}
