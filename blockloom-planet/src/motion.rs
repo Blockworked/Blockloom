@@ -451,6 +451,29 @@ mod tests {
         }
     }
 
+    /// As the relativity plugin's `body sample of` writes one.
+    #[test]
+    fn a_sample_with_more_in_it_is_read_for_what_is_known_here() {
+        let told = r#"{"contract": 1, "body": "plugin/ship", "actor": "ship",
+            "epoch": {"step": 61, "rate": 60}, "generation": 3,
+            "frame": {"id": "plugin/map", "origin": [0, 0, 0], "slices": "inertial"},
+            "map": {"time": 1.5, "pace": 2.0}, "gravity_owner": "none", "trouble": "",
+            "at": {"sector": ["-1", "0", "9007199254740993"], "rest": [964.0, 3.0, 0.5]},
+            "turn": [0.0, 0.0, 0.0, 1.0], "velocity": [25.0, 0.0, 0.0],
+            "spin": [0.0, 0.0, 0.0], "own_time": 1.2}"#;
+        let sample: Sample = serde_json::from_str(told).unwrap();
+        let mut sky = Sky::default();
+        let samples = Samples {
+            generation: 3,
+            epoch: Epoch::new(61, 60),
+            bodies: vec![sample.clone()],
+        };
+        sky.receive(samples).unwrap();
+        assert_eq!(sky.body("plugin/ship"), Some(&sample));
+        let again = serde_json::to_value(&sample).unwrap();
+        assert_eq!(again["at"]["sector"][2], "9007199254740993");
+    }
+
     #[test]
     fn a_moon_stays_with_its_planet_and_shows_it_one_side() {
         let mut sky = pair();
