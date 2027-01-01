@@ -201,9 +201,10 @@ fn river(x: vec3<f32>) -> vec3<f32> {
 
 // What a process read on its place's clock: its stage and how far through.
 // Negative where the record doesn't go back to it.
-fn stage(first: u32, count: u32, own: f32) -> f32 {
+// Its share of full comes along.
+fn stage(first: u32, count: u32, own: f32) -> vec2<f32> {
     if count == 0u {
-        return 0.0;
+        return vec2<f32>(0.0, 1.0);
     }
     var low = 0u;
     var high = count - 1u;
@@ -219,9 +220,9 @@ fn stage(first: u32, count: u32, own: f32) -> f32 {
     }
     let piece = scene[first + low];
     if own < piece.x {
-        return -1.0;
+        return vec2<f32>(-1.0, 1.0);
     }
-    return piece.y + piece.z * (own - piece.x);
+    return vec2<f32>(piece.y + piece.z * (own - piece.x), piece.w);
 }
 
 struct Hit {
@@ -310,14 +311,16 @@ fn meet(place: u32, source: vec3<f32>, way: vec3<f32>, long: f32, ago: f32, time
         }
         let kind = u32(scene[row + 1u].w);
         let process = scene[row + 4u];
-        let value = stage(u32(process.x), u32(process.y), at.own);
+        let read = stage(u32(process.x), u32(process.y), at.own);
+        let value = read.x;
         var offset = scene[row].xyz;
         var half = scene[row + 1u].xyz;
         let now = u32(max(value, 0.0));
         let part = max(value, 0.0) - f32(now);
         if process.z > 0.5 {
             let most = max(process.w - 1.0, 1.0);
-            let size = mix(0.15, 1.0, clamp(value / most, 0.0, 1.0));
+            let share = select(value / most, read.y, process.z > 1.5);
+            let size = mix(0.15, 1.0, clamp(share, 0.0, 1.0));
             // It grows from the ground up.
             offset.y += half.y * (size - 1.0);
             half *= size;
@@ -344,7 +347,7 @@ fn meet(place: u32, source: vec3<f32>, way: vec3<f32>, long: f32, ago: f32, time
             // Its clock and what went on right as the light left.
             let left = ago + time * found.x / long;
             let own = at.own + (when - left) * scene[7].z / stretch;
-            let then = stage(u32(process.x), u32(process.y), own);
+            let then = stage(u32(process.x), u32(process.y), own).x;
             let known = left <= scene[base + 3u].y && then >= 0.0;
             out = Hit(found.x, n, found.yzw, (p + b * found.x) / half, then, own, known);
         }

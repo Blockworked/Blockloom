@@ -70,6 +70,9 @@ pub struct Piece {
     pub from: f64,
     pub value: f64,
     pub slope: f64,
+    /// How big something that grows with it is as the piece begins: how far
+    /// through its stages, or how full.
+    pub share: f64,
 }
 
 /// A battery's stages.
@@ -158,6 +161,17 @@ impl Process {
         }
     }
 
+    /// How far through its stages, or how full, 0 to 1.
+    pub fn share(&self, found: Found) -> f64 {
+        match self.kind {
+            Kind::Grows | Kind::Repeats => {
+                let most = (self.stages.len() - 1).max(1) as f64;
+                ((found.stage as f64 + found.part) / most).min(1.0)
+            }
+            Kind::Drains | Kind::Makes => found.holds / self.most,
+        }
+    }
+
     pub fn at(&self, starts: &[Start], own: f64) -> Option<Found> {
         let start = starts.iter().rev().find(|s| s.at <= own)?;
         Some(self.after(own - start.from))
@@ -205,6 +219,7 @@ impl Process {
                     from: at,
                     value: found.stage as f64 + found.part,
                     slope: 0.0,
+                    share: self.share(found),
                 });
             };
             push(begin);

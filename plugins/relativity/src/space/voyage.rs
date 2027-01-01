@@ -281,6 +281,14 @@ impl State {
                 own: body.own,
             });
         }
+        if let Some(body) = self.falls[who - 1] {
+            // One that reached the horizon stays where its part of this ended.
+            return Some(Spot {
+                x: body.x,
+                v: body.velocity(&setup.space),
+                own: body.own,
+            });
+        }
         self.spot_at(setup, who - 1, self.t)
     }
 

@@ -3,7 +3,7 @@
 //! `package/kernels/space.wgsl`, which follows each pixel's light back.
 
 use super::course::Way;
-use super::process::MOST_STAGES;
+use super::process::{Kind, MOST_STAGES};
 use super::river::Space;
 use super::setup::{MOST_PLACES, MOST_SIGHTS, Moves, Setup, Shape};
 use super::vector::V3;
@@ -182,11 +182,13 @@ pub fn pack(setup: &Setup, state: &State, eye: &Eye, near: &[bool], answer: Answ
             let from = (now - past).max(starts[0].at);
             let list = process.pieces(starts, from, now, MOST_PIECES - 1);
             if whole && list.first().is_some_and(|p| p.from <= 0.0) {
-                let stood = list[0].value;
-                rows.push(V3([-1e9, stood, 0.0]), 0.0);
+                rows.push(V3([-1e9, list[0].value, 0.0]), list[0].share);
             }
             for piece in list {
-                rows.push(V3([piece.from - now, piece.value, piece.slope]), 0.0);
+                rows.push(
+                    V3([piece.from - now, piece.value, piece.slope]),
+                    piece.share,
+                );
             }
         }
         pieces.push((first, rows.0.len() - first));
@@ -218,7 +220,9 @@ pub fn pack(setup: &Setup, state: &State, eye: &Eye, near: &[bool], answer: Answ
         if let Some(process) = sight.follows {
             let (first, count) = pieces[process];
             let stages = setup.processes[process].stage_count();
-            let grows = f64::from(u8::from(sight.grows));
+            // 1 to grow with the value, 2 to go by each piece's own share.
+            let steps = matches!(setup.processes[process].kind, Kind::Drains | Kind::Makes);
+            let grows = f64::from(u8::from(sight.grows)) * if steps { 2.0 } else { 1.0 };
             rows.put(base + 4, [first as f64, count as f64, grows, stages as f64]);
         }
         for i in 0..MOST_STAGES {

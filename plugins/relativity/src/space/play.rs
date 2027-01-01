@@ -439,10 +439,10 @@ impl Play {
             "ship_fly" => {
                 let push =
                     [number("ahead")?, number("right")?, number("up")?].map(|n| n.clamp(-1.0, 1.0));
-                // To a tenth of a degree, so a hand that shakes isn't many
-                // acts.
-                let tenth = |n: f64| (n * 10.0).round() / 10.0;
-                let (yaw, pitch) = (tenth(self.yaw), tenth(self.pitch));
+                // To a hundredth of a degree, so a hand that shakes isn't
+                // many acts.
+                let plain = |n: f64| (n * 100.0).round() / 100.0;
+                let (yaw, pitch) = (plain(self.yaw), plain(self.pitch));
                 self.fly(Act::Burn { push, yaw, pitch }, out);
             }
             "ship_coast" => self.fly(Act::Coast, out),
