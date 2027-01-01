@@ -42,6 +42,9 @@ ENTRIES = {
     "corridor-valley": ("sample", ("corridor-valley", "ThreeD")),
     "gatehouse": ("sample", ("gatehouse", "ThreeD")),
     "captured-workshop": ("sample", ("captured-workshop", "ThreeD")),
+    "long-orchard": ("sample", ("long-orchard", "ThreeD")),
+    "drowned-observatory": ("sample", ("drowned-observatory", "ThreeD")),
+    "freight-well": ("sample", ("freight-well", "ThreeD")),
 }
 
 

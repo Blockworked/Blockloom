@@ -12,6 +12,7 @@ use crate::scene::{Mode, Visual};
 pub mod captured;
 mod corridor_valley;
 pub mod drowned_observatory;
+pub mod freight_well;
 pub mod gatehouse;
 pub mod lily_pad;
 mod living;
@@ -23,7 +24,7 @@ mod surfaces;
 mod ways;
 
 /// Which samples exist, for the project dialog and the shell.
-pub const SAMPLES: [&str; 28] = [
+pub const SAMPLES: [&str; 29] = [
     "physics-playground",
     "third-person",
     "platformer",
@@ -52,6 +53,7 @@ pub const SAMPLES: [&str; 28] = [
     "captured-outcrop",
     "long-orchard",
     "drowned-observatory",
+    "freight-well",
 ];
 
 /// The dimensions a sample can be made in.
@@ -72,7 +74,8 @@ pub fn modes(sample: &str) -> &'static [Mode] {
         | "captured-workshop"
         | "captured-outcrop"
         | "long-orchard"
-        | "drowned-observatory" => &[Mode::ThreeD],
+        | "drowned-observatory"
+        | "freight-well" => &[Mode::ThreeD],
         "platformer" | "top-down" | "wild-meadows" | "thaw-valley" | "firefly-trail"
         | "ink-drift" | "island-hopper" => &[Mode::TwoD],
         _ => &[Mode::TwoD, Mode::ThreeD],
@@ -114,6 +117,7 @@ pub fn build(sample: &str, name: &str, mode: Mode) -> Result<Project, String> {
         "captured-outcrop" => captured::outcrop(name, mode),
         "long-orchard" => long_orchard::build(name, mode),
         "drowned-observatory" => drowned_observatory::build(name, mode),
+        "freight-well" => freight_well::build(name, mode),
         other => Err(format!(
             "No sample called \"{other}\". Samples: {}",
             SAMPLES.join(", ")
@@ -126,7 +130,7 @@ pub fn files(sample: &str) -> Vec<(String, Vec<u8>)> {
     let fixed: Vec<(&str, Vec<u8>)> = match sample {
         "corridor-valley" => return corridor_valley::files(),
         "sketched-valley" => return sketched_valley::files(),
-        "drowned-observatory" => return surfaces::files(),
+        "drowned-observatory" | "freight-well" => return surfaces::files(),
         "third-person" => vec![(FIGURE, crate::human::GLB.to_vec())],
         "vr-starter" => vec![
             (

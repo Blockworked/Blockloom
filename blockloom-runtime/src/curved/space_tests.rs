@@ -132,7 +132,8 @@ impl Swim {
     fn aim(&self, to: V4) -> ([f64; 2], f64, f64) {
         let id = self.id(PLAYER);
         let me = &self.world().movers()[&id];
-        let way = self.space().way(&me.pose, to);
+        let eye = self.world().view(&id).unwrap();
+        let way = self.space().way(&eye, to);
         let [x, y, z] = way.along;
         let per = f64::from(me.spec.look).to_radians() / 100.0;
         let side = x.atan2(-z);
@@ -678,4 +679,136 @@ fn the_picture_is_told_the_same_places_the_step_has() {
     let space = world.space();
     let way = space.way(&swim.pose(INSTRUMENT), swim.pose("Instrument barrel").at());
     assert!((way.along[2] + 0.45).abs() < 1e-6, "{:?}", way.along);
+}
+
+/// The same hands on foot.
+impl Swim {
+    fn height(&self, name: &str) -> f64 {
+        self.space().height(self.pose(name).at())
+    }
+
+    /// Walks toward a spot, going by where it is over the ground alone.
+    fn walk(&mut self, to: V4, within: f64) -> f64 {
+        let (mut best, mut stuck) = (f64::MAX, 0);
+        let mut far = f64::MAX;
+        while stuck < 150 {
+            let way = self.space().way(&self.pose(PLAYER), to).along;
+            far = way[0].hypot(way[2]);
+            if far < within {
+                break;
+            }
+            stuck = if far < best - 0.01 { 0 } else { stuck + 1 };
+            best = best.min(far);
+            let (pointer, ..) = self.aim(to);
+            let side = way[0].atan2(-way[2]);
+            let keys: &[KeyCode] = if side.abs() < 0.2 {
+                &[KeyCode::KeyW]
+            } else {
+                &[]
+            };
+            self.tick(keys, [pointer[0], 0.0]);
+        }
+        far
+    }
+
+    fn until(&mut self, what: impl Fn(&Self) -> bool) {
+        for _ in 0..1500 {
+            if what(self) {
+                return;
+            }
+            self.wait(1);
+        }
+        panic!("it never came to that");
+    }
+}
+
+#[test]
+fn a_crate_goes_up_by_the_lift_and_its_keeper_on_over_the_shuttle_and_the_stairs() {
+    use blockloom_core::physics::sample::freight_well::{CRATES, level};
+    blockloom_core::init();
+    let project = sample::build("freight-well", "Well", Mode::ThreeD).unwrap();
+    let mut keeper = Swim::new(project, None);
+    let space = keeper.space();
+    let spot = |x: f64, y: f64, z: f64| level(&space, [x, y, z]).at();
+    let it = CRATES[0].0;
+    // It rests where it was put, and nobody sinks in.
+    keeper.wait(60);
+    let low = keeper.height(it);
+    assert!((low - 0.3).abs() < 0.03, "{low}");
+    assert!(
+        (keeper.height(PLAYER) - 0.85).abs() < 0.03,
+        "{}",
+        keeper.height(PLAYER)
+    );
+    let at = keeper.pose(it).at();
+    assert!(keeper.walk(at, 1.7) < 1.7);
+    keeper.face(at);
+    keeper.press(KeyCode::KeyE);
+    let held = |k: &Swim| {
+        let me = &k.world().movers()[&k.id(PLAYER)];
+        me.holding.as_ref().is_some_and(|h| h.prop == k.id(it))
+    };
+    assert!(held(&keeper), "the one it looked at");
+    // Wait by the lift until it is down, and get on.
+    assert!(keeper.walk(spot(-2.6, 0.85, 1.9), 0.4) < 0.4);
+    keeper.until(|k| k.height("Lift") > 3.0);
+    keeper.until(|k| k.height("Lift") < 0.13);
+    assert!(held(&keeper), "kept while waiting");
+    let near = keeper.walk(spot(-3.6, 0.9, -1.2), 0.3);
+    assert!(near < 0.3, "{near}");
+    assert!(held(&keeper), "onto the lift with it");
+    // Turned about, or the crate would catch under the ledge.
+    keeper.face(spot(-3.6, 1.4, 4.0));
+    assert!(
+        held(&keeper),
+        "and about with it: {}",
+        keeper.height(PLAYER)
+    );
+    keeper.until(|k| k.height("Lift") > 4.89 || !held(k));
+    assert!(held(&keeper), "up with it");
+    keeper.wait(5);
+    let high = keeper.height(PLAYER);
+    assert!(high > 5.7, "carried up: {high}");
+    assert!(
+        keeper.height(it) > 4.2,
+        "with the crate: {}",
+        keeper.height(it)
+    );
+    // Off onto the ledge and along it to the plate.
+    assert!(
+        keeper.walk(spot(-3.4, 5.9, -4.3), 0.4) < 0.4,
+        "{}",
+        keeper.height(PLAYER)
+    );
+    let plate = keeper.pose("Middle plate").at();
+    keeper.walk(plate, 1.35);
+    keeper.face(plate);
+    keeper.press(KeyCode::KeyE);
+    assert!(!keeper.holding());
+    keeper.wait(90);
+    assert_eq!(
+        keeper.var("middle plate"),
+        "1",
+        "{}",
+        space.distance(keeper.pose(it).at(), plate)
+    );
+    // Over by the shuttle.
+    assert!(keeper.walk(spot(3.6, 5.8, -3.6), 0.4) < 0.4);
+    let across = move |k: &Swim| space.log(k.pose("Shuttle").at()).along[2];
+    keeper.until(|k| across(k) > 1.0);
+    keeper.until(|k| across(k) < -1.6);
+    assert!(keeper.walk(spot(3.6, 5.8, -1.7), 0.3) < 0.3);
+    keeper.until(|k| across(k) > 2.0);
+    assert!(
+        keeper.walk(spot(3.6, 5.8, 4.5), 0.4) < 0.4,
+        "{}",
+        keeper.height(PLAYER)
+    );
+    // And up the stairs to the balcony.
+    assert!(
+        keeper.walk(spot(-3.6, 7.8, 4.6), 0.4) < 0.4,
+        "{}",
+        keeper.height(PLAYER)
+    );
+    assert!(keeper.height(PLAYER) > 7.6, "{}", keeper.height(PLAYER));
 }

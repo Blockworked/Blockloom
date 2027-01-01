@@ -124,6 +124,14 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Long Orchard",
             "Carry a beam round an orchard on curved ground. The way you take turns it, and it is the bridge you need when you are back.",
         ),
+        "drowned-observatory" => (
+            "Drowned Observatory",
+            "Swim any way through three ring galleries in hyperbolic, spherical or flat space. Each way round turns the instrument you carry, and it has to end up in line with a receiver.",
+        ),
+        "freight-well" => (
+            "Freight Well",
+            "Walk on a small sphere with weight. Ride a lift and a shuttle and carry crates up to three plates.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -541,6 +549,8 @@ mod tests {
                     | "captured-workshop"
                     | "captured-outcrop"
                     | "long-orchard"
+                    | "drowned-observatory"
+                    | "freight-well"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -564,6 +574,10 @@ mod tests {
                         | "captured-workshop"
                         | "captured-outcrop"
                         | "long-orchard"
+                        | "drowned-observatory"
+                        | "freight-well"
+                        | "drowned-observatory"
+                        | "freight-well"
                 ) {
                     ""
                 } else {

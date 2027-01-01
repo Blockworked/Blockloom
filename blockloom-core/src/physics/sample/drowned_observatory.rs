@@ -14,7 +14,8 @@
 use super::super::MaterialLibrary;
 use super::super::genres::{actor_at, body, cuboid, finish, global, num, op, start, strand, var};
 use super::super::presets::PlayerPreset;
-use super::living::{act, join, key, label, read, write};
+use super::living::{act, join, read};
+pub(super) use super::living::{key, label, write};
 use super::surfaces::{PLATES, TILES, dressed};
 use super::ways::{forever, scripts, wait, when};
 use crate::blocks::{InstructionKind as K, Strand};
@@ -242,6 +243,7 @@ fn galleries(scene: &mut Scene, library: &MaterialLibrary) -> Result<(), String>
         let finish = Finish {
             color: "#D8D2C4".into(),
             material: Some(dressed(TILES, 0.55, 0.0)),
+            lamp: 0.0,
         };
         scene.add_room(&format!("{name} chamber"), &room, &finish, library)?;
     }
@@ -283,6 +285,7 @@ fn galleries(scene: &mut Scene, library: &MaterialLibrary) -> Result<(), String>
                 let finish = Finish {
                     color: color.into(),
                     material: Some(dressed(PLATES, 0.45, 0.35)),
+                    lamp: 0.0,
                 };
                 scene.add_room(name, &run, &finish, library)?;
             }
@@ -396,7 +399,7 @@ fn light(scene: &mut Scene, name: &str, at: &Pose, color: &str, lumens: f32, ran
     scene.add_actor(lamp)
 }
 
-fn text(parts: Vec<Value>) -> Value {
+pub(super) fn text(parts: Vec<Value>) -> Value {
     (parts.into_iter())
         .reduce(|a, b| join(vec![a, b]))
         .unwrap_or_else(|| Value::text(""))
@@ -406,18 +409,18 @@ fn whole(value: Value) -> Value {
     op(Op::from_name("Round"), vec![value])
 }
 
-fn set(name: &str, value: Value) -> K {
+pub(super) fn set(name: &str, value: Value) -> K {
     K::SetVariable {
         name: name.to_string(),
         value,
     }
 }
 
-fn is(name: &str, value: Value) -> Value {
+pub(super) fn is(name: &str, value: Value) -> Value {
     op(Op::Eq, vec![var(name), value])
 }
 
-fn either(condition: Value, then: Vec<K>, otherwise: Vec<K>) -> K {
+pub(super) fn either(condition: Value, then: Vec<K>, otherwise: Vec<K>) -> K {
     K::IfElse {
         condition,
         then_body: body(then),
@@ -425,7 +428,7 @@ fn either(condition: Value, then: Vec<K>, otherwise: Vec<K>) -> K {
     }
 }
 
-fn receivers(scene: &mut Scene, library: &MaterialLibrary) -> Result<(), String> {
+fn receivers(scene: &mut Scene) {
     let space = scene.world.geometry.volume();
     for receiver in &RECEIVERS {
         let pose = carried(&space, receiver.way, &stop(&space, receiver.chamber));
@@ -515,7 +518,7 @@ fn receivers(scene: &mut Scene, library: &MaterialLibrary) -> Result<(), String>
             let mark = bare(&format!("{} {part} mark", receiver.name), color, {
                 std::array::from_fn(|i| if at[i] == 0.0 { 0.3 } else { 0.05 })
             });
-            solid(scene, library, &space.travel(&pose, tip), mark)?;
+            scene.add_actor(stand(&space, &space.travel(&pose, tip), mark));
         }
         light(
             scene,
@@ -526,7 +529,6 @@ fn receivers(scene: &mut Scene, library: &MaterialLibrary) -> Result<(), String>
             5.0,
         );
     }
-    Ok(())
 }
 
 const KEYS: &str = "WASD swim, mouse look, Space up, C down, Z X roll, Shift fast, E take or let go, F throw, H measure, R start over, N next";
@@ -685,7 +687,7 @@ fn fill(
     world.lighting.illuminance = 0.0;
     galleries(scene, library)?;
     instrument(scene, library)?;
-    receivers(scene, library)?;
+    receivers(scene);
     for (name, axis, sign) in AXES {
         let chamber = space.go(toward(axis, f64::from(sign) * (OUT + 1.1)));
         light(
