@@ -80,8 +80,8 @@ once: a ship or a falling place with a body that physics moves, a character
 controller or a parent is refused, and the message says what to take off.
 
 The **Space and clocks** panel says what the setup comes to before you play:
-how wide the shadow is from the ship, how slowly each clock runs there, and
-what holding still would weigh. The blocks are under **Space and clocks**.
+how low the ship can hold still, how each clock runs, how long light takes
+from each place, and how long each process lasts. The blocks are under **Space and clocks**.
 `samples/flight.py` and the two `setup.py` beside it build both scenes from
 nothing but components and blocks. `body sample of` gives a body's ID, frame,
 epoch, place, velocity, own time and who owns its gravity, as JSON for other

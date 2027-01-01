@@ -294,3 +294,45 @@ fn a_trip_leaves_time_for_the_game() {
         assert!(step + draw < most, "{size}: {step} {draw}");
     }
 }
+
+/// Frames, their size and where they look from are only looks.
+#[test]
+fn pictures_never_reach_the_trip() {
+    let Some(wasm) = wasm() else { return };
+    let fly = |rows: u32, frames: u32, seen_from: &str| {
+        let space = json!({"signal_speed": 25, "hole_size": 12, "rows": rows});
+        let scene = Scene::new(space)
+            .ship([100.0, 0.0, 0.0], json!({"thrust": 60}))
+            .place(
+                "Lamp",
+                [90.0, 0.0, 5.0],
+                json!({"moves": "falls", "pulse": 1}),
+            );
+        let mut plugin = load(&wasm, &entry());
+        let start = json!({"records": Value::Array(scene.records)});
+        plugin.call_json("world.start", &start).unwrap();
+        let burn = json!({"ahead": 0.3, "right": 0.1, "up": 0});
+        plugin.call_json("ship_fly", &burn).unwrap();
+        let who = json!({"who": seen_from});
+        plugin.call_json("view_from", &who).unwrap();
+        for step in 0..300 {
+            plugin
+                .call_json("hook.keep_beat", &json!({"dt": 1.0 / 60.0}))
+                .unwrap();
+            for frame in 0..frames {
+                let way = f64::from(step * frame) * 0.01;
+                let view = json!({"position": [way, 9, 40], "forward": [way, 0.1, 1],
+                    "up": [0, 1, 0], "viewport_width": 800 + frame, "viewport_height": 600,
+                    "fov_y": 40 + frame});
+                plugin
+                    .call_json("hook.show_hall", &json!({"view": view}))
+                    .unwrap();
+            }
+        }
+        plugin.call_json("trip_mark", &json!({})).unwrap()["value"].clone()
+    };
+    let plain = fly(360, 0, "");
+    assert_eq!(plain.as_str().map(str::len), Some(16));
+    assert_eq!(plain, fly(360, 1, ""));
+    assert_eq!(plain, fly(90, 2, "Lamp"));
+}

@@ -59,8 +59,6 @@ def main():
                            ".  Lantern pulses ", var("pulses"))),
         put("note", read("trip_message")), *feed(), wait(0.1)))
     game.strand(ledge, when("when_pulse", "pulse", "Lantern"), add("pulses", 1), column=1)
-    game.strand(ledge, when("when_ship_left", "ship_left", "Ledge"),
-                put("why", "Falling free. You weigh nothing, and your clock runs as it always did."), column=1)
     game.strand(ledge, when("when_trip_ended", "trip_ended", "horizon"),
                 put("why", join("You reached the horizon after ", tenth(read("own_clock", ""), 2), " s of your own.")), column=1)
 
@@ -68,8 +66,10 @@ def main():
         for hat in press(button, key_):
             game.strand(ledge, hat, *body, column=2)
 
-    control("fall", "f", do("ship_coast"))
-    control("hold", "h", do("ship_hold"))
+    control("fall", "f", do("ship_coast"), check(op("Eq", read("ship_doing"), "falling free"),
+            put("why", "Falling free. You weigh nothing, and your clock runs as it always did.")))
+    control("hold", "h", do("ship_hold"), check(op("Eq", read("trip_ended"), ""),
+            put("why", "Holding still here presses you down, and your clock falls behind.")))
     control("replay", "r", check(yes(read("trip_replaying")), do("trip_end_replay"), other=[do("trip_replay")]))
     control("again", "b", do("trip_restart"), put("pulses", 0), put("why", start))
 
