@@ -1069,13 +1069,12 @@ impl SpaceWorld {
                 continue;
             }
             let ray = super::kernel::volume::Ray::of(&eye, along);
-            let hidden = self
+            let hidden = !self
                 .sight(&ray, (way.distance - size).max(0.0), &|i| {
                     let who = self.root(&self.things[i].actor);
                     solid(i) && who != id && who != name
                 })
-                .first()
-                .is_some();
+                .is_empty();
             if hidden {
                 continue;
             }

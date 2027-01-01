@@ -227,8 +227,8 @@ fn galleries(scene: &mut Scene, library: &MaterialLibrary) -> Result<(), String>
         let outer = axis * 2 + usize::from(sign < 0);
         let inner = axis * 2 + usize::from(sign > 0);
         let mut room = Room::new(at, [CHAMBER; 3], THICK);
-        for side in 0..6 {
-            room.walls[side] = way_in;
+        for wall in &mut room.walls {
+            *wall = way_in;
         }
         // Open to the middle, and closed to the sea but for a round of light.
         room.walls[inner] = Wall::Gone;
@@ -547,7 +547,7 @@ fn swimmer(next: &str, story: &str) -> Vec<Strand> {
         260.0,
         92.0,
     ));
-    hud.extend(label("news", UiAnchor::Bottom, 0.0, -86.0, 620.0, 42.0));
+    hud.extend(label("news", UiAnchor::Bottom, 0.0, -86.0, 760.0, 42.0));
     hud.push(write(
         "news",
         Value::text("The instrument hangs ahead. Look at it up close and press E."),

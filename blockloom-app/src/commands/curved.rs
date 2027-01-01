@@ -205,6 +205,7 @@ fn build(
 }
 
 /// `add-room`: six walls that fit in this space, with ways through them.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn add_room(
     state: &SharedState,
     app: &AppHandle,

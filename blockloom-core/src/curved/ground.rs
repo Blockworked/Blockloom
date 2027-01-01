@@ -465,7 +465,7 @@ impl Ground {
         let apart = over.hypot(rise);
         if apart < 1e-9 {
             return (
-                gap.distance.max(-1e9).min(0.0),
+                gap.distance.clamp(-1e9, 0.0),
                 [gap.away[0], 0.0, gap.away[1]],
             );
         }
