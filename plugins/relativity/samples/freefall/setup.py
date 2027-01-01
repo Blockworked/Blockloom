@@ -66,9 +66,9 @@ def main():
         for hat in press(button, key_):
             game.strand(ledge, hat, *body, column=2)
 
-    control("fall", "f", do("ship_coast"), check(op("Eq", read("ship_doing"), "falling free"),
+    control("fall", "f", do("ship_coast"), wait(0.05), check(op("Eq", read("ship_doing"), "falling free"),
             put("why", "Falling free. You weigh nothing, and your clock runs as it always did.")))
-    control("hold", "h", do("ship_hold"), check(op("Eq", read("trip_ended"), ""),
+    control("hold", "h", do("ship_hold"), wait(0.05), check(op("Eq", read("trip_ended"), ""),
             put("why", "Holding still here presses you down, and your clock falls behind.")))
     control("replay", "r", check(yes(read("trip_replaying")), do("trip_end_replay"), other=[do("trip_replay")]))
     control("again", "b", do("trip_restart"), put("pulses", 0), put("why", start))
