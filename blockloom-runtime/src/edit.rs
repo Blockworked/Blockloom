@@ -3244,4 +3244,150 @@ mod tests {
         assert_eq!(snap(-0.74, 0.5), -0.5);
         assert_eq!(snap(3.3, 0.0), 3.3);
     }
+
+    /// A box in space that curves all ways, seen by the scene's own camera on
+    /// a 960 x 720 view.
+    fn curved_scene(curve: blockloom_core::curved::Curve, at: [f32; 3]) -> (App, String) {
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        use blockloom_core::curved::{Fills, Geometry, space::SpaceWorld};
+        use blockloom_core::physics::PhysicsPlan;
+        use blockloom_core::project::{Actor, Project};
+        let (_sender, incoming) = std::sync::mpsc::channel();
+        let mut engine = Engine::new(incoming, Mode::ThreeD);
+        let mut project = Project::starter("Scene", Mode::ThreeD);
+        project.actors.clear();
+        project.world.geometry = Geometry {
+            curve,
+            fills: Fills::Space,
+            radius: 9.0,
+            edge: 18.0,
+            ..Geometry::default()
+        };
+        project.world.camera.position = [1.0, 4.0, 7.0];
+        project.world.camera.look_at = at;
+        let mut crate_ = Actor::new(
+            "Crate".to_string(),
+            Visual::Cuboid {
+                color: "#ffffff".to_string(),
+                size: [1.0, 1.4, 0.8],
+            },
+        );
+        crate_.components.placement_mut().position = at;
+        crate_.components.placement_mut().rotation = [20.0, 35.0, -10.0];
+        let pose = crate::world::transform_for(&crate_);
+        let id = project.add_actor(crate_);
+        let plan = PhysicsPlan::build(&project.actors, Mode::ThreeD, &project.physics);
+        let space = SpaceWorld::new(
+            &project.world.geometry,
+            &project.actors,
+            &plan,
+            &project.physics.layers,
+        );
+        engine.project = project;
+        let mut app = App::new();
+        app.insert_resource(Time::<Real>::default());
+        app.insert_resource(Dimension(Mode::ThreeD));
+        app.insert_resource(crate::curved::space::CurvedSpace(Some(space)));
+        app.init_resource::<UiScale>();
+        app.init_resource::<SceneEditor>();
+        app.world_mut().spawn((
+            WorldCamera,
+            Camera {
+                computed: ComputedCameraValues {
+                    clip_from_view: Mat4::perspective_infinite_reverse_rh(1.0, 4.0 / 3.0, 0.1),
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(960, 720),
+                        scale_factor: 1.0,
+                    }),
+                    ..default()
+                },
+                ..default()
+            },
+            GlobalTransform::IDENTITY,
+        ));
+        let entity = app
+            .world_mut()
+            .spawn((
+                ActorId(id.clone()),
+                pose,
+                PhysicsPose(pose),
+                PrevPose(pose),
+                Visibility::Inherited,
+            ))
+            .id();
+        engine.entities.insert(id.clone(), entity);
+        app.insert_engine(engine);
+        app.add_systems(Update, interact);
+        app.update();
+        (app, id)
+    }
+
+    /// Where a typed spot shows on the view, in pixels from its top left.
+    fn shows(app: &App, at: [f32; 3]) -> Vec2 {
+        let editor = app.world().resource::<SceneEditor>();
+        let bent = editor.bent.as_ref().unwrap();
+        let seen = bent
+            .about(&Transform::from_translation(Vec3::from(at)))
+            .translation;
+        let high = 1.0 / 0.5f32.tan();
+        Vec2::new(
+            480.0 + seen.x / -seen.z * high * 360.0,
+            360.0 - seen.y / -seen.z * high * 360.0,
+        )
+    }
+
+    #[test]
+    fn in_curved_space_what_shows_is_picked_and_goes_where_the_pointer_does() {
+        use blockloom_core::curved::Curve;
+        for curve in [Curve::Hyperbolic, Curve::Spherical, Curve::Flat] {
+            for at in [[0.0, 0.0, 0.0], [5.0, 2.0, -4.0], [-3.0, -6.0, 2.0]] {
+                let (mut app, id) = curved_scene(curve, at);
+                let from = shows(&app, at);
+                assert!(
+                    (from - Vec2::new(480.0, 360.0)).length() < 1.0,
+                    "{curve:?} {from}"
+                );
+                // Beside it there is nothing.
+                let mut engine = app.world_mut().non_send_mut::<Engine>();
+                engine.preview_inputs =
+                    vec![button(0, true, 90.0, 80.0), button(0, false, 90.0, 80.0)];
+                app.update();
+                assert_eq!(app.world().resource::<SceneEditor>().selected, None);
+                // On it there is the crate, which then follows the pointer.
+                let to = from + Vec2::new(70.0, -45.0);
+                let mut engine = app.world_mut().non_send_mut::<Engine>();
+                engine.preview_inputs = vec![
+                    button(0, true, from.x + 9.0, from.y + 9.0),
+                    PreviewInput::MouseMove {
+                        x: to.x,
+                        y: to.y,
+                        w: 960.0,
+                        h: 720.0,
+                    },
+                    button(0, false, to.x + 9.0, to.y + 9.0),
+                ];
+                app.update();
+                let editor = app.world().resource::<SceneEditor>();
+                assert_eq!(editor.selected.as_deref(), Some(id.as_str()));
+                let Some(RuntimeMessage::Placed { placement, .. }) = editor.outbox.last() else {
+                    panic!("expected a placement, got {:?}", editor.outbox);
+                };
+                let now = shows(&app, placement.position);
+                assert!(
+                    (now - to).length() < 4.0,
+                    "{curve:?} {at:?}: {now} for {to}"
+                );
+                // It went straight across, not nearer or farther, and kept its
+                // turn against the eye.
+                let bent = app.world().resource::<SceneEditor>().bent.clone().unwrap();
+                let was = bent.about(&Transform::from_translation(Vec3::from(at)));
+                let is = bent.about(&Transform::from_translation(Vec3::from(placement.position)));
+                assert!(
+                    (was.translation.z - is.translation.z).abs() < 0.05,
+                    "{curve:?}: {was:?} {is:?}"
+                );
+                assert!(pose_of(&app, &id).abs_diff_eq(Vec3::from(placement.position), 1e-4));
+            }
+        }
+    }
 }

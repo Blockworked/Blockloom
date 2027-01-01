@@ -157,6 +157,8 @@ impl Sheet {
             "editor.terrain" => "Terrain",
             "editor.lighting" if three => "lighting",
             "editor.lighting" => "lighting2d",
+            "editor.space" if three => "geometry",
+            "editor.space" => return Err("Open a 3D scene first.".into()),
             _ => return Err("Select Material, Terrain or Lighting.".into()),
         };
         let (title, actor, original, source) = if id == "editor.lighting" {
@@ -175,6 +177,14 @@ impl Sheet {
                 None,
                 Some(raw.clone()),
                 data,
+            )
+        } else if target == "geometry" {
+            let raw = world[target].clone();
+            (
+                "Curved space".to_owned(),
+                None,
+                Some(raw),
+                super::space::source(state),
             )
         } else {
             let selected = selected_actor(state)
@@ -198,6 +208,12 @@ impl Sheet {
         let mut pages = match target {
             "Material" => super::material::pages(&data),
             "Terrain" => super::terrain::pages(&data),
+            "geometry" => {
+                let set = serde_json::from_value::<blockloom_core::curved::Geometry>(
+                    world[target].clone(),
+                );
+                super::space::pages(&data, set.is_ok_and(|g| g.is_space()))
+            }
             _ => super::lighting::pages(&data, three),
         };
         super::operations::add_pages(target, &data, original.is_some(), &mut pages);
@@ -242,8 +258,8 @@ impl Sheet {
                 .ok_or("Selection changed. Reopen the inspector for this actor.")?;
             component(actor, self.target)
         } else {
-            if (self.target == "lighting") != (project["world"]["mode"] == "ThreeD") {
-                return Err("The scene dimension changed. Reopen Lighting.".into());
+            if (self.target != "lighting2d") != (project["world"]["mode"] == "ThreeD") {
+                return Err("The scene dimension changed. Reopen this tool.".into());
             }
             Some(&project["world"][self.target])
         };

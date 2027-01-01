@@ -173,6 +173,7 @@ pub(crate) fn open_space(
 pub(crate) struct Dress {
     color: String,
     material: Option<blockloom_core::material::SurfaceMaterial>,
+    lamp: f32,
 }
 
 fn build(
@@ -191,6 +192,7 @@ fn build(
         let finish = Finish {
             color: dress.color,
             material: dress.material,
+            lamp: dress.lamp,
         };
         scene.add_room(
             if name.is_empty() { "Room" } else { name },

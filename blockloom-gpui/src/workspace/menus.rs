@@ -193,6 +193,7 @@ impl Editor {
                     "editor.material",
                     "editor.terrain",
                     "editor.lighting",
+                    "editor.space",
                     "editor.simulation",
                     "editor.roomLayout",
                 ]);

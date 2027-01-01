@@ -7,7 +7,6 @@
 
 use bevy::prelude::*;
 use blockloom_core::curved::Geometry;
-use blockloom_core::curved::kernel::Way;
 use blockloom_core::curved::kernel::volume::{Core, Pose, Ray, Shape, V3, V4, Volume, about};
 use blockloom_core::curved::space::{SpaceWorld, look_of};
 use blockloom_core::scene::{Camera, Visual};
@@ -99,10 +98,6 @@ impl Bent {
             None => looking(world, camera.position, camera.look_at),
         };
         Some(Self { eye, of, space })
-    }
-
-    pub fn space(&self) -> &Volume {
-        &self.space
     }
 
     /// Goes along its own directions.
@@ -286,23 +281,5 @@ impl Bent {
             }
         }
         out
-    }
-
-    /// The straight way between two typed places, as it shows, and how long it
-    /// is. Nothing where every way is as short.
-    pub fn way(&self, a: &Transform, b: &Transform) -> Option<(Vec<Vec3>, f32)> {
-        let (a, b) = (pose_at(&self.space, a), pose_at(&self.space, b));
-        let way = self.space.way(&a, b.at());
-        if way.way == Way::Every {
-            return None;
-        }
-        let line = (0..=32)
-            .map(|i| {
-                let t = f64::from(i) / 32.0;
-                let p = self.space.travel(&a, way.along.map(|v| v * t));
-                self.show(&p, [0.0, 0.0, 0.0, 1.0])
-            })
-            .collect();
-        Some((line, way.distance as f32))
     }
 }

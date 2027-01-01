@@ -7,6 +7,7 @@ mod material;
 mod model;
 mod normals;
 mod operations;
+mod space;
 mod terrain;
 #[cfg(test)]
 mod tests;
@@ -167,6 +168,10 @@ impl Form {
         self.pending = None;
         match result {
             Ok(value) if self.authoring.baking => self.baked(value),
+            // A question's answer stays to be read.
+            Ok(value) if value["says"].is_string() => {
+                self.sheet.pages[self.page].note = value["says"].as_str().unwrap_or("").into();
+            }
             Ok(_) => cx.emit(Action::Close),
             Err(e) => self.error = e,
         }

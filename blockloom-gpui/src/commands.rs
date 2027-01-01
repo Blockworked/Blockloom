@@ -80,6 +80,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.material", "Material", "Actor", "palette"),
     action("editor.terrain", "Terrain", "Actor", "map"),
     action("editor.lighting", "Lighting", "Scene", "sun"),
+    action("editor.space", "Curved space", "Scene", "orbit"),
     action(
         "editor.simulation",
         "Simulation graph",
@@ -159,13 +160,13 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         "editor.multiplayer" if !state["project"]["multiplayer"]["cohort"].is_null() => {
             "Edit the arena in Project settings"
         }
-        "editor.run_in_vr" if state["project"]["world"]["mode"] != "ThreeD" => {
+        "editor.run_in_vr" | "editor.space" if state["project"]["world"]["mode"] != "ThreeD" => {
             "Open a 3D scene first"
         }
         "editor.run_in_vr" | "editor.publish" | "editor.terrain" | "editor.material"
-        | "editor.renameActor" | "editor.scripts" | "editor.lighting" | "editor.newImage"
-        | "editor.newModel" | "editor.new2DScene" | "editor.new3DScene" | "editor.simulation"
-        | "editor.roomLayout"
+        | "editor.renameActor" | "editor.scripts" | "editor.lighting" | "editor.space"
+        | "editor.newImage" | "editor.newModel" | "editor.new2DScene" | "editor.new3DScene"
+        | "editor.simulation" | "editor.roomLayout"
             if running || state["paused"] == true =>
         {
             "Stop playback first"
@@ -272,7 +273,7 @@ impl Editor {
             "editor.assets" => self.toggle_assets(window, cx),
             "editor.scripts" => self.open_scripts(window, cx),
             "editor.simulation" => self.open_simulation(window, cx),
-            "editor.material" | "editor.terrain" | "editor.lighting" => {
+            "editor.material" | "editor.terrain" | "editor.lighting" | "editor.space" => {
                 self.open_scene_tool(id, window, cx)
             }
             "editor.plugins" => self.open_plugins(window, cx),

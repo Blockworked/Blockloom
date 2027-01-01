@@ -18,6 +18,11 @@ pub(super) enum Operation {
     Import,
     Hydraulic,
     Thermal,
+    OpenSpace,
+    AddRoom,
+    AddHall,
+    AddTraveller,
+    MeasureSpace,
 }
 
 use Operation::*;
@@ -37,6 +42,11 @@ impl Operation {
             Hydraulic => "Apply hydraulic erosion",
             Thermal => "Apply thermal erosion",
             AddLayer => "Add paint layer",
+            OpenSpace => "Open the scene as this space",
+            AddRoom => "Add room",
+            AddHall => "Add hall",
+            AddTraveller => "Add traveller",
+            MeasureSpace => "Measure",
         }
     }
 }
@@ -135,6 +145,9 @@ impl Sheet {
         if data != self.source {
             return Err("Apply your other edits before using this action.".into());
         }
+        if self.target == "geometry" {
+            return super::space::command(self, page, op);
+        }
         let mut params = self.prepared();
         for (field, draft) in section.fields.iter().zip(&self.drafts[page]) {
             // An unfinished path must not prevent detaching an asset or adding a layer.
@@ -213,6 +226,9 @@ impl Sheet {
                 "erode_terrain",
                 json!({"actorId":actor,"erosion":{"kind":"hydraulic","erosion":options["strength"],"droplets":0,"seed":7,"deposition":0.3,"inertia":0.05}}),
             ),
+            OpenSpace | AddRoom | AddHall | AddTraveller | MeasureSpace => {
+                return Err("Reopen this section and try again.".into());
+            }
         })
     }
 }

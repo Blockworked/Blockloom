@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|long-orchard|drowned-observatory",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|long-orchard|drowned-observatory|freight-well",
                 required: false,
             },
             ArgSpec {
@@ -2777,7 +2777,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "dress",
-                ty: "{color: #rrggbb, material: a surface material}",
+                ty: "{color: #rrggbb, material: a surface material, lamp: lumens of a lamp inside}",
                 required: false,
             },
         ],
@@ -2820,7 +2820,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "dress",
-                ty: "{color: #rrggbb, material: a surface material}",
+                ty: "{color: #rrggbb, material: a surface material, lamp: lumens of a lamp inside}",
                 required: false,
             },
         ],
