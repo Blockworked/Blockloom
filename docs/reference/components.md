@@ -39,6 +39,7 @@ Every built-in actor component. Defaults are a 3D world's; a 2D one's lengths ar
 - [Probe](#probe)
 - [Terrain](#terrain)
 - [Corridor](#corridor)
+- [Planet](#planet)
 - [World generator](#worldgen)
 - [Captured place](#captured)
 - [Machine](#machine)
@@ -1337,6 +1338,17 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 | `corridor.joins[].to` | actor |  | The corridor it joins, by actor. |
 | `corridor.joins[].at` | number from 0 (m) |  | **At** Metres along that corridor, as big as it stands. Past its end means its end. |
 | `corridor.by_hand` | switch | `false` | **Bake by hand** Advanced. Edits wait for a bake asked for by hand. |
+
+## Planet
+
+3D worlds only.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `planet` | record |  |  |
+| `planet.body` | text |  | The planet's body id, from the project's list of planets. |
+| `planet.stands` | one of `Here`, `Sky` | `Here` |  |
+| `planet.saves` | switch | `true` | Keeps what was dug and raised while playing for the next time. |
 
 ## Worldgen
 

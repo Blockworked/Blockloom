@@ -526,7 +526,7 @@ mod tests {
         assert!(bay < -20.0, "{found:?}");
         assert!(tooth > 200.0, "{found:?}");
         // And there is a way down to the foot of the rock that can be walked.
-        let way = [
+        let way: [[f64; 2]; 10] = [
             [0.0, 0.0],
             [0.0, 35.0],
             [20.0, 65.0],

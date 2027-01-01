@@ -404,7 +404,7 @@ fn stand(
     let old = (in_scene(scene).find(|(_, p)| p.body == planet.body)).map(|(a, _)| a.id.clone());
     let id = match old.and_then(|id| scene.actor_mut(&id)) {
         Some(actor) => {
-            let (from, to) = (made.placement().clone(), actor.components.placement_mut());
+            let (from, to) = (made.placement(), actor.components.placement_mut());
             (to.position, to.rotation) = (from.position, from.rotation);
             actor.id.clone()
         }

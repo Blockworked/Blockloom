@@ -90,6 +90,10 @@ the functions a frame uses, a 1920 by 1080 picture and a field of 60 degrees.
 Results are in the tables it prints. `cargo run --release -p blockloom-planet
 --example choose` times the choice of tiles the same way.
 
+`blockloom-runtime --try-planet sample:round-worlds scripts/planet-trip.json
+DIR` walks, pulls the view out to the whole planet and back, and walks on. It
+keeps every frame as a picture, and what each one cost in `frames.jsonl`.
+
 Places between bodies are a `Place`, whole sectors and a rest, subtracted
 before anything is rounded. Within a scene the engine's single precision
 places count from the scene's origin. A tile's corners are snapped to the grid

@@ -7,6 +7,9 @@
 //! the maths, positions double precision until something subtracts its own
 //! origin from them.
 
+// `!(x <= y)` also refuses what is no number.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 pub mod air;
 pub mod check;
 pub mod cut;

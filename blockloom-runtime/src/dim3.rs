@@ -646,7 +646,7 @@ pub fn apply_effects(
     mut transforms: Query<&mut Transform>,
     mut config: Query<&mut rp::RapierConfiguration>,
     models: Query<&crate::model::ModelChild>,
-    planets: Res<crate::planet::Planets>,
+    planets: Option<Res<crate::planet::Planets>>,
 ) {
     if !engine.running || engine.paused {
         // Still apply gravity while idle so the config is correct on Play.
@@ -1031,9 +1031,9 @@ pub fn apply_effects(
         }
         if let Ok((mut velocity, _)) = bodies.get_mut(*entity) {
             // On a planet the fall goes whichever way is down there.
-            if let Some(fall) = (transforms.get(*entity).ok())
-                .filter(|_| planets.rules())
-                .and_then(|at| planets.fall(at.translation))
+            if let Some(fall) = (planets.as_deref().filter(|p| p.rules()))
+                .zip(transforms.get(*entity).ok())
+                .and_then(|(planets, at)| planets.fall(at.translation))
             {
                 velocity.linear = match fall.up() {
                     Some(up) => velocity.linear.project_onto_normalized(up.as_vec3()),

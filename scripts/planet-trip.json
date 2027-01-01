@@ -1,0 +1,8 @@
+{"size":[960,540],"fps":30,"film":true,"steps":[
+ {"name":"ready","settle":true,"seconds":0.5,"look":[-90,8]},
+ {"name":"walk","seconds":4,"walkTo":[20,65]},
+ {"name":"raise","seconds":1.2,"walkTo":[20,65],"blocks":[["planet_raise",[74,7,-30,6,8]]]},
+ {"name":"out","seconds":15,"view":1,"over":14},
+ {"name":"back","seconds":15,"view":0,"over":14},
+ {"name":"on","seconds":3,"walkTo":[50,95]}
+]}
