@@ -698,7 +698,12 @@ impl Bodies {
         for stand in self.all.values() {
             for ((edition, slot), why) in stand.plainly() {
                 if self.told.insert((edition.to_string(), slot.to_string())) {
-                    tracing::warn!("{} wears plain solids for {slot}: {why}", stand.family);
+                    let why = format!("{} wears plain solids for {slot}: {why}", stand.family);
+                    // A page simulates in a worker, which has no log of its own.
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::console_error(&why);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    tracing::warn!("{why}");
                 }
             }
         }

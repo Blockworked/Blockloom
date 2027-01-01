@@ -1,7 +1,7 @@
 //! Bring a guest's local scene up to the last complete host snapshot.
 use super::{Effect, Engine};
 use bevy::color::{ColorToPacked, Srgba};
-use bevy::prelude::{Component, Entity, Quat, Transform, Vec3};
+use bevy::prelude::{Component, Entity};
 use blockloom_core::physics::controller::{self, ControllerProperty};
 use blockloom_core::physics::spec::ColliderShape;
 use blockloom_core::scene::{Placement, Visual};
@@ -145,6 +145,7 @@ impl RecentEffects {
         &mut self,
         state: &blockloom_net::game::Snapshot,
     ) -> Result<Option<Roster>, serde_json::Error> {
+        use bevy::prelude::{Quat, Transform, Vec3};
         self.actors.retain(|_, c| {
             if c.speech <= state.tick {
                 c.speech = 0;
