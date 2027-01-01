@@ -584,3 +584,50 @@ fn the_fields_start_as_the_plugin_reads_them() {
     };
     assert_eq!(build(false), build(true));
 }
+
+#[test]
+fn what_is_in_the_way_hides_a_place_and_what_is_beside_it_doesn_t() {
+    let view = |x: f64, high: f64| {
+        let scene = Scene::flat(20.0)
+            .ship([0.0; 3], json!({}))
+            .place("Far", [0.0, 0.0, -100.0], json!({}))
+            .place("Wall", [0.0, 0.0, -50.0], json!({}))
+            .add(
+                "w",
+                "sight",
+                [x, 0.0, -50.0],
+                json!({"on": "wall", "shape": "box", "wide": 20, "high": high, "deep": 1}),
+            );
+        let flight = Flight::new(&scene);
+        let state = &flight.voyage.state;
+        let ship = state.ship.unwrap();
+        let (left, _, way) = state.light_at(&flight.setup, 0, ship.x, 0.0, None).unwrap();
+        state.is_hidden(&flight.setup, 0, ship.x, &way, -left)
+    };
+    assert!(view(0.0, 1.0));
+    assert!(view(9.5, 1.0));
+    assert!(!view(10.5, 1.0));
+    // Round a hole light comes by ways a straight line doesn't show: a wall
+    // on the straight line between is not in the way, one on the bend is.
+    let bent = |at: [f64; 3]| {
+        let scene = Scene::hole()
+            .ship([60.0, 0.0, 0.0], json!({"thrust": 100}))
+            .place("Far", [-60.0, 0.0, 1.0], json!({}))
+            .place("Orb", at, json!({}))
+            .add(
+                "b",
+                "sight",
+                at,
+                json!({"on": "orb", "wide": 8, "high": 8, "deep": 8}),
+            );
+        let flight = Flight::new(&scene);
+        let state = &flight.voyage.state;
+        let ship = state.ship.unwrap();
+        let (left, _, way) = state.light_at(&flight.setup, 0, ship.x, 0.0, None).unwrap();
+        state.is_hidden(&flight.setup, 0, ship.x, &way, -left)
+    };
+    assert!(!bent([30.0, 0.0, 0.0]));
+    let top = (20..50).any(|z| bent([0.0, 0.0, f64::from(z)]));
+    assert!(top, "it goes over on the lantern's side");
+    assert!(!(20..50).any(|z| bent([0.0, 0.0, -f64::from(z)])));
+}

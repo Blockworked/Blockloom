@@ -95,7 +95,8 @@ fn sky(d: vec3<f32>, g: f32, pixel: f32) -> vec3<f32> {
         let off = (uv - star) / (1.0 + dot(star, star));
         let wide = max(0.0011, pixel * 0.7);
         let near = exp(-dot(off, off) * (1.0 + dot(star, star)) / (wide * wide));
-        let bright = pow(r.z, 6.0) * 6.0 / f32(1u << layer) * (0.0011 * 0.0011) / (wide * wide);
+        // Few bright ones and many faint, most cells empty.
+        let bright = select(0.0, pow(r.z, 24.0) * 7.0 / f32(1u << layer) + 0.12, r.z > 0.8) * (0.0011 * 0.0011) / (wide * wide);
         color += glow(3000.0 + 11000.0 * q.x * q.x, g) * near * bright * much;
     }
     // A band of far stars with dust in it.
@@ -103,7 +104,7 @@ fn sky(d: vec3<f32>, g: f32, pixel: f32) -> vec3<f32> {
     let high = dot(d, pole);
     let cloud = noise(d * 5.0) * 0.6 + noise(d * 13.0) * 0.4;
     let band = exp(-high * high * 28.0) * smoothstep(0.25, 0.8, cloud);
-    color += glow(4600.0, g) * band * 0.10 * much;
+    color += glow(4600.0, g) * band * 0.035 * much;
     // A spiral toward +x, a green ring toward -z, a red giant toward -x, and
     // a blue pair up at +z.
     let spiral = d - vec3<f32>(0.9578, 0.1916, 0.2147) * dot(d, vec3<f32>(0.9578, 0.1916, 0.2147));

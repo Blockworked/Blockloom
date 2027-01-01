@@ -99,7 +99,8 @@ def blocks(game, me, station, things):
         put("weight", join("Depth ", tenth(read("ship_depth"), 2), " of the hole's size.  Weight ", tenth(read("ship_weight")))),
         put("home", read("is_with", "Station")),
         check(yes(var("home")), put("place clock", join("Mara's clock  ", tenth(read("own_clock", "Station")), " s, right here"))),
-        put("note", read("trip_message")),
+        # Said once: a return's words are already on the card.
+        put("note", read("trip_message")), check(op("Eq", var("note"), var("why")), put("note", "")),
         *feed(), wait(0.1)))
 
     # Up close the actors show what the light shows from afar.
@@ -137,10 +138,12 @@ def blocks(game, me, station, things):
           until(op("Lt", op("Sub", depth, 15), stop_gap(70, LIGHT))), do("ship_hold"),
           # The pull makes the first stop short. Once still, drop the rest.
           until(op("Lt", read("ship_speed"), 0.01)), do("ship_coast"),
-          until(op("Lt", op("Sub", depth, 14.5), stop_gap(70, LIGHT))), do("ship_hold"))
+          until(op("Lt", op("Sub", depth, 14.5), stop_gap(70, LIGHT))), do("ship_hold"),
+          do("ship_point", *out))
     pilot("go home", out[0], out[1],
           do("ship_fly", 1, 0, 0), until(op("Or", op("Gt", read("ship_speed"), 0.95), op("Gt", depth, 120))), do("ship_coast"),
-          until(op("Lt", op("Sub", level - 1.5, depth), stop_gap(THRUST, LIGHT))), do("ship_hold"))
+          until(op("Lt", op("Sub", level - 1.5, depth), stop_gap(THRUST, LIGHT))), do("ship_hold"),
+          do("ship_point", 0, 0))
 
     def control(button, key_, *body):
         for hat in press(button, key_):

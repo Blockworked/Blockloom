@@ -81,13 +81,10 @@ impl Gpu {
             self.0.submit("p", command).unwrap();
         }
         loop {
-            for report in self.0.run() {
-                match report {
-                    Report::Read { words, .. } => {
-                        return words;
-                    }
-                    Report::Error { message, .. } => panic!("{message}"),
-                }
+            match self.0.run().pop() {
+                Some(Report::Read { words, .. }) => return words,
+                Some(Report::Error { message, .. }) => panic!("{message}"),
+                None => {}
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -197,11 +194,11 @@ fn the_bent_sky_is_where_an_independent_solution_has_it() {
     let mut gpu = Gpu::open();
     let edge = 27f64.sqrt() / 2.0;
     println!("   r  going            pixels  dark  worst off  usual off  worst shift off");
-    for r in [1.1, 1.5, 2.0, 4.0, 10.0, 20.0] {
+    for r in [1.1f64, 1.5, 2.0, 4.0, 10.0, 20.0] {
         // Still, falling in, going round, and going out with a sideways part.
         for v in [
             V3::ZERO,
-            v3(-(1.0 / r as f64).sqrt(), 0.0, 0.0),
+            v3(-(1.0f64 / r).sqrt(), 0.0, 0.0),
             v3(0.0, 0.0, 0.8),
             v3(0.5, 0.4, -0.3),
         ] {

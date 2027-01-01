@@ -8,7 +8,7 @@
 use super::body::Body;
 use super::light::{path, strength};
 use super::process::{Found, MOST_STARTS, Start};
-use super::setup::{Moves, SHIP, Setup, Who};
+use super::setup::{Moves, SHIP, Setup, Shape, Sight, Who};
 use super::vector::{V3, v3};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -419,7 +419,7 @@ impl State {
     }
 
     /// Whether anything solid at another place stood in the way of this light,
-    /// following it back from where it came. Each thing is taken as round.
+    /// following it back from where it came.
     pub fn is_hidden(
         &self,
         setup: &Setup,
@@ -449,10 +449,7 @@ impl State {
                     continue;
                 };
                 let at = spot.x + sight.offset;
-                let round = sight.size.0.iter().fold(0.0f64, |a, b| a.max(*b)) / 2.0;
-                let (from, gap) = (x - at, next - x);
-                let s = (-from.dot(gap) / gap.dot(gap).max(1e-300)).clamp(0.0, 1.0);
-                if (from + gap * s).length() < round {
+                if blocks(sight, x - at, next - at) {
                     return true;
                 }
             }
@@ -841,6 +838,38 @@ impl State {
         let text = serde_json::to_string(self).unwrap_or_default();
         let digest = Sha256::digest(text.as_bytes());
         digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+/// Whether the line from `a` to `b`, from the middle of a thing, runs into it.
+/// A ring is mostly hole and lets light by.
+fn blocks(sight: &Sight, a: V3, b: V3) -> bool {
+    let part = |i: usize| 2.0 / sight.size.0[i];
+    let scaled = |v: V3| v3(v.0[0] * part(0), v.0[1] * part(1), v.0[2] * part(2));
+    let (a, b) = (scaled(a), scaled(b));
+    let way = b - a;
+    match sight.shape {
+        Shape::Ring => false,
+        Shape::Ball => {
+            let s = (-a.dot(way) / way.dot(way).max(1e-300)).clamp(0.0, 1.0);
+            (a + way * s).length() < 1.0
+        }
+        Shape::Box => {
+            let (mut low, mut high) = (0.0f64, 1.0f64);
+            for i in 0..3 {
+                let (from, go) = (a.0[i], way.0[i]);
+                if go.abs() < 1e-12 {
+                    if from.abs() >= 1.0 {
+                        return false;
+                    }
+                    continue;
+                }
+                let (p, q) = ((-1.0 - from) / go, (1.0 - from) / go);
+                low = low.max(p.min(q));
+                high = high.min(p.max(q));
+            }
+            low < high
+        }
     }
 }
 

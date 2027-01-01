@@ -104,7 +104,7 @@ def fly(game, actor):
         game.strand(actor, {"type": "WhenKeyPressed", "key": key_}, put("throttle", share), column=1)
     game.strand(actor, {"type": "WhenKeyPressed", "key": "h"}, do("ship_hold"), column=1)
     game.strand(actor, {"type": "WhenKeyPressed", "key": "f"}, do("ship_coast"), column=1)
-    game.strand(actor, {"type": "WhenKeyPressed", "key": "z"}, {"type": "SetCameraFov", "fov": slot(14)}, column=1)
+    game.strand(actor, {"type": "WhenKeyPressed", "key": "z"}, {"type": "SetCameraFov", "fov": slot(6)}, column=1)
     game.strand(actor, {"type": "WhenKeyPressed", "key": "x"}, {"type": "SetCameraFov", "fov": slot(62)}, column=1)
 
 
