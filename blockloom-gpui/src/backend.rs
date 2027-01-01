@@ -13,6 +13,7 @@ pub enum PanelReply {
     Layout(u64, Result<Value, String>),
     Loom(u64, Result<Value, String>),
     Machines(u64, Result<Value, String>),
+    Planets(u64, Result<Value, String>),
     Captures(u64, Result<Value, String>),
     Creatures(u64, Result<Value, String>),
     Mcp(u64, Result<Value, String>),
@@ -329,6 +330,20 @@ pub fn start(
                         });
                     } else {
                         panel = Some(PanelReply::Creatures(token, backend.dispatch(name, args)));
+                    }
+                }
+                Ok((name, mut args)) if args.get("_planets").is_some() => {
+                    let taken = args.as_object_mut().and_then(|a| a.remove("_planets"));
+                    let token = taken.and_then(|v| v.as_u64()).unwrap_or_default();
+                    // Looking one over grows its dig sites.
+                    if name == "check_planet" {
+                        let (worker, sent) = (backend.clone(), published.clone());
+                        std::thread::spawn(move || {
+                            let result = worker.dispatch(name, args);
+                            let _ = sent.send(PanelReply::Planets(token, result));
+                        });
+                    } else {
+                        panel = Some(PanelReply::Planets(token, backend.dispatch(name, args)));
                     }
                 }
                 Ok((name, mut args)) if args.get("_machines").is_some() => {

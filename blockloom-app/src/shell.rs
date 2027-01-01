@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium|round-worlds",
                 required: false,
             },
             ArgSpec {
@@ -2849,6 +2849,257 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         aliases: &["try_machine"],
         summary: "Play the shortest way through a machine in a world of its own, with real physics and someone who walks it. Changes nothing.",
         args: &[A],
+    },
+    CommandSpec {
+        name: "create-planet",
+        cmd: "create_planet",
+        aliases: &["create_planet"],
+        summary: "Make a round world from a starter and stand it in the open 3D scene. Radius is in metres, 60 to 65536; at is the latitude and longitude that comes to the scene's origin.",
+        args: &[
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+            ArgSpec {
+                name: "starter",
+                ty: "Temperate | Ocean | Desert | Ice | Moon",
+                required: false,
+            },
+            ArgSpec {
+                name: "radius",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "seed",
+                ty: "int",
+                required: false,
+            },
+            ArgSpec {
+                name: "add",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[latitude, longitude]",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "copy-planet",
+        cmd: "copy_planet",
+        aliases: &["copy_planet"],
+        summary: "Copy a planet into another one with a body id of its own.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id or name",
+                required: true,
+            },
+            ArgSpec {
+                name: "name",
+                ty: "string",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "remove-planet",
+        cmd: "remove_planet",
+        aliases: &["remove_planet"],
+        summary: "Take a planet out of the project. One that a scene shows needs force, which takes it out of the scenes too.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id or name",
+                required: true,
+            },
+            ArgSpec {
+                name: "force",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "change-planet",
+        cmd: "change_planet",
+        aliases: &["change_planet"],
+        summary: "Change a planet in one undo step, all of it or nothing. Each change is {do: set, at: land.mountainHeight, to: 300}, {do: feature, feature: {name, kind: Peak|Ridge|Stack|Plain|Basin|Island|Crater, at, size, height, turn, long}}, {do: site, site: {name, at, cells, down, up}}, {do: remove, id}, {do: stroke, act: Raise|Level|Soften|PaintShore|PaintLow|PaintRock|PaintSnow, size, amount, along} or {do: dig, site, fill, from, to, size}. Answers the ids it made.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id or name",
+                required: true,
+            },
+            ArgSpec {
+                name: "changes",
+                ty: "[object, ...]",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "add-planet",
+        cmd: "add_planet",
+        aliases: &["add_planet"],
+        summary: "Stand a planet in the open scene so that a place on its ground is at the scene's origin, or put it in the sky where its motion has it. The one that was there is moved.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id or name",
+                required: true,
+            },
+            ArgSpec {
+                name: "at",
+                ty: "[latitude, longitude]",
+                required: false,
+            },
+            ArgSpec {
+                name: "stands",
+                ty: "Here | Sky",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "check-planet",
+        cmd: "check_planet",
+        aliases: &["check_planet"],
+        summary: "Answer a planet's whole document, its problems and warnings, how high and deep its ground goes, and the scenes it is in.",
+        args: &[ArgSpec {
+            name: "body",
+            ty: "body id or name",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "watch-planet",
+        cmd: "watch_planet",
+        aliases: &["watch_planet"],
+        summary: "Show a planet in the scene view: from orbit, its levels of detail, seams, the ground that can be stood on and the pull. `status.planet` then says what is drawn, whether it is whole and how many edges meet nothing. Leave body out to stop.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id",
+                required: false,
+            },
+            ArgSpec {
+                name: "fromOrbit",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "levels",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "seams",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "support",
+                ty: "bool",
+                required: false,
+            },
+            ArgSpec {
+                name: "gravity",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "hold-planet-tool",
+        cmd: "hold_planet_tool",
+        aliases: &["hold_planet_tool"],
+        summary: "Choose what the Planet scene tool does on the ground. Size is metres from the middle to the edge; amount is metres, or a share for soften. Kind is for feature, chosen is the landmark or dig site that move moves.",
+        args: &[
+            ArgSpec {
+                name: "tool",
+                ty: "raise | lower | level | soften | paintShore | paintLow | paintRock | paintSnow | dig | fill | feature | move | stand",
+                required: true,
+            },
+            ArgSpec {
+                name: "size",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "amount",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "kind",
+                ty: "Peak | Ridge | Stack | Plain | Basin | Island | Crater",
+                required: false,
+            },
+            ArgSpec {
+                name: "chosen",
+                ty: "id",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "stroke-planet",
+        cmd: "stroke_planet",
+        aliases: &["stroke_planet"],
+        summary: "Use the planet tool in hand over latitudes and longitudes, as a drag over the ground would.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id or name",
+                required: true,
+            },
+            ArgSpec {
+                name: "along",
+                ty: "[[latitude, longitude], ...]",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "export-planet",
+        cmd: "export_planet",
+        aliases: &["export_planet"],
+        summary: "Write a planet to a .blockplanet file, to use in another project.",
+        args: &[
+            ArgSpec {
+                name: "body",
+                ty: "body id or name",
+                required: true,
+            },
+            ArgSpec {
+                name: "path",
+                ty: "path",
+                required: true,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "import-planet",
+        cmd: "import_planet",
+        aliases: &["import_planet"],
+        summary: "Bring a .blockplanet file into the project. A newer format or a broken planet is refused and changes nothing. With replace, one with the same body id takes the place of the planet that is here.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "path",
+                required: true,
+            },
+            ArgSpec {
+                name: "replace",
+                ty: "bool",
+                required: false,
+            },
+        ],
     },
     CommandSpec {
         name: "create-creature-family",

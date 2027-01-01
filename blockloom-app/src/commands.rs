@@ -64,6 +64,7 @@ pub(crate) mod layout;
 pub(crate) mod machines;
 pub(crate) mod materials;
 pub(crate) mod physics;
+pub(crate) mod planets;
 pub(crate) mod plugins;
 pub(crate) mod portals;
 pub(crate) mod prefabs;

@@ -77,6 +77,7 @@ pub(crate) struct RuntimeHandle {
     pub(crate) watching: blockloom_protocol::BlockWatch,
     pub(crate) watching_living: blockloom_protocol::LivingWatch,
     pub(crate) watching_machine: blockloom_protocol::MachineWatch,
+    pub(crate) watching_planet: blockloom_protocol::PlanetWatch,
 }
 
 impl RuntimeHandle {
@@ -261,6 +262,7 @@ impl RuntimeHandle {
             watching: Default::default(),
             watching_living: Default::default(),
             watching_machine: Default::default(),
+            watching_planet: Default::default(),
         })
     }
 
@@ -296,6 +298,7 @@ impl RuntimeHandle {
             watching: Default::default(),
             watching_living: Default::default(),
             watching_machine: Default::default(),
+            watching_planet: Default::default(),
         })
     }
 
@@ -584,6 +587,12 @@ impl Backend {
                     s.push_log(LogLine::error("Blockloom".to_string(), message));
                 }
             }
+            RuntimeMessage::PlanetStroke { body, points } => {
+                let done = crate::commands::planets::stroke(&mut s, &self.app, &body, &points);
+                if let Err(message) = done {
+                    s.push_log(LogLine::error("Planets".to_string(), message));
+                }
+            }
             RuntimeMessage::TilePicked { actor, tile } => {
                 let serial = s.picked_tile.as_ref().map_or(1, |pick| pick.serial + 1);
                 s.picked_tile = Some(crate::state::PickedTile {
@@ -861,6 +870,7 @@ mod script_status_tests {
                 watching: Default::default(),
                 watching_living: Default::default(),
                 watching_machine: Default::default(),
+                watching_planet: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -997,6 +1007,7 @@ mod block_run_tests {
                 watching: Default::default(),
                 watching_living: Default::default(),
                 watching_machine: Default::default(),
+                watching_planet: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -1114,6 +1125,7 @@ mod editor_phase4_tests {
                 watching: Default::default(),
                 watching_living: Default::default(),
                 watching_machine: Default::default(),
+                watching_planet: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,

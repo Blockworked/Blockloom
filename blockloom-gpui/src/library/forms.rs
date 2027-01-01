@@ -163,6 +163,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Terrarium",
             "Made-up creatures grow, breed and change over generations in a glass box. Open Creatures to design your own.",
         ),
+        "round-worlds" => (
+            "Round worlds",
+            "Walk a mountain coast on a small planet, pull the view out until all of it is in the picture, and visit its moon. Open Planets to change them or make another.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -611,6 +615,7 @@ mod tests {
                     | "captured-workshop"
                     | "captured-outcrop"
                     | "terrarium"
+                    | "round-worlds"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -634,6 +639,7 @@ mod tests {
                         | "captured-workshop"
                         | "captured-outcrop"
                         | "terrarium"
+                        | "round-worlds"
                 ) {
                     ""
                 } else {

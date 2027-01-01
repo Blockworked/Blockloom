@@ -134,6 +134,7 @@ pub(crate) struct AppState {
     /// The machine the Machines panel has open, and what was worked out for
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
+    pub(crate) planets: crate::commands::planets::Bench,
     /// The capture that was last worked out.
     pub(crate) captures: crate::commands::captures::Shared,
     /// Goes up with every change of a capture's document.
@@ -275,6 +276,18 @@ impl AppState {
                 watch.clone(),
             ));
             runtime.watching_machine = watch;
+        }
+    }
+
+    pub(crate) fn send_planet_watch(&mut self) {
+        let watch = crate::commands::planets::watch(self);
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.watching_planet != watch
+        {
+            runtime.send(&blockloom_protocol::EditorMessage::WatchPlanet(
+                watch.clone(),
+            ));
+            runtime.watching_planet = watch;
         }
     }
 

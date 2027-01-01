@@ -90,6 +90,7 @@ impl AppHandle {
         s.send_block_watch();
         s.send_living_watch();
         s.send_machine_watch();
+        s.send_planet_watch();
         if let Some(message) = stream::next_message(s) {
             self.send(Event::State(message.into()));
         }
@@ -156,6 +157,7 @@ impl Backend {
             watch_blocks: false,
             living_watch: Default::default(),
             machines: Default::default(),
+            planets: Default::default(),
             captures: Default::default(),
             captures_moved: 0,
             creatures: Default::default(),

@@ -31,6 +31,11 @@ fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
     serde_json::from_value(value).map_err(|e| format!("invalid argument '{name}': {e}"))
 }
 
+/// All arguments as one thing.
+fn whole<T: DeserializeOwned>(args: &Value) -> Result<T, String> {
+    serde_json::from_value(args.clone()).map_err(|e| format!("invalid arguments: {e}"))
+}
+
 fn private_code(args: &Value, field: &str) -> Result<String, String> {
     match (
         arg::<Option<String>>(args, "file")?,
@@ -1087,6 +1092,55 @@ impl Backend {
             "try_machine" => to_json(commands::machines::try_machine(
                 state,
                 arg(&args, "actorId")?,
+            )?),
+            "create_planet" => to_json(commands::planets::create(state, app, whole(&args)?)?),
+            "copy_planet" => to_json(commands::planets::copy(
+                state,
+                app,
+                &arg::<String>(&args, "body")?,
+                &arg::<String>(&args, "name").unwrap_or_default(),
+            )?),
+            "remove_planet" => to_json(commands::planets::remove(
+                state,
+                app,
+                &arg::<String>(&args, "body")?,
+                arg(&args, "force").unwrap_or_default(),
+            )?),
+            "change_planet" => to_json(commands::planets::alter(
+                state,
+                app,
+                &arg::<String>(&args, "body")?,
+                arg(&args, "changes")?,
+            )?),
+            "add_planet" => to_json(commands::planets::add(
+                state,
+                app,
+                &arg::<String>(&args, "body")?,
+                arg(&args, "at").unwrap_or([20.0, 0.0]),
+                arg(&args, "stands").unwrap_or_default(),
+            )?),
+            "check_planet" => to_json(commands::planets::look(
+                state,
+                &arg::<String>(&args, "body")?,
+            )?),
+            "watch_planet" => to_json(commands::planets::watch_planet(state, app, whole(&args)?)?),
+            "hold_planet_tool" => to_json(commands::planets::hold(state, app, whole(&args)?)?),
+            "stroke_planet" => to_json(commands::planets::stroke_at(
+                state,
+                app,
+                &arg::<String>(&args, "body")?,
+                &arg::<Vec<[f64; 2]>>(&args, "along")?,
+            )?),
+            "export_planet" => to_json(commands::planets::export(
+                state,
+                &arg::<String>(&args, "body")?,
+                &arg::<String>(&args, "path")?,
+            )?),
+            "import_planet" => to_json(commands::planets::import(
+                state,
+                app,
+                &arg::<String>(&args, "path")?,
+                arg(&args, "replace").unwrap_or_default(),
             )?),
             "create_creature_family" => to_json(commands::creatures::create_family(
                 state,

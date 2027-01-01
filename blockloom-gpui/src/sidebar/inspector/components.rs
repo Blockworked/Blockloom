@@ -455,6 +455,7 @@ impl Panel {
                 "Worldgen" => {
                     "world generation worldgen procedural terrain land seed noise graph biome"
                 }
+                "Planet" => "world globe moon round gravity space",
                 "Machine" => "door gate lift elevator lever switch button puzzle mechanism",
                 "JobSpot" => "npc work station seat claim worker",
                 "Camera" => "follow view",
@@ -704,6 +705,9 @@ pub(super) fn purpose(tag: &str) -> &'static str {
         "Worldgen" => {
             "Grow land on this actor from a .blockgen graph: its Terrain, solid ground or Tilemap, with plants, buildings, rivers and roads. The World generation panel edits the graph and shows it first."
         }
+        "Planet" => {
+            "A round world of the project, stood in this scene or seen in its sky. Shape it in Planets."
+        }
         "Machine" => {
             "Join doors, lifts, levers and other actors into one thing that works together."
         }
@@ -806,6 +810,7 @@ impl Panel {
                 "Corridor" => "route",
                 "Worldgen" => "mountain",
                 "Machine" => "cog",
+                "Planet" => "globe",
                 "Captured" => "camera",
                 _ => "box",
             };
@@ -872,7 +877,7 @@ impl Panel {
                     b.child(head)
                         .child(items::view(kit, tag, actor, &self.parts[tag], detail, cx))
                 })
-                .when(matches!(tag, "Machine" | "Captured"), |b| {
+                .when(matches!(tag, "Machine" | "Captured" | "Planet"), |b| {
                     let part = &self.parts[tag];
                     let count = |list: &Value| list.as_array().map_or(0, Vec::len);
                     let hover = kit.c("hover");
@@ -885,6 +890,10 @@ impl Panel {
                         );
                         let args = json!({"actorId": self.scope["actorId"]});
                         (said, "Open in Machines", "_gpui_machine", args)
+                    } else if tag == "Planet" {
+                        let args = json!({"body": part["planet"]["body"]});
+                        let said = "Its land, sea, sky and gravity are the project's.";
+                        (said.to_string(), "Open in Planets", "_gpui_planet", args)
                     } else {
                         let captured = &part["captured"];
                         let said = format!("{} pieces", count(&captured["made"]));

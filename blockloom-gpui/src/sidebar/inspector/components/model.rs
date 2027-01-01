@@ -47,6 +47,7 @@ pub(super) const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("VrWorn", "Worn in VR"),
             ("Moisture", "Moisture"),
             ("Machine", "Machine"),
+            ("Planet", "Planet"),
             ("Captured", "Captured place"),
             ("Conveyor", "Conveyor belt"),
             ("Hazard", "Hurt volume"),
@@ -63,7 +64,7 @@ pub(super) fn available(tag: &str, three: bool) -> bool {
         // Only adopting a capture makes one.
         "Captured" => false,
         "Light" | "Probe" | "Fracture" | "Grabbable" | "VrPlayer" | "VrSticks" | "VrWorn"
-        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" | "Machine" => three,
+        | "Pathfinder" | "Crossing" | "MovingDeck" | "DeckStop" | "Machine" | "Planet" => three,
         // Baked by the desktop editor; a browser has nowhere to keep one.
         "Corridor" => three && cfg!(not(target_arch = "wasm32")),
         "Worldgen" => cfg!(not(target_arch = "wasm32")),

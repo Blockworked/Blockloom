@@ -315,6 +315,7 @@ enum Tool {
     Rotate,
     Scale,
     Brush,
+    Planet,
     Tiles,
     Plugin,
 }
@@ -328,6 +329,7 @@ impl Scene {
                 Tool::Rotate => SceneTool::Rotate,
                 Tool::Scale => SceneTool::Scale,
                 Tool::Brush if three_d => SceneTool::Brush,
+                Tool::Planet if three_d => SceneTool::Planet,
                 Tool::Tiles => SceneTool::Tiles,
                 Tool::Plugin if three_d => SceneTool::Plugin,
                 _ => SceneTool::Move,
@@ -412,6 +414,25 @@ impl Editor {
         }
         self.apply_scene(cx);
         cx.notify();
+    }
+
+    /// Takes up the tool the Planets panel works the ground with.
+    pub(super) fn hold_planet_tool(&mut self, on: bool, cx: &mut Context<Self>) {
+        let scene = &mut self.workspace.scene;
+        if on == (scene.tool == Tool::Planet) {
+            return;
+        }
+        scene.tool = if on { Tool::Planet } else { Tool::Move };
+        if on {
+            scene.camera = false;
+        }
+        self.apply_scene(cx);
+        self.sync_planets(cx);
+        cx.notify();
+    }
+
+    pub(super) fn planet_tool_held(&self) -> bool {
+        self.workspace.scene.tool == Tool::Planet
     }
 
     pub(super) fn apply_scene(&mut self, cx: &mut Context<Self>) {
@@ -1019,6 +1040,7 @@ impl Editor {
             ("editor.cutscenes", PanelId::Cutscenes, "Cutscenes", "video"),
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
+            ("editor.planets", PanelId::Planets, "Planets", "globe"),
             ("editor.captures", PanelId::Captures, "Captures", "camera"),
             ("editor.creatures", PanelId::Creatures, "Creatures", "dna"),
         ] {

@@ -20,6 +20,7 @@ mod first_script;
 mod interface;
 mod living;
 mod machines;
+mod planets;
 mod plugins;
 mod problems;
 mod profiler;
@@ -100,6 +101,7 @@ struct Editor {
     cutscenes: Option<Entity<cutscenes::Cutscenes>>,
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
+    planets: Option<Entity<planets::PlanetsPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
     creatures: Option<Entity<creatures::CreaturesPanel>>,
     watching_metrics: bool,
@@ -248,6 +250,7 @@ impl Editor {
                             }
                             this.sync_living_run(cx);
                             this.sync_machines_run(cx);
+                            this.sync_planets_run(cx);
                             this.sync_creatures_run(cx);
                         }
                         match reply.panel {
@@ -267,6 +270,9 @@ impl Editor {
                             }
                             Some(backend::PanelReply::Creatures(token, result)) => {
                                 this.creatures_reply(token, result, cx);
+                            }
+                            Some(backend::PanelReply::Planets(token, result)) => {
+                                this.planets_reply(token, result, cx);
                             }
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
@@ -402,6 +408,7 @@ impl Editor {
                             this.cutscenes = None;
                             this.living = None;
                             this.machines = None;
+                            this.planets = None;
                             this.captures = None;
                             // A repaint of the kit goes on in a copy with the same creatures.
                             let variants = this
@@ -429,6 +436,7 @@ impl Editor {
                         this.sync_cutscenes(cx);
                         this.sync_living(cx);
                         this.sync_machines(cx);
+                        this.sync_planets(cx);
                         this.sync_captures(cx);
                         this.sync_creatures(cx);
                         if check_project && this.problems.is_some() {
@@ -492,6 +500,7 @@ impl Editor {
             cutscenes: None,
             living: None,
             machines: None,
+            planets: None,
             captures: None,
             creatures: None,
             watching_metrics: false,
@@ -816,6 +825,10 @@ impl Editor {
                     self.run_action(action.id, window, cx);
                 }
             }
+            "_gpui_planet" => {
+                let body = args["body"].as_str().unwrap_or_default();
+                self.open_planet(body.into(), window, cx);
+            }
             "_gpui_machine" => self.open_machine(actor(), window, cx),
             "_gpui_capture" => {
                 let capture = args["capture"].as_str().unwrap_or_default();
@@ -1126,6 +1139,9 @@ impl Render for Editor {
             if let Some(cutscenes) = &self.cutscenes {
                 cutscenes.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(planets) = &self.planets {
+                planets.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1280,11 +1296,13 @@ impl Render for Editor {
         self.show_cutscenes(cx);
         self.show_living(cx);
         self.show_machines(cx);
+        self.show_planets(cx);
         self.show_captures(cx);
         self.show_creatures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)
+            || self.panel_visible_anywhere(&workspace::PanelId::Planets)
             || self.panel_visible_anywhere(&workspace::PanelId::Creatures)
             || self.inspecting_blend();
         if self.watching_metrics != watch {
