@@ -473,6 +473,14 @@ An actor may carry more than one. Made by its own command rather than from defau
 | `material.albedo_texture` | text |  | An albedo texture in the project folder, multiplied over the look. Empty means none. |
 | `material.normal_texture` | text |  |  |
 | `material.roughness_texture` | text |  |  |
+| `material.maps` | record |  | What the maps above hold, and how they are laid on. |
+| `material.maps.roughness` | switch |  | The roughness map's green multiplies the Roughness dial. |
+| `material.maps.metallic` | switch |  | Its blue is metal, and multiplies the Metallic dial. |
+| `material.maps.occlusion` | switch |  | Its red is occlusion, which dims sky and ambient light. |
+| `material.maps.normal` | one of `AsDrawn`, `OpenGl`, `DirectX` |  | Which way green points in the normal map. |
+| `material.maps.upright` | switch |  | With box projection: pictures stand upright on every wall, and relief turns with them. |
+| `material.maps.object_space` | switch |  | With box projection: measured from the object's own middle, so the picture moves, turns and grows with it. |
+| `material.maps.mipmaps` | switch |  | Smaller copies of the maps for far away, so they don't shimmer. |
 | `material.tiling` | list of number | `[1.0,1.0]` |  |
 | `material.offset` | list of number | `[0.0,0.0]` |  |
 | `material.rotation` | number | `0.0` |  |
@@ -1397,6 +1405,14 @@ Add component calls it "Captured place". 3D worlds only.
 | `fracture.interior.albedo_texture` | text |  | An albedo texture in the project folder, multiplied over the look. Empty means none. |
 | `fracture.interior.normal_texture` | text |  |  |
 | `fracture.interior.roughness_texture` | text |  |  |
+| `fracture.interior.maps` | record |  | What the maps above hold, and how they are laid on. |
+| `fracture.interior.maps.roughness` | switch |  | The roughness map's green multiplies the Roughness dial. |
+| `fracture.interior.maps.metallic` | switch |  | Its blue is metal, and multiplies the Metallic dial. |
+| `fracture.interior.maps.occlusion` | switch |  | Its red is occlusion, which dims sky and ambient light. |
+| `fracture.interior.maps.normal` | one of `AsDrawn`, `OpenGl`, `DirectX` |  | Which way green points in the normal map. |
+| `fracture.interior.maps.upright` | switch |  | With box projection: pictures stand upright on every wall, and relief turns with them. |
+| `fracture.interior.maps.object_space` | switch |  | With box projection: measured from the object's own middle, so the picture moves, turns and grows with it. |
+| `fracture.interior.maps.mipmaps` | switch |  | Smaller copies of the maps for far away, so they don't shimmer. |
 | `fracture.interior.tiling` | list of number | `[1.0,1.0]` |  |
 | `fracture.interior.offset` | list of number | `[0.0,0.0]` |  |
 | `fracture.interior.rotation` | number | `0.0` |  |

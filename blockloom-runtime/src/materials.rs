@@ -296,7 +296,7 @@ fn sync_texture_variants(
         } else {
             image.texture_descriptor.format.remove_srgb_suffix()
         };
-        if let Some(work) = chain.as_deref_mut() {
+        if let Some(work) = chain {
             *work = None;
             if !chained && image.texture_descriptor.mip_level_count == 1 {
                 let pool = bevy::tasks::AsyncComputeTaskPool::get();

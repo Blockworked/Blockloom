@@ -18,6 +18,11 @@ pub(super) fn prepare(source: &mut Value) {
 }
 
 pub(super) fn finish(data: &mut Value) {
+    if let Some(material) = data["material"].as_object_mut()
+        && material.get("maps") == Some(&json!(MapReading::default()))
+    {
+        material.remove("maps");
+    }
     if let Some(effect) = data.as_object_mut().and_then(|o| o.remove("_effect")) {
         if effect["enabled"] == true {
             data["material"]["shader"] = effect["settings"].clone();

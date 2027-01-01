@@ -78,7 +78,9 @@ impl Chain {
     fn of(made: &Made) -> Self {
         let px = made
             .rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|p| match made.slot {
                 Slot::Color => Vec3::new(linear(p[0]), linear(p[1]), linear(p[2])),
                 _ => Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0,

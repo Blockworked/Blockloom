@@ -156,8 +156,8 @@ fn paint(
         let draw = |part: &mut [u8], k: usize| {
             for (r, line) in part.chunks_mut(row).enumerate() {
                 let y = ((n * threads + k) * band + r) as u32;
-                for (x, px) in line.chunks_exact_mut(3).enumerate() {
-                    px.copy_from_slice(&each(x as u32, y));
+                for (x, px) in line.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                    *px = each(x as u32, y);
                 }
             }
         };
@@ -177,8 +177,11 @@ fn paint(
     Ok(rgb)
 }
 
+/// For each new pixel along a side, the old ones it covers and how much.
+type Axis = Vec<Vec<(u32, f32)>>;
+
 /// How a whole axis is covered, worked out once.
-fn axis(old: u32, new: u32) -> Vec<Vec<(u32, f32)>> {
+fn axis(old: u32, new: u32) -> Axis {
     (0..new).map(|n| cover(n, old, new)).collect()
 }
 
@@ -284,7 +287,7 @@ fn normal(
     } else {
         let (xs, ys) = (axis(from.size[0], size[0]), axis(from.size[1], size[1]));
         paint(size, tick, span, what, |x, y| {
-            let n = mean(&xs[x as usize], &ys[y as usize], &read);
+            let n = mean(&xs[x as usize], &ys[y as usize], read);
             let long = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             let n = match long > 1e-4 {
                 true => n.map(|v| v / long),
@@ -313,7 +316,7 @@ fn surface(
         from: &'a Picture,
         channel: usize,
         invert: bool,
-        over: Option<[Vec<Vec<(u32, f32)>>; 2]>,
+        over: Option<[Axis; 2]>,
     }
     let mut lanes: Vec<Option<Lane>> = Vec::new();
     for pick in set.surface() {

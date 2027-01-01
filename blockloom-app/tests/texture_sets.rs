@@ -184,7 +184,7 @@ fn a_folder_of_maps_becomes_a_material_that_needs_the_folder_no_more() {
     assert_eq!(material["tiling"], json!([0.5, 0.5]));
     assert_eq!(
         material["maps"],
-        json!({"packing": "OcclusionRoughnessMetallic", "normal": "OpenGl",
+        json!({"roughness": true, "metallic": true, "occlusion": true, "normal": "OpenGl",
                "upright": true, "object_space": true, "mipmaps": true})
     );
     assert_eq!(

@@ -63,10 +63,13 @@ struct Tried {
     back: Change,
 }
 
+/// A set's textures and the preview they are shown in.
+type Drawn = (Vec<Made>, Scene);
+
 #[derive(Default)]
 pub(crate) struct Bench {
     known: BTreeMap<PathBuf, Arc<Known>>,
-    made: Option<(String, Arc<(Vec<Made>, Scene)>)>,
+    made: Option<(String, Arc<Drawn>)>,
     tried: Option<Tried>,
 }
 

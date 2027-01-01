@@ -405,9 +405,9 @@ fn board(views: &[View], other: &str) -> Actor {
         }
         write("maps", join(line))
     };
-    let mut told = vec![K::WhenStarted];
+    let mut told = vec![K::WhenSceneStarts];
     told.extend(label("maps", UiAnchor::Top, 0.0, 12.0, 760.0, 30.0));
-    told.extend(label("keys", UiAnchor::Bottom, 0.0, -12.0, 760.0, 30.0));
+    told.extend(label("keys", UiAnchor::Bottom, 0.0, -12.0, 860.0, 30.0));
     let views: Vec<String> = views
         .iter()
         .map(|v| format!("{} {}", v.0.to_uppercase(), v.1))
@@ -415,7 +415,7 @@ fn board(views: &[View], other: &str) -> Actor {
     told.push(write(
         "keys",
         Value::text(format!(
-            "{}   L Light from in front   M {other}",
+            "{}   L Front light   M {other}",
             views.join("   ")
         )),
     ));

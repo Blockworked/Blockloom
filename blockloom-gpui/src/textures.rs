@@ -766,7 +766,7 @@ impl TexturesPanel {
         let input = self.inputs.entry(key.clone()).or_insert_with(|| {
             let control = cx.new(|cx| {
                 let mut view = StitchControl::new(Control::Combo(next.clone()), kit, window, cx);
-                view.set_accessible_name(Some(label.into()), cx);
+                view.set_accessible_name(Some(label), cx);
                 view.size = Some((width.into(), 26.));
                 view
             });
