@@ -780,16 +780,25 @@ pub mod d3 {
     pub fn refresh_masses(
         mut removed: RemovedComponents<PlannedCollider>,
         fresh: Query<(), Added<rp::RapierRigidBodyHandle>>,
-        mut bodies: Query<&mut rp::AdditionalMassProperties, With<PlannedBody>>,
+        mut bodies: Query<
+            (
+                &rp::RigidBody,
+                Option<&rp::ReadMassProperties>,
+                &mut rp::AdditionalMassProperties,
+            ),
+            With<PlannedBody>,
+        >,
     ) {
         // A body made this frame needs one too: its first total happens before
         // the backend body exists to be told.
-        let removed = removed.read().next().is_some();
-        if !removed && fresh.is_empty() {
-            return;
-        }
-        for mut extra in &mut bodies {
-            extra.set_changed();
+        let all = removed.read().next().is_some() || !fresh.is_empty();
+        for (kind, told, mut extra) in &mut bodies {
+            // Rapier tells nobody the mass of a body made while physics stands
+            // still, as before Play, and `add force` needs it.
+            let untold = *kind == rp::RigidBody::Dynamic && told.is_some_and(|m| m.mass == 0.0);
+            if all || untold {
+                extra.set_changed();
+            }
         }
     }
 
@@ -1090,16 +1099,25 @@ pub mod d2 {
     pub fn refresh_masses(
         mut removed: RemovedComponents<PlannedCollider>,
         fresh: Query<(), Added<rp::RapierRigidBodyHandle>>,
-        mut bodies: Query<&mut rp::AdditionalMassProperties, With<PlannedBody>>,
+        mut bodies: Query<
+            (
+                &rp::RigidBody,
+                Option<&rp::ReadMassProperties>,
+                &mut rp::AdditionalMassProperties,
+            ),
+            With<PlannedBody>,
+        >,
     ) {
         // A body made this frame needs one too: its first total happens before
         // the backend body exists to be told.
-        let removed = removed.read().next().is_some();
-        if !removed && fresh.is_empty() {
-            return;
-        }
-        for mut extra in &mut bodies {
-            extra.set_changed();
+        let all = removed.read().next().is_some() || !fresh.is_empty();
+        for (kind, told, mut extra) in &mut bodies {
+            // Rapier tells nobody the mass of a body made while physics stands
+            // still, as before Play, and `add force` needs it.
+            let untold = *kind == rp::RigidBody::Dynamic && told.is_some_and(|m| m.mass == 0.0);
+            if all || untold {
+                extra.set_changed();
+            }
         }
     }
 
@@ -1803,6 +1821,36 @@ mod tests {
             let got = velocity_of(&app, ids[&id]).linear.x;
             assert!((got - dv).abs() < 0.02, "{mode:?}: {got} vs {dv}");
         }
+    }
+
+    /// As when a game loads first and only then begins.
+    #[test]
+    fn a_body_made_while_physics_stood_still_can_be_pushed() {
+        let mut p = project();
+        let id = drifter(&mut p, "Drifter", 1.0);
+        let (mut app, ids) = world(&p);
+        let hold = |app: &mut App, active: bool| {
+            let mut config = app.world_mut().query::<&mut rp::RapierConfiguration>();
+            for mut config in config.iter_mut(app.world_mut()) {
+                config.physics_pipeline_active = active;
+            }
+        };
+        hold(&mut app, false);
+        run(&mut app, 3);
+        hold(&mut app, true);
+        run(&mut app, 3);
+        push(
+            &mut app,
+            &ids,
+            Effect::AddForce {
+                actor: id.clone(),
+                mode: blockloom_core::physics::ForceMode::Force,
+                torque: false,
+                vector: [60.0, 0.0, 0.0],
+            },
+        );
+        run(&mut app, 1);
+        assert!(velocity_of(&app, ids[&id]).linear.x > 0.9);
     }
 
     #[test]

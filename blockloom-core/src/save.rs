@@ -44,6 +44,23 @@ pub struct SaveData {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schema(skip)]
     pub planets: BTreeMap<String, crate::planet::Edits>,
+    /// Where the star system had got to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(skip)]
+    pub celestial: Option<Box<crate::celestial::Kept>>,
+    /// The one before its author changed it, kept in case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(skip)]
+    pub celestial_before: Option<Box<crate::celestial::Kept>>,
+    /// How many times it began from the start, which keeps what one run told
+    /// the living world apart from another's.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[schema(skip)]
+    pub celestial_runs: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl SaveData {

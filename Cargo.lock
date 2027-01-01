@@ -2937,6 +2937,7 @@ version = "0.0.1"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
+ "blockloom-celestial",
  "blockloom-corridor",
  "blockloom-planet",
  "blockloom-plugin-api",

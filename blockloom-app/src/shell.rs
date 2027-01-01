@@ -126,7 +126,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
             },
             ArgSpec {
                 name: "sample",
-                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium|round-worlds",
+                ty: "physics-playground|third-person|platformer|top-down|first-person|vr-starter|vr-co-op|ui-puzzle|lan-co-op|doorways|lily-pad-launch|two-villages|wild-meadows|thaw-valley|sluice-yard|lift-tower|shifting-ground|ferry-crossing|firefly-trail|ink-drift|island-hopper|corridor-valley|sketched-valley|gatehouse|captured-workshop|captured-outcrop|terrarium|round-worlds|star-system",
                 required: false,
             },
             ArgSpec {
@@ -3088,6 +3088,126 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
         cmd: "import_planet",
         aliases: &["import_planet"],
         summary: "Bring a .blockplanet file into the project. A newer format or a broken planet is refused and changes nothing. With replace, one with the same body id takes the place of the planet that is here.",
+        args: &[
+            ArgSpec {
+                name: "path",
+                ty: "path",
+                required: true,
+            },
+            ArgSpec {
+                name: "replace",
+                ty: "bool",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "create-star-system",
+        cmd: "create_star_system",
+        aliases: &["create_star_system"],
+        summary: "Put a star in the project with its planets round it, so that they move by their own gravity. What their Motion says is kept for when the system is off.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "remove-star-system",
+        cmd: "remove_star_system",
+        aliases: &["remove_star_system"],
+        summary: "Take the star system out of the project: planets go as their own Motion says again.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "change-star-system",
+        cmd: "change_star_system",
+        aliases: &["change_star_system"],
+        summary: "Change the star system in one undo step, all of it or nothing. Each change is {do: set, at: bodies.star-1.star.power, to: 2e15} (to: null takes out what may be missing), {do: body, body: {name, mass, radius, start: {orbit: {around, size, stretch, tilt}} or {placed: {at, velocity}}, spin: {day, lean}, star, tide, climate}}, {do: post, post: {name, body, at}}, {do: region, region: {region, post, light, warmth, shade}}, {do: free, body}, {do: bind, body, around}, {do: phase, body} or {do: remove, at: bodies.body-4}. Metres, kilograms, seconds, degrees and watts. Answers the ids it made.",
+        args: &[
+            ArgSpec {
+                name: "changes",
+                ty: "[object, ...]",
+                required: true,
+            },
+            ArgSpec {
+                name: "digest",
+                ty: "string (from check-star-system: change only that very system)",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "check-star-system",
+        cmd: "check_star_system",
+        aliases: &["check_star_system"],
+        summary: "Answer what is wrong with the star system and what its numbers come to: how hard each body pulls, how fast one has to go to leave it and how long its orbit takes.",
+        args: &[],
+    },
+    CommandSpec {
+        name: "preview-star-system",
+        cmd: "preview_star_system",
+        aliases: &["preview_star_system"],
+        summary: "Work out where every body would go if nobody did anything, and the next eclipse each light post sees. A forecast: it changes nothing, and is turned down when the system changed meanwhile.",
+        args: &[
+            ArgSpec {
+                name: "seconds",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "points",
+                ty: "number",
+                required: false,
+            },
+            ArgSpec {
+                name: "around",
+                ty: "body id",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "watch-star-system",
+        cmd: "watch_star_system",
+        aliases: &["watch_star_system"],
+        summary: "Have `status.system` say how the star system goes, and show the scene as it would be so many seconds from the start while nothing plays.",
+        args: &[
+            ArgSpec {
+                name: "on",
+                ty: "bool",
+                required: true,
+            },
+            ArgSpec {
+                name: "ahead",
+                ty: "seconds",
+                required: false,
+            },
+        ],
+    },
+    CommandSpec {
+        name: "ask-star-system",
+        cmd: "ask_star_system",
+        aliases: &["ask_star_system"],
+        summary: "Ask the star system of the running game for something: {pause: true}, {speed: 60}, {step: 30}, startOver, or {change: {seen: generation, change: {mass: {body, kilograms}} or {power: {body, watts}} or {push: {body, by}} or {remove: {body}}}}. Nothing of it gets into the project.",
+        args: &[ArgSpec {
+            name: "ask",
+            ty: "object",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "export-star-system",
+        cmd: "export_star_system",
+        aliases: &["export_star_system"],
+        summary: "Write the star system to a .blocksystem file, to use in another project.",
+        args: &[ArgSpec {
+            name: "path",
+            ty: "path",
+            required: true,
+        }],
+    },
+    CommandSpec {
+        name: "import-star-system",
+        cmd: "import_star_system",
+        aliases: &["import_star_system"],
+        summary: "Bring a .blocksystem file into the project. A newer format or a broken system is refused and changes nothing.",
         args: &[
             ArgSpec {
                 name: "path",

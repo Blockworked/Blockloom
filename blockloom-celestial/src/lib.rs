@@ -15,6 +15,7 @@
 pub mod check;
 pub mod climate;
 pub mod doc;
+pub mod edit;
 pub mod field;
 pub mod forecast;
 pub mod light;
@@ -31,6 +32,7 @@ pub mod time;
 pub use blockloom_planet::{motion, place};
 pub use doc::System;
 pub use run::Run;
+pub use {blockloom_planet as planet, glam};
 
 /// Raised when the same system would move in another way than before.
 pub const LAW: u32 = 1;

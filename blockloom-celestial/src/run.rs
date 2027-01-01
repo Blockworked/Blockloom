@@ -301,6 +301,11 @@ impl Run {
         time::epoch(self.clock)
     }
 
+    /// The same moment on the solver's grid.
+    pub fn fine_now(&self) -> Fine {
+        self.clock * PARTS
+    }
+
     /// How far the solver has got, which nobody may see yet.
     pub fn ahead_by(&self) -> f64 {
         long(self.front.at - self.clock * PARTS)
@@ -308,6 +313,18 @@ impl Run {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Has it come after every answer of an older run, for whoever heard
+    /// those.
+    pub fn follow_on(&mut self, generation: u64) {
+        self.generation = self.generation.max(generation + 1);
+    }
+
+    /// The next number a sender hasn't used.
+    pub fn next_number(&self, from: &str) -> u64 {
+        let last = self.answers.get(from).and_then(|a| a.back());
+        last.map_or(1, |a| a.number + 1)
     }
 
     pub fn speed(&self) -> u32 {
@@ -440,8 +457,9 @@ impl Run {
         }
     }
 
-    /// Works out again what lies between the front and the clock.
-    pub(crate) fn catch_up(&mut self) {
+    /// Has the solver reach past the clock, which stays where it is: a new
+    /// run knows only where everybody begins.
+    pub fn catch_up(&mut self) {
         self.ahead(self.clock * PARTS + 1, AGAIN);
         self.prune();
     }

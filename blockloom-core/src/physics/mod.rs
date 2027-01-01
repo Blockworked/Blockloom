@@ -90,7 +90,10 @@ pub(crate) enum DocumentGuard {
 
 impl DocumentGuard {
     pub(crate) fn saved(project: &crate::project::Project) -> Self {
-        if !project.planets.is_empty() || crate::planet::used(project) {
+        if !project.planets.is_empty()
+            || project.celestial.is_some()
+            || crate::planet::used(project)
+        {
             Self::Planets
         } else if project.living.materials.is_some() {
             Self::Materials

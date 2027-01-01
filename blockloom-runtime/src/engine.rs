@@ -667,6 +667,11 @@ pub struct Engine {
     /// The machine the editor has open, and its lines.
     pub machine_watch: blockloom_protocol::MachineWatch,
     pub planet_watch: blockloom_protocol::PlanetWatch,
+    pub system_watch: blockloom_core::celestial::view::Watch,
+    /// Actors on their way from one body's scene to another's.
+    pub crossing: Option<crate::planet::cross::Handover>,
+    /// What the editor asked of the star system since the last step.
+    pub system_asks: Vec<blockloom_core::celestial::view::Ask>,
     /// The editor asked for a new living world.
     pub living_restart: bool,
     /// The scene open in the editor before Play started switching scenes.
@@ -828,6 +833,9 @@ impl Engine {
             living_watch: Default::default(),
             machine_watch: Default::default(),
             planet_watch: Default::default(),
+            system_watch: Default::default(),
+            system_asks: Vec::new(),
+            crossing: None,
             living_restart: false,
             pending_scene: None,
             scene_start_pending: false,

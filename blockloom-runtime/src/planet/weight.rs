@@ -83,14 +83,22 @@ fn pull(
         return;
     };
     let bodies = &mut physics.rigidbody_set.bodies;
-    let awake: Vec<(RigidBodyHandle, Vec3, f32)> = (bodies.iter())
+    let led = planets.led();
+    let awake: Vec<(RigidBodyHandle, Vec3, Vec3, f32)> = (bodies.iter())
         .filter(|(_, b)| b.is_dynamic() && b.is_enabled() && !b.is_sleeping())
-        .map(|(handle, b)| (handle, b.center_of_mass(), b.gravity_scale() * b.mass()))
+        .map(|(handle, b)| {
+            let mass = b.gravity_scale() * b.mass();
+            (handle, b.center_of_mass(), b.linvel(), mass)
+        })
         .collect();
-    for (handle, at, mass) in awake {
+    for (handle, at, speed, mass) in awake {
         match planets.fall(at) {
             Some(Fall::Pulled(g)) => {
-                let force = g.as_vec3() * mass;
+                let mut g = g.as_vec3();
+                if led {
+                    g += planets.adrift(at, speed);
+                }
+                let force = g * mass;
                 if force != Vec3::ZERO
                     && let Some(body) = bodies.get_mut(handle)
                 {

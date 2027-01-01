@@ -705,6 +705,170 @@ def flow_planets(shell, work, env, args):
     shell.run("close-project")
 
 
+def flow_star_system(shell, work, env, args):
+    """A star, a planet and a moon: changed, looked ahead at, played, warped through an eclipse, saved, and built."""
+
+    def text(value):
+        return json.dumps(value, separators=(",", ":"))
+
+    def refused(line):
+        check(not shell.run(line, ok=False).get("ok"), f"this went through: {line}")
+
+    def system():
+        return shell.run("sync-status")["state"]["project"]["celestial"]
+
+    def report(ready, message, kind="played"):
+        deadline, last = time.monotonic() + args.timeout, None
+        while time.monotonic() < deadline:
+            state = shell.run("sync-status")["state"]
+            check(not errors(state), f"run logged errors: {errors(state)[:3]}")
+            last = (state.get("status") or {}).get("system")
+            if last and last["kind"] == kind and ready(last):
+                return last
+            time.sleep(0.2)
+        raise Failed(f"{message}: {last}")
+
+    def ask(what):
+        shell.run(f"ask-star-system ask={text(what)}")
+
+    # A planet of one's own gets a star, and every change is one step back.
+    shell.run(f'create-project name="Own Star" location="{work}" mode=ThreeD sample=third-person')
+    refused("create-star-system")
+    body = shell.run('create-planet name="Tarn" starter=Moon radius=900 seed=23')["result"]["body"]
+    shell.run("create-star-system")
+    check(not shell.run("check-star-system")["result"]["problems"], "a new star system isn't sound")
+    first = system()
+    star = first["bodies"][0]["id"]
+    shell.run(f"change-star-system changes={text([{'do': 'set', 'at': f'bodies.{star}.star.power', 'to': 3e15}])}")
+    check(system()["bodies"][0]["star"]["power"] == 3e15, "the power wasn't set")
+    shell.run("undo")
+    check(system() == first, "undo left something")
+    shell.run("redo")
+    mixed = [{"do": "set", "at": f"bodies.{body}.mass", "to": 1e17}, {"do": "set", "at": f"bodies.{body}.mass", "to": -1}]
+    before = system()
+    refused(f"change-star-system changes={text(mixed)}")
+    check(system() == before, "a refused change left something")
+    digest = shell.run("check-star-system")["result"]["digest"]
+    twice = f"change-star-system changes={text([mixed[0]])} digest={text(digest)}"
+    shell.run(twice)
+    refused(twice)
+    shell.run("undo")
+    ahead = shell.run("preview-star-system seconds=600 points=32")["result"]
+    check(ahead["kind"] == "forecast" and len(ahead["ahead"]["lines"]) == 2, f"no forecast: {ahead}")
+    check(system() == before, "looking ahead changed the project")
+    file = work / "own.blocksystem"
+    shell.run(f'export-star-system path="{file}"')
+    newer = json.loads(file.read_text())
+    newer["format"] = 999
+    odd = work / "newer.blocksystem"
+    odd.write_text(json.dumps(newer))
+    refused(f'import-star-system path="{odd}" replace=true')
+    shell.run("save-project")
+    shell.run("close-project")
+    shell.run(f'open-project path="{work / "Own Star"}"')
+    check(system() == before, "it was saved as something else")
+    shell.run("close-project")
+
+    # The sample: an eclipse at the landing and none at the far shore.
+    shell.run(f'create-project name="Star" location="{work}" mode=ThreeD sample=star-system')
+    authored = system()
+    eclipses = shell.run("preview-star-system seconds=600")["result"]["eclipses"]
+    first, second = eclipses[0]["next"], eclipses[1]["next"]
+    check(first and 280 < first["begins"] < 292 < first["ends"], f"no eclipse ahead at the landing: {eclipses}")
+    check(not second, f"an eclipse ahead at the far shore: {eclipses}")
+    shell.run("watch-star-system on=true")
+    shell.run("run-project")
+    report(lambda r: 1 < r["seconds"] < 60, "it didn't begin at the start")
+    ask({"pause": True})
+    held = report(lambda r: r["pace"]["paused"], "it didn't hold")
+    ask({"step": 292 - held["seconds"]})
+    dark = report(lambda r: r["seconds"] > 291.9 and r["owed"] == 0, "it didn't go on to the eclipse")
+    camp, far = dark["posts"][0]["light"], dark["posts"][1]["light"]
+    check(camp[0] < 0.2 * camp[1], f"no eclipse at the landing: {camp}")
+    check(far[0] == far[1] > 0, f"a shadow on the far shore: {far}")
+    power = {"power": {"body": star, "watts": 1e15}}
+    seen = dark["generation"]
+    ask({"change": {"seen": seen, "change": power}})
+    after = report(lambda r: r["generation"] > seen, "the star wasn't changed")
+    check(abs(after["bodies"][0]["power"] / 1e15 - 1) < 1e-9, "the star has another power")
+    ask({"pause": False})
+    ask({"speed": 60})
+    gone = report(lambda r: r["seconds"] > 420, "it didn't speed up")
+    time.sleep(3)
+    shell.run("stop-project")
+    check(system() == authored, "playing changed the project")
+    shell.run("run-project")
+    again = report(lambda r: r["seconds"] > 1, "it didn't run again")
+    check(again["seconds"] >= gone["seconds"] - 130, f"it began again at {again['seconds']}, not {gone['seconds']}")
+    check(abs(again["bodies"][0]["power"] / 1e15 - 1) < 1e-9, "the change was lost")
+    shell.run("stop-project")
+    shell.run("save-project")
+
+    out = work / "star-build"
+    shell.run(f'build-game path="{out}" fast=false')
+    folder, = [p for p in out.iterdir() if p.is_dir()]
+    run_player(folder, args.player_seconds, env)
+    shell.run("close-project")
+
+
+def flow_star_system_lan(shell, work, env, args):
+    """A star system hosted for guests: one who comes late, drops out without a word and comes back."""
+    shell.run(f'create-project name="Shared Star" location="{work}" mode=ThreeD sample=star-system')
+    shell.run('set-multiplayer settings={"enabled":true,"max_guests":2,"port":0,"announce":false}')
+    out = work / "star-lan"
+    shell.run(f'build-game path="{out}" fast=false')
+    folder, = [p for p in out.iterdir() if p.is_dir()]
+    exe = next(p for p in folder.iterdir() if p.is_file() and os.access(p, os.X_OK) and p.suffix in ("", ".exe"))
+    shell.run("run-project")
+
+    def wait(ready, message, seconds=args.timeout):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            state = shell.run("sync-status")["state"]
+            check(not errors(state), f"the host logged errors: {errors(state)[:3]}")
+            system = (state.get("status") or {}).get("system")
+            session = shell.run("session-status")["result"] or {}
+            if system and ready(system, session):
+                return system, session
+            time.sleep(0.25)
+        raise Failed(message)
+
+    shell.run("watch-star-system on=true")
+    wait(lambda system, session: system["seconds"] > 1, "the host didn't start")
+    shell.run('open-lan bind="127.0.0.1:0" max_guests=2')
+    _, session = wait(lambda system, session: session.get("invite"), "LAN didn't open")
+    # Late: the system is at its eclipse and the star has been changed.
+    shell.run('ask-star-system ask={"speed":30}')
+    wait(lambda system, session: system["seconds"] > 286, "the host got to no eclipse")
+    shell.run('ask-star-system ask={"speed":1}')
+    private = work / "star-invite.txt"
+    private.touch(mode=0o600, exist_ok=False)
+    private.write_text(session["invite"])
+    log = work / "star-guest.log"
+    try:
+        for round_ in range(2):
+            with open(log, "a") as text:
+                guest = subprocess.Popen([str(exe), "--join-file", str(private)], stdout=text, stderr=subprocess.STDOUT, env=env)
+            try:
+                wait(lambda system, session: session.get("guests"), f"guest {round_ + 1} never joined")
+                before, _ = wait(lambda *_: True, "")
+                time.sleep(args.player_seconds)
+                check(guest.poll() is None, f"the guest left:\n{log.read_text(errors='replace')[-2000:]}")
+                after, _ = wait(lambda system, session: session.get("guests"), "the guest was dropped")
+                check(after["seconds"] > before["seconds"], "a guest stopped the system")
+                check(after["generation"] == before["generation"], "a guest changed the system")
+            finally:
+                guest.kill()
+                guest.wait()
+            wait(lambda system, session: not session.get("guests"), "a guest who is gone kept its seat")
+    finally:
+        private.unlink(missing_ok=True)
+    check("panicked" not in log.read_text(errors="replace"), "the guest panicked")
+    shell.run("close-lan")
+    shell.run("stop-project")
+    shell.run("close-project")
+
+
 def flow_living(shell, work, env, args):
     """A river going by, then two villages going on between runs, over a restart, and on a server that is killed."""
 
@@ -827,6 +991,8 @@ FLOWS = {
     "machines": flow_machines,
     "creatures": flow_creatures,
     "planets": flow_planets,
+    "star-system": flow_star_system,
+    "star-system-lan": flow_star_system_lan,
     "ways": flow_ways,
     "server": flow_server,
     "relay": lambda s, w, e, a: flow_server(s, w, e, a, relay=True),

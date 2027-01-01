@@ -109,6 +109,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action("editor.living", "Living world", "View", "sprout"),
     action("editor.machines", "Machines", "View", "cog"),
     action("editor.planets", "Planets", "View", "globe"),
+    action("editor.systems", "Star system", "View", "orbit"),
     action("editor.captures", "Captures", "View", "camera"),
     action("editor.creatures", "Creatures", "View", "dna"),
     action("run_project", "Play", "Run", "play"),
@@ -169,7 +170,7 @@ fn unavailable(id: &str, state: &Value, game: bool) -> Option<Text> {
         | "editor.material" | "editor.terrain" | "editor.lighting" | "editor.new2DScene"
         | "editor.new3DScene" | "editor.simulation" | "editor.roomLayout" | "editor.skillLab"
         | "editor.plugins" | "editor.cutscenes" | "editor.living" | "editor.machines"
-        | "editor.planets"
+        | "editor.planets" | "editor.systems"
             if !state["project"]["checkpoint"].is_null() =>
         {
             "Checkpoint room: use Code or Checkpoints"
@@ -347,6 +348,7 @@ impl Editor {
             "editor.living" => self.toggle_dock_panel(PanelId::Living, window, cx),
             "editor.machines" => self.toggle_dock_panel(PanelId::Machines, window, cx),
             "editor.planets" => self.toggle_dock_panel(PanelId::Planets, window, cx),
+            "editor.systems" => self.toggle_dock_panel(PanelId::Systems, window, cx),
             "editor.captures" => self.toggle_dock_panel(PanelId::Captures, window, cx),
             "editor.creatures" => self.toggle_dock_panel(PanelId::Creatures, window, cx),
             "editor.problems" => self.toggle_problems(window, cx),
@@ -463,6 +465,9 @@ impl Action {
                 "simulation settlement economy ecology trade region background world"
             }
             "editor.creatures" => "animal plant evolution genes breed grow lineage organism life",
+            "editor.systems" => {
+                "star sun orbit moon gravity mass eclipse light climate space solar"
+            }
             "editor.planets" => "world globe orbit space gravity terrain moon round sphere sky",
             "editor.machines" => "door lift gate lever switch puzzle elevator platform mechanism",
             "editor.captures" => {

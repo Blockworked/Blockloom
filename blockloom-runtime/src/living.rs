@@ -17,6 +17,7 @@ pub(crate) mod watch;
 
 use crate::bridge;
 use crate::engine::{Engine, PendingEffects};
+use crate::planet::system::{Stars, keeps_time};
 use crate::simulation::{SimStep, is_authority};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
@@ -24,7 +25,7 @@ use blockloom_core::creature::body::Wardrobe;
 use blockloom_core::creature::wardrobe;
 use blockloom_core::living::provider::{Provider, Providers};
 use blockloom_core::living::sense;
-use blockloom_core::living::spec::{RuleChanges, SavePolicy, TimePolicy};
+use blockloom_core::living::spec::{CommandSpec, RuleChanges, SavePolicy, StepSpec, TimePolicy};
 use blockloom_core::living::state::Notice;
 use blockloom_core::living::{Answer, World as LivingWorld};
 use blockloom_core::vm::{Effect, Event};
@@ -43,6 +44,9 @@ const RETRY: f64 = 10.0;
 /// A step this many seconds after the one before means the machine slept or
 /// the game was put away: that is time away, not play.
 const ASLEEP: u64 = 30;
+/// Beats of the star system told in one step at most, and the time for it.
+const BEATS: usize = 64;
+const BEAT_TIME: std::time::Duration = std::time::Duration::from_millis(1);
 /// Answers kept, for actors that are long gone.
 const ANSWERS: usize = 4096;
 
@@ -129,6 +133,8 @@ struct Open {
     wardrobe: Clothes,
     /// The machine's time and the time on the wall at the last step.
     last: Option<(std::time::Duration, i64)>,
+    /// Why it last wouldn't take the star system's light.
+    sunless: String,
     /// The last notice taken from the world.
     heard: u64,
     news: VecDeque<Notice>,
@@ -365,6 +371,7 @@ fn open(engine: &mut Engine, providers: &Providers, fresh: bool) -> Result<(Open
             bodies: Default::default(),
             wardrobe: wardrobe::open(engine.project_dir.as_deref()),
             last: None,
+            sunless: String::new(),
             news: VecDeque::new(),
             since_mark: 0.0,
             since_copy: 0.0,
@@ -430,6 +437,66 @@ impl Open {
         world.run_fixed_at_sites(playing, sites, |done| done == 0 || start.elapsed() < budget);
         if let Some(profiler) = profiler {
             profiler.living_step(&world, before, start.elapsed());
+        }
+    }
+
+    /// Tells the world what light and warmth its regions got from the star
+    /// system, a beat at a time, and lets that much time go by when the
+    /// system keeps its clock. The world remembers which beats it had, so
+    /// one that comes twice after a crash counts once.
+    fn feed(
+        &mut self,
+        engine: &Engine,
+        stars: &mut Stars,
+        mut profiler: Option<&mut crate::profile::Profiler>,
+    ) {
+        let start = Instant::now();
+        for _ in 0..BEATS {
+            if start.elapsed() > BEAT_TIME || !lock(&self.world).settled() {
+                return;
+            }
+            let Some((beat, long)) = stars.next_beat() else {
+                return;
+            };
+            let mut new = false;
+            for (from, region, fields) in stars.words(&beat) {
+                let steps = (fields.into_iter())
+                    .map(|(field, value)| StepSpec::Set {
+                        field,
+                        of: String::new(),
+                        value: value.to_string(),
+                    })
+                    .collect();
+                let answer = lock(&self.world).ask(CommandSpec {
+                    from,
+                    number: beat.number as u64,
+                    region,
+                    steps,
+                    ..CommandSpec::default()
+                });
+                match answer {
+                    Answer::Did(_) => new = true,
+                    Answer::Again(_) | Answer::Reused | Answer::Expired => {}
+                    Answer::Invalid(why) => {
+                        // Comes again next step, and is said once.
+                        if self.sunless != why {
+                            report(
+                                "",
+                                &format!(
+                                    "The living world doesn't take the star system's light: {why}"
+                                ),
+                            );
+                            self.sunless = why;
+                        }
+                        return;
+                    }
+                }
+            }
+            self.sunless.clear();
+            stars.heard_of(beat.number);
+            if new && keeps_time(&engine.project) {
+                self.go(engine, long * self.rate, true, profiler.as_deref_mut());
+            }
         }
     }
 
@@ -585,6 +652,7 @@ fn step(
     machine: Option<Res<MachineClock>>,
     providers: Res<LivingProviders>,
     mut living: ResMut<Living>,
+    mut stars: ResMut<Stars>,
     mut engine: NonSendMut<Engine>,
     mut effects: ResMut<PendingEffects>,
     transforms: Query<&Transform>,
@@ -625,6 +693,7 @@ fn step(
         over |= open.ask(&effects);
         let since = open.since(now, wall());
         let passed = match engine.project.living.clock.policy {
+            _ if keeps_time(&engine.project) => 0,
             TimePolicy::Host => (since.as_nanos() * u128::from(open.rate) / 1_000_000) as u64,
             TimePolicy::Play if paused => 0,
             TimePolicy::Play => 1_000_000,
@@ -635,6 +704,9 @@ fn step(
             !paused && !engine.rebuild,
             profiler.as_deref_mut(),
         );
+        if !paused && !engine.rebuild {
+            open.feed(&engine, &mut stars, profiler.as_deref_mut());
+        }
         #[cfg(all(feature = "plugins", not(target_arch = "wasm32")))]
         if !paused
             && !engine.rebuild

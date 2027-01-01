@@ -62,7 +62,24 @@ pub struct BodyData {
     pub sea: Vec4,
     pub shallow: Vec4,
     pub deep: Vec4,
+    pub star: Vec4,
+    pub before: [Vec4; BEFORE],
 }
+
+/// Bodies that may stand before the star of one planet at once.
+pub const BEFORE: usize = 3;
+
+/// `Ball` in `planet_air.wesl`, field for field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct Ball {
+    pub at: Vec4,
+    pub glow: Vec4,
+    pub light: Vec4,
+    pub color: Vec4,
+}
+
+/// Most bodies without ground that one picture shows, the largest in the sky.
+pub const BALLS: usize = 32;
 
 /// What the light of the scene's planets is worked out from.
 #[derive(Resource)]
@@ -161,12 +178,22 @@ impl PlanetLight {
 
     /// Light at a place of the scene, for everything that isn't a planet.
     /// None without one.
-    pub fn at(&self, planets: &Planets, eye: Vec3, scene_sun: Vec3) -> Option<Shine> {
+    pub fn at(
+        &self,
+        planets: &Planets,
+        eye: Vec3,
+        scene_sun: Vec3,
+        brightness: f32,
+    ) -> Option<Shine> {
         let (live, _) = planets
             .nearest(eye)
             .or_else(|| Some((planets.home()?, 0.0)))?;
         let lit = self.bodies.iter().find(|b| b.body == live.body)?;
-        let sun = planets.star().unwrap_or(scene_sun);
+        let lamp = planets.lamp_at(eye, live, brightness);
+        let sun = match &lamp {
+            Some(lamp) => lamp.way,
+            None => planets.star().unwrap_or(scene_sun),
+        };
         let from = eye.as_dvec3() - live.frame.at;
         let far = from.length();
         let up = if far > 1e-3 {
@@ -181,10 +208,11 @@ impl PlanetLight {
             .as_ref()
             .map_or(0.0, |air| (-height / air.thinning).exp());
         let sky = lit.table.sky(up).as_vec3() * (0.12 + 0.88 * out as f32);
+        let (gain, share) = lamp.map_or((Vec3::ONE, 1.0), |l| (l.gain, l.share));
         Some(Shine {
             sun,
-            left: lit.table.sun(height, up).as_vec3(),
-            sky: sky + NIGHT,
+            left: lit.table.sun(height, up).as_vec3() * gain * share,
+            sky: (sky * share + NIGHT) * gain,
         })
     }
 }
@@ -326,6 +354,7 @@ pub(super) fn light_up(
     } else {
         color
     };
+    let brightness = (engine.project.celestial.as_ref()).map_or(1.0, |s| s.brightness);
     // Everybody at one tick sees the clouds and the waves of that tick.
     let now = match planets.sky.epoch() {
         Some(epoch) if engine.running => epoch.seconds(),
@@ -338,6 +367,9 @@ pub(super) fn light_up(
         };
         let sun = planets.star().unwrap_or(environment.sun.direction);
         data[slot] = record(live, slot, &frame, sun, color, now);
+        if let Some(lamp) = planets.lamp_of(&live.body, &frame, brightness) {
+            lamp.onto(&mut data[slot], color);
+        }
     }
     if data != light.data || first {
         light.data = data;
@@ -346,6 +378,9 @@ pub(super) fn light_up(
         }
     }
     let wanted = AirRender {
+        system: planets.system.is_some(),
+        turn: planets.stars_turn(),
+        balls: planets.balls(color, brightness),
         bodies: data,
         count: light.bodies.len(),
         exposure: crate::fog::exposure_scale(environment.exposure),
@@ -416,6 +451,7 @@ fn record(
         }),
         shallow: sea.map_or(Vec4::ZERO, |s| Vec3::from(s.shallow).extend(0.0)),
         deep: sea.map_or(Vec4::ZERO, |s| Vec3::from(s.deep).extend(s.foam)),
+        ..default()
     }
 }
 
@@ -594,6 +630,10 @@ fn dress_cameras(air: Res<AirRender>, mut cameras: Query<&mut Camera3d>) {
 pub struct AirRender {
     pub bodies: [BodyData; MOST],
     pub count: usize,
+    /// A star system's bodies without ground here, and how its sky lies.
+    pub system: bool,
+    pub balls: Vec<Ball>,
+    turn: Vec4,
     exposure: f32,
     tables: Handle<Image>,
     noise: Handle<Image>,
@@ -618,6 +658,10 @@ struct AirView {
     sun: Vec4,
     light: Vec4,
     bodies: [BodyData; MOST],
+    turn: Vec4,
+    star: Vec4,
+    more: Vec4,
+    balls: [Ball; BALLS],
 }
 
 #[derive(Resource, Default)]
@@ -749,15 +793,30 @@ fn prepare(
         // Long ways through the air need more steps than a phone has.
         let (steps, cloud) = (12, 14);
         let first = &air.bodies[0];
+        let mut lot = air.balls.clone();
+        let away = |b: &Ball| eye.distance(b.at.truncate()) - b.at.w;
+        lot.sort_by(|a, b| away(b).total_cmp(&away(a)));
+        let mut balls = [Ball::default(); BALLS];
+        balls[..lot.len()].copy_from_slice(&lot);
+        let near = first.middle.truncate() + first.sun.truncate() * first.star.x;
         let offset = buffer.0.push(&AirView {
             eye_from_clip: clip_from_eye.inverse(),
             eye: eye.extend(air.exposure),
             size: Vec4::new(size.x, size.y, 1.0 / size.x, 1.0 / size.y),
-            count: UVec4::new(air.count as u32, steps, cloud, 1),
+            count: UVec4::new(air.count as u32, steps, cloud, 1 + u32::from(air.system)),
             order: UVec4::from_slice(&order),
             sun: first.sun,
             light: first.light.truncate().extend(STARS),
             bodies: air.bodies,
+            turn: if air.system { air.turn } else { Vec4::W },
+            star: near.extend(first.star.y),
+            more: Vec4::new(
+                lot.len() as f32,
+                first.star.w.max(f32::from(!air.system)),
+                0.0,
+                0.0,
+            ),
+            balls,
         });
         let multisampled = msaa.is_some_and(|msaa| msaa.samples() > 1);
         let id = pipelines.specialize(

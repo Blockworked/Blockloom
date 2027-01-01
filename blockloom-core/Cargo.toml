@@ -7,6 +7,7 @@ description = "Blockloom's engine library: the project document, block vocabular
 
 [dependencies]
 blockloom-planet = { path = "../blockloom-planet" }
+blockloom-celestial = { path = "../blockloom-celestial" }
 blockstitch-core.workspace = true
 blockloom-corridor = { path = "../blockloom-corridor" }
 blockloom-worldgen = { path = "../blockloom-worldgen" }

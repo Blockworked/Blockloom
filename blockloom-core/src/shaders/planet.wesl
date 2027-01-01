@@ -40,6 +40,11 @@ struct PlanetBody {
     shallow: vec4<f32>,
     // And the foam.
     deep: vec4<f32>,
+    // In a star system: metres to the star, its radius, and how many bodies
+    // may stand before it. No metres for a sun too far off to have a place.
+    star: vec4<f32>,
+    // Those bodies, from this one's middle, and their radius.
+    before: array<vec4<f32>, 3>,
 }
 
 // Light from a stretch of a ray, and what it leaves of what lies behind.
@@ -68,6 +73,54 @@ fn in_ball(eye: vec3<f32>, way: vec3<f32>, radius: f32) -> vec2<f32> {
         return vec2<f32>(1.0, -1.0);
     }
     return vec2<f32>(close - sqrt(half), close + sqrt(half));
+}
+
+// Towards the sun from a place, which is from the body's middle.
+fn to_star(body: PlanetBody, at: vec3<f32>) -> vec3<f32> {
+    if body.star.x <= 0.0 {
+        return body.sun.xyz;
+    }
+    return normalize(body.sun.xyz * body.star.x - at);
+}
+
+// The share of a disk of radius `wide` that one of radius `other` hides, with
+// their middles `off` apart.
+fn covered(wide: f32, other: f32, off: f32) -> f32 {
+    if off >= wide + other {
+        return 0.0;
+    }
+    if off <= abs(wide - other) {
+        return min(1.0, other * other / (wide * wide));
+    }
+    let x = (off * off + wide * wide - other * other) / (2.0 * off);
+    let a = acos(clamp(x / wide, -1.0, 1.0));
+    let b = acos(clamp((off - x) / other, -1.0, 1.0));
+    let both = wide * wide * (a - 0.5 * sin(2.0 * a)) + other * other * (b - 0.5 * sin(2.0 * b));
+    return saturate(both / (PI * wide * wide));
+}
+
+// How much of the star something of radius `block.w` hides from a place, all
+// counted from one point.
+fn hides(star: vec4<f32>, block: vec4<f32>, at: vec3<f32>) -> f32 {
+    let way = star.xyz - at;
+    let far = length(way);
+    let there = block.xyz - at;
+    let along = dot(there, way) / far;
+    if along <= 0.0 || along >= far {
+        return 0.0;
+    }
+    let off = length(there - way * (along / far)) / along;
+    return covered(star.w / far, block.w / along, off);
+}
+
+// The share of the star that other bodies leave to a place.
+fn lit_share(body: PlanetBody, at: vec3<f32>) -> f32 {
+    var share = 1.0;
+    let star = vec4<f32>(body.sun.xyz * body.star.x, body.star.y);
+    for (var k = 0; k < i32(body.star.z); k++) {
+        share -= hides(star, body.before[k], at);
+    }
+    return max(share, 0.0);
 }
 
 // How thick the air and the haze are at a height, against height 0.
@@ -118,11 +171,12 @@ fn clear_air(
     if to <= from_ || body.air.z < 0.5 {
         return all;
     }
-    let phase = phases(body, dot(way, body.sun.xyz));
     let level = body.haze.w / (4.0 * PI);
     // Air is thickest where the ray is lowest, so the steps are short there:
     // they are even in the angle that the lowest point sees them at.
     let low = clamp(-dot(eye, way), from_, to);
+    let sun = to_star(body, eye + way * low);
+    let phase = phases(body, dot(way, sun));
     let deep = max(length(eye + way * low) * 0.12, 1.0);
     let first = atan((from_ - low) / deep);
     let turn = (atan((to - low) / deep) - first) / f32(steps);
@@ -134,9 +188,10 @@ fn clear_air(
         start = end;
         let r = length(at);
         let thick = density(body, r - body.middle.w);
-        let up = dot(at, body.sun.xyz) / r;
-        let lit = sun_at(body, tables, even, r - body.middle.w, up);
-        let sky = sky_at(body, tables, even, up);
+        let up = dot(at, sun) / r;
+        let share = lit_share(body, at);
+        let lit = sun_at(body, tables, even, r - body.middle.w, up) * share;
+        let sky = sky_at(body, tables, even, up) * share;
         let s = body.scatter.rgb * thick.x;
         let h = vec3<f32>(body.haze.x * thick.y);
         let light = lit * (s * phase.x + h * phase.y) + sky * (s + h) * level;
@@ -181,11 +236,12 @@ fn cloud_shade(body: PlanetBody, noise: texture_3d<f32>, wrap: sampler, at: vec3
         return 1.0;
     }
     let middle = mix(body.clouds.x, body.clouds.y, 0.35);
-    let hit = in_ball(at, body.sun.xyz, middle);
+    let sun = to_star(body, at);
+    let hit = in_ball(at, sun, middle);
     if hit.y <= 0.0 || length(at) > middle {
         return 1.0;
     }
-    let there = at + body.sun.xyz * hit.y;
+    let there = at + sun * hit.y;
     let much = cloud_at(body, noise, wrap, there, false, 0.0);
     return 1.0 - 0.82 * saturate(much * body.cloud_color.a * 1.3);
 }

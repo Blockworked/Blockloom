@@ -27,10 +27,10 @@ use std::path::{Path, PathBuf};
 
 /// Bumped when the pack changes shape. A player refuses one it doesn't speak
 /// rather than half-loading it.
-pub const PACK_VERSION: u32 = 14;
+pub const PACK_VERSION: u32 = 15;
 /// What Android and foreign desktop kits play. A build refuses a checkpoint
 /// room for them before it looks at any kit.
-pub(crate) const CROSS_PACK_VERSION: u32 = PACK_PLANETS;
+pub(crate) const CROSS_PACK_VERSION: u32 = PACK_CELESTIAL;
 const PACK_MATERIALS: u32 = 11;
 
 /// A living world with creatures, alone or with anything above. An older
@@ -40,6 +40,10 @@ const PACK_CREATURES: u32 = 13;
 /// A game with a planet, alone or with anything above. An older player
 /// would leave its people falling through nothing.
 const PACK_PLANETS: u32 = 14;
+
+/// A game whose planets move by their own gravity, alone or with anything
+/// above. An older player would send them round as their authors wrote.
+const PACK_CELESTIAL: u32 = 15;
 
 /// An offline checkpoint room. A player without checkpoints would run it as an
 /// ordinary game.
@@ -261,6 +265,7 @@ pub fn validate_native_physics_target(
 ) -> Result<(), String> {
     project.multiplayer.require_standard_player()?;
     crate::planet::validate(project)?;
+    crate::celestial::validate(project)?;
     if project.checkpoint.is_some() {
         if !native_desktop || cfg!(any(target_arch = "wasm32", target_os = "android")) {
             return Err("Checkpoint rooms need the local offline player: choose this desktop and turn off VR".into());
@@ -436,6 +441,12 @@ impl GamePack {
         if crate::planet::used(&project) {
             pack = PACK_PLANETS;
         }
+        if crate::celestial::used(&project) {
+            pack = PACK_CELESTIAL;
+        } else {
+            // One that is off is its author's own business.
+            project.celestial = None;
+        }
         Self {
             pack,
             engine: env!("CARGO_PKG_VERSION").to_string(),
@@ -465,11 +476,17 @@ impl GamePack {
         if creatures && self.project.checkpoint.is_some() {
             return Err("Checkpoint rooms cannot hold creatures: turn off one of them".into());
         }
+        let celestial = crate::celestial::used(&self.project);
+        if celestial != (self.pack == PACK_CELESTIAL) {
+            return Err("The star system does not match this pack: rebuild the game".into());
+        }
+        crate::celestial::validate(&self.project)?;
         let planets = crate::planet::used(&self.project);
-        if planets != (self.pack == PACK_PLANETS) {
+        if !celestial && planets != (self.pack == PACK_PLANETS) {
             return Err("Planets do not match this pack: rebuild the game".into());
         }
         crate::planet::validate(&self.project)?;
+        let planets = planets || celestial;
         if !planets && creatures != (self.pack == PACK_CREATURES) {
             return Err("Creatures do not match this pack: rebuild the game".into());
         }

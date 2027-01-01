@@ -127,6 +127,8 @@ pub fn pump_editor(
                 | EditorMessage::WatchLiving(_)
                 | EditorMessage::WatchMachine(_)
                 | EditorMessage::WatchPlanet(_)
+                | EditorMessage::WatchSystem(_)
+                | EditorMessage::AskSystem(_)
                 | EditorMessage::RestartLiving
                 | EditorMessage::Shutdown => following.editor(message.clone()),
                 EditorMessage::Workbench(cmd) => {
@@ -251,6 +253,7 @@ pub fn pump_editor(
                 engine.authored = None;
                 engine.play_origin = None;
                 engine.survivor_keep.clear();
+                engine.crossing = None;
                 engine.document = crate::watched::stamp();
                 engine.project_dir = dir.map(std::path::PathBuf::from);
                 let loaded = engine.project.clone();
@@ -468,6 +471,8 @@ pub fn pump_editor(
             EditorMessage::WatchLiving(watch) => engine.living_watch = watch,
             EditorMessage::WatchMachine(watch) => engine.machine_watch = watch,
             EditorMessage::WatchPlanet(watch) => engine.planet_watch = watch,
+            EditorMessage::WatchSystem(watch) => engine.system_watch = watch,
+            EditorMessage::AskSystem(ask) => engine.system_asks.push(ask),
             EditorMessage::RestartLiving => engine.living_restart = true,
             EditorMessage::WatchBlocks(watch) => {
                 engine.vm.trace_blocks(watch.on, watch.actor.as_deref());
@@ -599,6 +604,7 @@ pub fn end_run(engine: &mut Engine, manager: &mut crate::ui::UiManager) {
         engine.project.active_scene = scene;
     }
     engine.survivor_keep.clear();
+    engine.crossing = None;
     engine.speech.clear();
     engine.pending_scene = None;
     engine.scene_start_pending = false;

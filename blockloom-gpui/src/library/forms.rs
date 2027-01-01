@@ -167,6 +167,10 @@ fn sample_info(key: &'static str) -> (&'static str, &'static str) {
             "Round worlds",
             "Walk a mountain coast on a small planet, pull the view out until all of it is in the picture, and visit its moon. Open Planets to change them or make another.",
         ),
+        "star-system" => (
+            "Star system",
+            "A planet and its moon move by their own gravity. Watch the moon cover the sun from the landing, dim the star, and fly a pod to the moon and back. Open Star system to change it.",
+        ),
         "sluice-yard" => (
             "Sluice yard",
             "Lift a parcel with a finite supply of water. Cut the bank, soak the clay and fire the kiln.",
@@ -616,6 +620,7 @@ mod tests {
                     | "captured-outcrop"
                     | "terrarium"
                     | "round-worlds"
+                    | "star-system"
             );
             assert_eq!(starter.sample, if allowed { key } else { "" });
             starter.sample = key;
@@ -640,6 +645,7 @@ mod tests {
                         | "captured-outcrop"
                         | "terrarium"
                         | "round-worlds"
+                        | "star-system"
                 ) {
                     ""
                 } else {

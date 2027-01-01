@@ -32,7 +32,7 @@ pub(super) fn when(condition: Value, then: Vec<K>) -> K {
     }
 }
 
-fn not(value: Value) -> Value {
+pub(super) fn not(value: Value) -> Value {
     op(Op::Not, vec![value])
 }
 

@@ -975,6 +975,7 @@ pub fn publish_sensors(
         machines: blockloom_core::sense::read(|s| s.machines.clone()),
         // `planet::tell` does.
         planets: blockloom_core::sense::read(|s| s.planets.clone()),
+        system: blockloom_core::sense::read(|s| s.system.clone()),
         // `tiles::publish_level` fills it straight after.
         level: Default::default(),
         // `light2d::sync_lighting` fills it straight after.

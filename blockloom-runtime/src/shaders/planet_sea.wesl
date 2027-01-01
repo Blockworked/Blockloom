@@ -12,7 +12,7 @@ import bevy_pbr::render::{
     shadows,
     mesh_view_bindings as view_bindings,
 };
-import blockloom::planet::{PlanetBody, Stretch, sun_at, sky_at, cloud_shade, clear_air, in_ball, turned, CELLS, PI};
+import blockloom::planet::{PlanetBody, Stretch, sun_at, sky_at, to_star, lit_share, cloud_shade, clear_air, in_ball, turned, CELLS, PI};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> which: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> bodies: array<PlanetBody>;
@@ -88,11 +88,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let blur = smoothstep(0.1, 6.0, footprint / long * 8.0);
     let rough = mix(0.12, 0.38, blur) * mix(0.6, 1.0, steep);
 
-    let to_sun = body.sun.xyz;
+    let to_sun = to_star(body, from_middle);
     let high = dot(up, to_sun);
     let r = length(from_middle);
-    let sunlight = body.light.rgb * sun_at(body, tables, even, r - body.middle.w, high);
-    let sky = body.light.rgb * (sky_at(body, tables, even, high) + body.light.w);
+    let starlight = body.light.rgb * lit_share(body, from_middle);
+    let sunlight = starlight * sun_at(body, tables, even, r - body.middle.w, high);
+    let sky = starlight * sky_at(body, tables, even, high) + body.light.rgb * body.light.w;
     let shade = sun_shadow(world, up, to_sun, in.position.xy) * cloud_shade(body, noise, wrap, from_middle);
 
     // How far the ray goes through water before it meets something.

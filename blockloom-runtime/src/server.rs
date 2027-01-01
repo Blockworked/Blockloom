@@ -287,6 +287,8 @@ pub fn for_clients(effect: &Effect) -> bool {
                 // Changed ground comes as news, in order.
                 && verb != "planet_dig"
                 && verb != "planet_raise"
+                // So does a star system, and its scenes.
+                && !verb.starts_with("system_")
         }
         _ => true,
     }
@@ -734,6 +736,8 @@ fn take_input(mut sensors: Sensors) {
         sensors.lan_games = s.lan_games.clone();
         sensors.lan_hosting = s.lan_hosting;
         sensors.machines = s.machines.clone();
+        sensors.planets = s.planets.clone();
+        sensors.system = s.system.clone();
     });
     sensors.actors = blockloom_core::sense::take_actors();
     // Characters live here too, and an approach waits on what they know.
@@ -1364,6 +1368,7 @@ fn serve_again(world: &mut World) {
     server.editor(EditorMessage::WatchLiving(engine.living_watch.clone()));
     server.editor(EditorMessage::WatchMachine(engine.machine_watch.clone()));
     server.editor(EditorMessage::WatchPlanet(engine.planet_watch.clone()));
+    server.editor(EditorMessage::WatchSystem(engine.system_watch.clone()));
     if engine.save_branch.is_some() {
         server.editor(EditorMessage::Workbench(
             blockloom_protocol::WorkbenchCommand::SetSaveBranch {
@@ -2305,6 +2310,21 @@ mod tests {
         assert!(client.world().contains_resource::<Following>());
         let engine = client.world().non_send::<Engine>();
         assert!(!engine.authority && !engine.plugins_here);
+    }
+
+    /// What the server alone knows outlives what a client sends of its own.
+    #[test]
+    fn input_leaves_the_planets_and_the_star_system_as_they_were() {
+        use blockloom_core::sense;
+        let planets = std::sync::Arc::new(blockloom_core::planet::sense::PlanetSense::default());
+        let system = std::sync::Arc::new(blockloom_core::celestial::sense::SystemSense::default());
+        sense::publish_planets(planets.clone());
+        sense::publish_system(system.clone());
+        take_input(Sensors::default());
+        sense::read(|s| {
+            assert!(std::sync::Arc::ptr_eq(&s.planets, &planets));
+            assert!(std::sync::Arc::ptr_eq(&s.system, &system));
+        });
     }
 
     /// A client world built from the same document, running nothing itself:

@@ -29,6 +29,16 @@ opted-in 3D scene and a matching desktop player with multiplayer and VR off.
 Rebuild export platforms and Android players with the editor so their pack
 version checks agree.
 
+A project with a [star system](star-systems.md) writes it beside its scripts
+in `systems`, which no editor before it reads, and asks for physics schema 5.
+Its game pack is 15 and its protocol 59, so older editors, players and hosts
+refuse it before they change anything. A system that is turned off stays in
+the project and the pack version goes back down. Take it out and save, and
+the project is what it was before. A project that never had one is written
+byte for byte as before. A save that holds a system's run keeps it under a
+format number of its own: a player that doesn't know that number leaves the
+run as it is and waits for **start over**.
+
 Existing projects stay on server authority. Their saves omit
 `multiplayer.cohort`. Choosing an [arena](multiplayer-arenas.md) writes
 that optional field. Editors with the older strict multiplayer reader

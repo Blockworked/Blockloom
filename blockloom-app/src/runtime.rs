@@ -78,6 +78,7 @@ pub(crate) struct RuntimeHandle {
     pub(crate) watching_living: blockloom_protocol::LivingWatch,
     pub(crate) watching_machine: blockloom_protocol::MachineWatch,
     pub(crate) watching_planet: blockloom_protocol::PlanetWatch,
+    pub(crate) watching_system: blockloom_core::celestial::view::Watch,
 }
 
 impl RuntimeHandle {
@@ -263,6 +264,7 @@ impl RuntimeHandle {
             watching_living: Default::default(),
             watching_machine: Default::default(),
             watching_planet: Default::default(),
+            watching_system: Default::default(),
         })
     }
 
@@ -299,6 +301,7 @@ impl RuntimeHandle {
             watching_living: Default::default(),
             watching_machine: Default::default(),
             watching_planet: Default::default(),
+            watching_system: Default::default(),
         })
     }
 
@@ -871,6 +874,7 @@ mod script_status_tests {
                 watching_living: Default::default(),
                 watching_machine: Default::default(),
                 watching_planet: Default::default(),
+                watching_system: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -1008,6 +1012,7 @@ mod block_run_tests {
                 watching_living: Default::default(),
                 watching_machine: Default::default(),
                 watching_planet: Default::default(),
+                watching_system: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,
@@ -1126,6 +1131,7 @@ mod editor_phase4_tests {
                 watching_living: Default::default(),
                 watching_machine: Default::default(),
                 watching_planet: Default::default(),
+                watching_system: Default::default(),
                 link: Link::Embedded {
                     incoming,
                     world: None,

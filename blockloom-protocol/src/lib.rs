@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Bumped when a message changes shape. The runtime reports the version it
 /// was built with in [`RuntimeMessage::Ready`]; a mismatch means a stale
 /// binary next to a fresh editor.
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// How a screen standing in the scene is selected where an actor's id goes:
 /// this, then its file.
@@ -308,6 +308,10 @@ pub enum EditorMessage {
     WatchMachine(MachineWatch),
     /// What the editor's Planets panel has open and wants to see.
     WatchPlanet(PlanetWatch),
+    /// What the editor's Star system panel wants to see.
+    WatchSystem(blockloom_core::celestial::view::Watch),
+    /// What it asks of the star system of a running game.
+    AskSystem(blockloom_core::celestial::view::Ask),
     /// Puts the save's living world aside and begins a new one.
     RestartLiving,
     /// Points the scene view's camera at the selected actor.
@@ -1063,6 +1067,9 @@ pub struct Status {
     /// The planet the editor watches, as it is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planet: Option<Box<PlanetReport>>,
+    /// How the star system goes, while the editor watches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<Box<blockloom_core::celestial::view::Report>>,
 }
 
 /// A character as the editor shows it live: what it knows, never what it

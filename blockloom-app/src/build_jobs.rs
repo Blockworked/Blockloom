@@ -279,6 +279,7 @@ mod tests {
                 living_watch: Default::default(),
                 machines: Default::default(),
                 planets: Default::default(),
+                system_watch: Default::default(),
                 captures: Default::default(),
                 captures_moved: 0,
                 creatures: Default::default(),

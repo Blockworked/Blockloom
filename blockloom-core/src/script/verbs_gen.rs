@@ -696,4 +696,69 @@ impl Actor {
     pub fn planet_known(&self, actor: &str) -> Option<bool> {
         self.verb_number("planet_known", &[PluginArg::from(actor)]).map(|n| n != 0.0)
     }
+
+    /// Seconds of the star system that go by in one of play, 0 to 100000. It works out every one of them, so a system that costs too much goes slower than asked. People and things keep their own pace.
+    pub fn system_speed(&self, times: f64) {
+        self.verb("system_speed", &[PluginArg::from(times)]);
+    }
+
+    /// Has every star, planet and moon stand still, or go on. Start over puts them back to how the project has them, whatever was saved.
+    pub fn system_pause(&self, what: &str) {
+        self.verb("system_pause", &[PluginArg::from(what)]);
+    }
+
+    /// Lets this much of its time go by, paused or not, as fast as it can be worked out.
+    pub fn system_step(&self, seconds: f64) {
+        self.verb("system_step", &[PluginArg::from(seconds)]);
+    }
+
+    /// Gives a body another mass in kilograms, or a star another power in watts, from now on. What it pulled and lit before stays as it was.
+    pub fn system_change(&self, what: &str, body: &str, value: f64) {
+        self.verb("system_change", &[PluginArg::from(what), PluginArg::from(body), PluginArg::from(value)]);
+    }
+
+    /// Changes how fast a body goes, all at once, in the star system's own directions: y is its north.
+    pub fn system_push(&self, body: &str, x: f64, y: f64, z: f64) {
+        self.verb("system_push", &[PluginArg::from(body), PluginArg::from(x), PluginArg::from(y), PluginArg::from(z)]);
+    }
+
+    /// For good in this run. One that has ground to stand on stays.
+    pub fn system_remove(&self, body: &str) {
+        self.verb("system_remove", &[PluginArg::from(body)]);
+    }
+
+    /// Goes over to a scene that stands on another body of the star system. Actors with Persist come along where they are and as fast as they go, between the stars and not on the screen, so nothing jumps. The star system has to run at its normal speed.
+    pub fn system_cross(&self, scene: &str) {
+        self.verb("system_cross", &[PluginArg::from(scene)]);
+    }
+
+    /// How a star system goes: the seconds since it began, how fast it was asked to run and how fast it got to lately, whether it stands still and why, and the last thing that happened in it. Empty or 0 without one.
+    pub fn system_number(&self, what: &str) -> Option<String> {
+        self.verb_text("system_number", &[PluginArg::from(what)])
+    }
+
+    /// A body of the star system: kilograms, metres, watts, degrees Celsius over all of its ground, metres from whoever asks to its surface, or how fast the two come nearer. Empty when it isn't there any more.
+    pub fn body_number(&self, what: &str, body: &str) -> Option<String> {
+        self.verb_text("body_number", &[PluginArg::from(what), PluginArg::from(body)])
+    }
+
+    /// Where the middle of a body of the star system is in this scene, in metres. It can be far outside of it.
+    pub fn body_place(&self, axis: &str, body: &str) -> Option<f64> {
+        self.verb_number("body_place", &[PluginArg::from(axis), PluginArg::from(body)])
+    }
+
+    /// How fast a body goes past this scene, in metres a second. Zero against it is what landing on it needs.
+    pub fn body_speed(&self, axis: &str, body: &str) -> Option<f64> {
+        self.verb_number("body_speed", &[PluginArg::from(axis), PluginArg::from(body)])
+    }
+
+    /// Starlight on level ground under an actor, in watts a square metre, or the share of it that gets past moons and planets: 1 in the open, 0 in a whole eclipse or at night.
+    pub fn system_light(&self, what: &str, actor: &str) -> Option<f64> {
+        self.verb_number("system_light", &[PluginArg::from(what), PluginArg::from(actor)])
+    }
+
+    /// Degrees Celsius at an actor's latitude, when the body it stands on has a climate. Empty without one.
+    pub fn system_warmth(&self, actor: &str) -> Option<String> {
+        self.verb_text("system_warmth", &[PluginArg::from(actor)])
+    }
 }

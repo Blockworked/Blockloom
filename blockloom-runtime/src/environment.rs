@@ -842,7 +842,8 @@ pub fn blend_environment(
         .zip(planet_light.as_deref())
         .and_then(|(planets, light)| {
             let eye = cameras.iter().next().map_or(Vec3::ZERO, |c| c.translation);
-            light.at(planets, eye, blended.sun.direction)
+            let bright = (engine.project.celestial.as_ref()).map_or(1.0, |s| s.brightness);
+            light.at(planets, eye, blended.sun.direction, bright)
         });
     match shine {
         Some(shine) => shine.onto(&mut blended),

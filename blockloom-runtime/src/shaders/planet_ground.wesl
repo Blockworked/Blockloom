@@ -13,7 +13,7 @@ import bevy_pbr::render::{
     shadows,
     mesh_view_bindings as view_bindings,
 };
-import blockloom::planet::{PlanetBody, sun_at, sky_at, cloud_shade, turned, CELLS, PI};
+import blockloom::planet::{PlanetBody, sun_at, sky_at, to_star, lit_share, cloud_shade, turned, CELLS, PI};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> which: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> bodies: array<PlanetBody>;
@@ -146,10 +146,11 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let eye = view_bindings::view.world_position.xyz;
     let to_eye = normalize(eye - world.xyz);
     let pixel = in.position.xy;
-    let to_sun = body.sun.xyz;
+    let to_sun = to_star(body, from_middle);
     let high = dot(up, to_sun);
-    let sunlight = body.light.rgb * sun_at(body, tables, even, r - body.middle.w, high);
-    let sky = body.light.rgb * (sky_at(body, tables, even, high) + body.light.w);
+    let starlight = body.light.rgb * lit_share(body, from_middle);
+    let sunlight = starlight * sun_at(body, tables, even, r - body.middle.w, high);
+    let sky = starlight * sky_at(body, tables, even, high) + body.light.rgb * body.light.w;
 
     let facing = saturate(dot(normal, to_sun));
     var direct = vec3<f32>(0.0);

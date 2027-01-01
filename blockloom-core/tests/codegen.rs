@@ -1912,6 +1912,7 @@ fn project_with_headers(
         systems: Vec::new(),
         living: Default::default(),
         planets: Vec::new(),
+        celestial: None,
         simulation: None,
         checkpoint: None,
         workbench: Default::default(),

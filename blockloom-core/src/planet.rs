@@ -156,7 +156,9 @@ fn scene_troubles(project: &Project, scene: &Scene, all: &mut Vec<String>) {
             placed.push((actor, at, planet.radius));
         }
     }
-    for (actor, spec) in in_scene(scene) {
+    // A star system moves them by itself, and says what it lacks.
+    let goes = !crate::celestial::used(project);
+    for (actor, spec) in in_scene(scene).filter(|_| goes) {
         let mut body = spec.body.as_str();
         let mut chain = vec![body];
         while let Some(planet) = find(project, body)

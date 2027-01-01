@@ -1,0 +1,13 @@
+{"size":[960,540],"fps":30,"film":true,"every":6,"player":"Pod","steps":[
+ {"name":"landing","settle":true,"seconds":2,"look":[150,10],"picture":true},
+ {"name":"fast","seconds":4.55,"blocks":[["system_speed",[60]]],
+  "eye":{"at":[31.0,18.0],"up":4,"lookBody":"Sun"},"other":{"at":[-14.0,-2.0],"up":4,"lookBody":"Sun"}},
+ {"name":"first-bite","seconds":4,"blocks":[["system_speed",[1]]],"picture":true,
+  "eye":{"at":[31.0,18.0],"up":4,"lookBody":"Sun"},"other":{"at":[-14.0,-2.0],"up":4,"lookBody":"Sun"}},
+ {"name":"covered","seconds":14,"picture":true,
+  "eye":{"at":[31.0,18.0],"up":4,"lookBody":"Sun"},"other":{"at":[-14.0,-2.0],"up":4,"lookBody":"Sun"}},
+ {"name":"shadow","seconds":1,"settle":true,"picture":true,
+  "eye":{"at":[25.0,14.0],"up":3600},"other":{"at":[-14.0,-2.0],"up":3,"look":[-12.0,0.0],"lookUp":20}},
+ {"name":"ground","seconds":1,"settle":true,"picture":true,
+  "eye":{"at":[31.05,18.1],"up":6,"look":[31.0,18.0],"lookUp":1},"other":{"at":[-14.0,-2.0],"up":3,"look":[-12.0,0.0],"lookUp":20}}
+]}

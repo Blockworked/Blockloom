@@ -135,6 +135,8 @@ pub(crate) struct AppState {
     /// it. Nothing of it is in the project until somebody takes it.
     pub(crate) machines: crate::commands::machines::Bench,
     pub(crate) planets: crate::commands::planets::Bench,
+    /// What the Star system panel wants shown and told.
+    pub(crate) system_watch: blockloom_core::celestial::view::Watch,
     /// The capture that was last worked out.
     pub(crate) captures: crate::commands::captures::Shared,
     /// Goes up with every change of a capture's document.
@@ -288,6 +290,18 @@ impl AppState {
                 watch.clone(),
             ));
             runtime.watching_planet = watch;
+        }
+    }
+
+    pub(crate) fn send_system_watch(&mut self) {
+        let watch = crate::commands::systems::watch(self);
+        if let Some(runtime) = self.runtime.as_mut()
+            && runtime.watching_system != watch
+        {
+            runtime.send(&blockloom_protocol::EditorMessage::WatchSystem(
+                watch.clone(),
+            ));
+            runtime.watching_system = watch;
         }
     }
 

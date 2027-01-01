@@ -168,6 +168,23 @@ const fn planets(
     }
 }
 
+/// The same for the star system that moves them (`crate::celestial`).
+const fn system(
+    name: &'static str,
+    label: &'static str,
+    purpose: &'static str,
+    icon: &'static str,
+    args: &'static [VerbArg],
+    shape: Shape,
+) -> VerbSpec {
+    VerbSpec {
+        section: "Star system",
+        ..planets(name, label, purpose, icon, args, shape)
+    }
+}
+
+const BODY: VerbArg = text("body", "Moon");
+
 const fn reads(returns: Returns, read: ReadFn) -> Shape {
     Shape::Reporter { returns, read }
 }
@@ -2406,6 +2423,154 @@ pub static VERBS: &[VerbSpec] = &[
         &[ACTOR],
         reads(Returns::Bool, read_planet_known),
     ),
+    system(
+        "system_speed",
+        "run the star system {times} times as fast",
+        "Seconds of the star system that go by in one of play, 0 to 100000. It works out every one of them, so a system that costs too much goes slower than asked. People and things keep their own pace.",
+        "fast-forward",
+        &[number("times", "100")],
+        Shape::Statement,
+    ),
+    system(
+        "system_pause",
+        "{what} the star system",
+        "Has every star, planet and moon stand still, or go on. Start over puts them back to how the project has them, whatever was saved.",
+        "pause",
+        &[VerbArg {
+            name: "what",
+            ty: ArgType::Choice(&["pause", "resume", "start over"]),
+            default: "pause",
+        }],
+        Shape::Statement,
+    ),
+    system(
+        "system_step",
+        "move the star system on by {seconds} seconds",
+        "Lets this much of its time go by, paused or not, as fast as it can be worked out.",
+        "step-forward",
+        &[number("seconds", "10")],
+        Shape::Statement,
+    ),
+    system(
+        "system_change",
+        "set {what} of body {body} to {value}",
+        "Gives a body another mass in kilograms, or a star another power in watts, from now on. What it pulled and lit before stays as it was.",
+        "scale",
+        &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&["mass", "power"]),
+                default: "power",
+            },
+            BODY,
+            number("value", "1e15"),
+        ],
+        Shape::Statement,
+    ),
+    system(
+        "system_push",
+        "push body {body} by x {x} y {y} z {z} m/s",
+        "Changes how fast a body goes, all at once, in the star system's own directions: y is its north.",
+        "move-3d",
+        &[BODY, number("x", "0"), number("y", "0"), number("z", "0")],
+        Shape::Statement,
+    ),
+    system(
+        "system_remove",
+        "take body {body} out of the star system",
+        "For good in this run. One that has ground to stand on stays.",
+        "circle-minus",
+        &[BODY],
+        Shape::Statement,
+    ),
+    system(
+        "system_cross",
+        "fly on in scene {scene}",
+        "Goes over to a scene that stands on another body of the star system. Actors with Persist come along where they are and as fast as they go, between the stars and not on the screen, so nothing jumps. The star system has to run at its normal speed.",
+        "rocket",
+        &[text("scene", "Moon")],
+        Shape::Statement,
+    ),
+    system(
+        "system_number",
+        "{what} of the star system",
+        "How a star system goes: the seconds since it began, how fast it was asked to run and how fast it got to lately, whether it stands still and why, and the last thing that happened in it. Empty or 0 without one.",
+        "timer",
+        &[VerbArg {
+            name: "what",
+            ty: ArgType::Choice(&[
+                "seconds",
+                "speed",
+                "speed reached",
+                "state",
+                "last event",
+                "number of events",
+            ]),
+            default: "seconds",
+        }],
+        reads(Returns::Any, read_system_number),
+    ),
+    system(
+        "body_number",
+        "{what} of body {body}",
+        "A body of the star system: kilograms, metres, watts, degrees Celsius over all of its ground, metres from whoever asks to its surface, or how fast the two come nearer. Empty when it isn't there any more.",
+        "circle-dot",
+        &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&[
+                    "mass",
+                    "radius",
+                    "power",
+                    "warmth",
+                    "distance",
+                    "speed towards here",
+                ]),
+                default: "distance",
+            },
+            BODY,
+        ],
+        reads(Returns::Any, read_body_number),
+    ),
+    system(
+        "body_place",
+        "{axis} of body {body}",
+        "Where the middle of a body of the star system is in this scene, in metres. It can be far outside of it.",
+        "crosshair",
+        &[AXIS, BODY],
+        reads(Returns::Number, read_body_place),
+    ),
+    system(
+        "body_speed",
+        "speed {axis} of body {body}",
+        "How fast a body goes past this scene, in metres a second. Zero against it is what landing on it needs.",
+        "gauge",
+        &[AXIS, BODY],
+        reads(Returns::Number, read_body_speed),
+    ),
+    system(
+        "system_light",
+        "{what} at {actor}",
+        "Starlight on level ground under an actor, in watts a square metre, or the share of it that gets past moons and planets: 1 in the open, 0 in a whole eclipse or at night.",
+        "eclipse",
+        &[
+            VerbArg {
+                name: "what",
+                ty: ArgType::Choice(&["light", "share of the sun"]),
+                default: "light",
+            },
+            ACTOR,
+        ],
+        reads(Returns::Number, read_system_light),
+    ),
+    system(
+        "system_warmth",
+        "warmth at {actor}",
+        "Degrees Celsius at an actor's latitude, when the body it stands on has a climate. Empty without one.",
+        "thermometer",
+        &[ACTOR],
+        reads(Returns::Any, read_system_warmth),
+    ),
 ];
 
 /// The verb called `name`.
@@ -2789,6 +2954,119 @@ fn read_planet_pull(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> 
 
 fn read_planet_known(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
     on_planet(&args[0], |p, at| Evaluated::Bool(p.known(at)))
+}
+
+/// Asks the star system about the place of an actor.
+fn in_system<R>(
+    at: &Evaluated,
+    f: impl FnOnce(&crate::celestial::sense::SystemSense, [f32; 3]) -> R,
+) -> Result<R, String> {
+    let at = at.as_text();
+    sense::read(|s| match s.actors.get(&at) {
+        Some(actor) => Ok(f(&s.system, actor.position)),
+        None => Err(format!("\"{at}\" is no actor in this scene")),
+    })
+}
+
+fn read_system_number(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    sense::read(|s| {
+        let now = s.system.now.as_ref();
+        let pace = now.map(|n| &n.pace);
+        Ok(match args[0].as_text().as_str() {
+            "seconds" => Evaluated::Number(now.and_then(|n| n.epoch).map_or(0.0, |e| e.seconds())),
+            "speed" => Evaluated::Number(pace.map_or(0.0, |p| f64::from(p.speed))),
+            "speed reached" => Evaluated::Number(pace.map_or(0.0, |p| p.reached)),
+            "last event" => Evaluated::Text(pace.map_or(String::new(), |p| p.news.clone())),
+            "number of events" => Evaluated::Number(pace.map_or(0.0, |p| p.happened as f64)),
+            _ => Evaluated::Text(match pace {
+                _ if !s.system.trouble.is_empty() => s.system.trouble.clone(),
+                None => "off".into(),
+                Some(p) if !p.stopped.is_empty() => format!("stopped: {}", p.stopped),
+                Some(p) if p.paused => "paused".into(),
+                Some(_) => "going".into(),
+            }),
+        })
+    })
+}
+
+fn read_body_number(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    use crate::celestial::kernel::glam::DVec3;
+    let name = args[1].as_text();
+    Ok(sense::read(|s| {
+        let now = s.system.now.as_ref()?;
+        let body = now.named(&name)?;
+        let about = &body.about;
+        Some(match args[0].as_text().as_str() {
+            "mass" => about.mass,
+            "radius" => about.radius,
+            "power" => about.shine?[0],
+            "warmth" => {
+                let bands = (!about.warm.is_empty()).then_some(about.warm.len())?;
+                about.warm.iter().sum::<f64>() / bands as f64
+            }
+            what => {
+                let me = s.actors.get(me)?;
+                let here = DVec3::from_array(me.position.map(f64::from));
+                let way = s.system.seen(body)?.at - here;
+                if what == "distance" {
+                    way.length() - about.radius
+                } else {
+                    let mine = DVec3::from_array(me.velocity.map(f64::from));
+                    (mine - s.system.speed(body)?).dot(way.try_normalize()?)
+                }
+            }
+        })
+    })
+    .map_or(Evaluated::Text(String::new()), Evaluated::Number))
+}
+
+fn read_body_place(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    on_body(args, |s, body| s.seen(body).map(|f| f.at))
+}
+
+fn read_body_speed(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    on_body(args, |s, body| s.speed(body))
+}
+
+/// One number of three about a body that is there.
+fn on_body(
+    args: &[Evaluated],
+    f: impl FnOnce(
+        &crate::celestial::sense::SystemSense,
+        &crate::celestial::sense::Body,
+    ) -> Option<crate::celestial::kernel::glam::DVec3>,
+) -> Result<Evaluated, String> {
+    let (axis, name) = (args[0].as_text(), args[1].as_text());
+    let found = sense::read(|s| {
+        let now = s.system.now.clone()?;
+        f(&s.system, now.named(&name)?)
+    });
+    let v = found.ok_or_else(|| {
+        format!("There is no body {name} in the star system now: use a name from its panel")
+    })?;
+    Ok(Evaluated::Number(match axis.as_str() {
+        "y" => v.y,
+        "z" => v.z,
+        _ => v.x,
+    }))
+}
+
+fn read_system_light(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    let share = args[0].as_text() != "light";
+    in_system(&args[1], |s, at| {
+        let [light, clear] = s.light(at);
+        Evaluated::Number(match share {
+            true if clear > 0.0 => light / clear,
+            true => 0.0,
+            false => light,
+        })
+    })
+}
+
+fn read_system_warmth(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
+    in_system(&args[0], |s, at| {
+        (s.warmth(at)).map_or(Evaluated::Text(String::new()), Evaluated::Number)
+    })
 }
 
 fn machine_of<R>(

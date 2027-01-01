@@ -392,6 +392,14 @@ fn carry_scene_state(
             }
         }
     }
+    // Who flies on comes out where the other ground has them.
+    if let Some(over) = &engine.crossing {
+        for id in &keep {
+            if let Some(actor) = engine.spawned.get_mut(id) {
+                over.place(id, actor);
+            }
+        }
+    }
     // Survivors carry live pixels or metres: put them in the new scene's.
     let from = engine.project.active_scene().world.mode;
     let to = engine.project.scene(target).map_or(from, |s| s.world.mode);

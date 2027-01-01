@@ -233,6 +233,7 @@ pub(crate) fn create(state: &SharedState, app: &AppHandle, wish: Wish) -> Result
             planet.motion.along = (project.planets.len() as f64 * 0.17).fract();
             planet.motion.slant = 12.0;
         }
+        blockloom_core::celestial::take_in(project, &planet);
         project.planets.push(planet);
         let actor = if wish.add && room {
             Some(stand(project, &body, wish.at, stands)?)
@@ -295,6 +296,11 @@ pub(crate) fn remove(
             if in_scene(scene).any(|(_, p)| p.body == body) {
                 scenes.push(scene.name.clone());
             }
+        }
+        if (project.celestial.as_ref()).is_some_and(|s| s.body(&body).is_some()) {
+            return Err(format!(
+                "{name} is in the star system: take it out of there first"
+            ));
         }
         if let Some(moon) = project.planets.iter().find(|p| p.motion.around == body) {
             return Err(format!(

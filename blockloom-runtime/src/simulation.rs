@@ -530,6 +530,7 @@ mod tests {
     mod ordinary_curtain;
     mod planets;
     mod reactive_lifecycle;
+    mod systems;
     mod vr_player;
     mod vr_starter;
     mod worldgen;

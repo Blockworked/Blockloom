@@ -193,23 +193,59 @@ pub fn now(all: &dyn Moments, body: usize, way: DVec3, at: Fine) -> Option<[f64;
     let home = all.spot(body, at)?;
     let up = home.turn * way;
     let here = home.at.offset(up * home.radius)?;
+    at_place(all, &here, Some(up), Some(body), at)
+}
+
+/// The same for any place: level ground on a body, which ends its sky at the
+/// level line, or with no `up` whatever faces each star out in the open.
+pub fn at_place(
+    all: &dyn Moments,
+    here: &Place,
+    up: Option<DVec3>,
+    ground: Option<usize>,
+    at: Fine,
+) -> Option<[f64; 2]> {
     let mut sum = [0.0; 2];
     for star in 0..all.count() {
         let spot = all.spot(star, at)?;
-        let Some(shine) = spot.shine.filter(|_| star != body) else {
+        let Some(shine) = spot.shine.filter(|_| Some(star) != ground) else {
             continue;
         };
-        let disk = Disk::new(spot.at.from(&here, f64::MAX)?, shine.radius)?;
+        let disk = Disk::new(spot.at.from(here, f64::MAX)?, shine.radius)?;
         let all_of_it = flux(shine.power, disk.far);
-        let bare = seen(&disk, Some(up), &[]);
+        let bare = seen(&disk, up, &[]);
         if bare == 0.0 {
             continue;
         }
-        let covers = covers(all, &here, &[body, star], at)?;
-        sum[0] += all_of_it * seen(&disk, Some(up), &covers);
+        let covers = covers(all, here, &[ground.unwrap_or(star), star], at)?;
+        sum[0] += all_of_it * seen(&disk, up, &covers);
         sum[1] += all_of_it * bare;
     }
     Some(sum)
+}
+
+/// Everything at one moment and no other, for whoever only has that.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Still(pub Vec<Spot>);
+
+impl Moments for Still {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn spot(&self, body: usize, _: Fine) -> Option<Spot> {
+        self.0.get(body).copied()
+    }
+
+    fn fastest(&self, _: usize, _: usize, from: Fine, to: Fine) -> Option<f64> {
+        (from == to).then_some(0.0)
+    }
+
+    fn turns(&self, _: usize, from: Fine, to: Fine) -> Option<f64> {
+        (from == to).then_some(0.0)
+    }
+
+    fn bends(&self, _: Fine, _: Fine, _: &mut Vec<Fine>) {}
 }
 
 /// Everything else in the sky of a place, but for some.

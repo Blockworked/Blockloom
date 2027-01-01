@@ -2,7 +2,7 @@
 //! set about the one that is open, the tools that work on its ground in the
 //! scene view, and what the scene shows of it right now. Every change goes
 //! to the project at once, in one undo step.
-mod fields;
+pub(super) mod fields;
 
 use crate::{
     Editor, frame,

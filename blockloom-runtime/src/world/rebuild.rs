@@ -362,7 +362,22 @@ pub fn rebuild_world(
             )),
             None => Box::new(blockloom_core::physics::cook::NoCollisionData),
         };
-    crate::physics_install::install_with(&mut commands, &project, &engine.entities, &*collision);
+    if engine.spawned.is_empty() {
+        crate::physics_install::install_with(
+            &mut commands,
+            &project,
+            &engine.entities,
+            &*collision,
+        );
+    } else {
+        // Whoever came along from another scene has a body here too.
+        let mut whole = project.clone();
+        whole.actors.retain(|a| !keep.contains(&a.id));
+        let mut came: Vec<_> = engine.spawned.values().cloned().collect();
+        came.sort_by(|a, b| a.id.cmp(&b.id));
+        whole.actors.extend(came);
+        crate::physics_install::install_with(&mut commands, &whole, &engine.entities, &*collision);
+    }
     // The dimension's own effect system owns the physics pipeline, so gravity
     // is set the same way a `set gravity` block would set it.
     effects.0.push(Effect::SetGravity {

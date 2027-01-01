@@ -981,6 +981,13 @@ pub enum StoredSystems {
         scripts: Vec<crate::systems::GameSystem>,
         checkpoint: crate::checkpoint_room::Spec,
     },
+    /// Older readers know no such key here, and refuse the whole file.
+    WithCelestial {
+        scripts: Vec<crate::systems::GameSystem>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        simulation: Option<crate::simulation::Graph>,
+        celestial: Box<crate::celestial::System>,
+    },
 }
 
 // Dispatch by shape without buffering the whole graph before its node and port limits.
@@ -996,6 +1003,8 @@ impl<'de> Deserialize<'de> for StoredSystems {
             simulation: Option<crate::simulation::Graph>,
             #[serde(default, deserialize_with = "present")]
             checkpoint: Option<crate::checkpoint_room::Spec>,
+            #[serde(default, deserialize_with = "present")]
+            celestial: Option<crate::celestial::System>,
         }
 
         // Require a named object. Neither null nor a positional array may select permissions.
@@ -1035,7 +1044,21 @@ impl<'de> Deserialize<'de> for StoredSystems {
                     scripts,
                     simulation,
                     checkpoint,
+                    celestial,
                 } = Guarded::deserialize(value::MapAccessDeserializer::new(map))?;
+                if let Some(celestial) = celestial {
+                    if checkpoint.is_some() {
+                        return Err(serde::de::Error::custom(
+                            "Invalid systems: a checkpoint room can't hold a star system",
+                        ));
+                    }
+                    celestial.known().map_err(serde::de::Error::custom)?;
+                    return Ok(StoredSystems::WithCelestial {
+                        scripts,
+                        simulation,
+                        celestial: Box::new(celestial),
+                    });
+                }
                 match (simulation, checkpoint) {
                     (Some(simulation), None) => Ok(StoredSystems::WithSimulation {
                         scripts,
@@ -1046,7 +1069,7 @@ impl<'de> Deserialize<'de> for StoredSystems {
                         checkpoint,
                     }),
                     _ => Err(serde::de::Error::custom(
-                        "Invalid systems: choose one simulation graph or checkpoint room",
+                        "Invalid systems: choose one simulation graph, checkpoint room or star system",
                     )),
                 }
             }
@@ -1065,6 +1088,7 @@ type SavedParts = (
     Vec<crate::systems::GameSystem>,
     Option<crate::simulation::Graph>,
     Option<crate::checkpoint_room::Spec>,
+    Option<crate::celestial::System>,
 );
 
 impl StoredSystems {
@@ -1074,6 +1098,13 @@ impl StoredSystems {
             return Self::WithCheckpoint {
                 scripts,
                 checkpoint: checkpoint.clone(),
+            };
+        }
+        if let Some(celestial) = &project.celestial {
+            return Self::WithCelestial {
+                scripts,
+                simulation: project.simulation.clone(),
+                celestial: Box::new(celestial.clone()),
             };
         }
         match &project.simulation {
@@ -1091,17 +1122,27 @@ impl StoredSystems {
 
     fn split(self) -> Result<SavedParts, String> {
         match self {
-            Self::Scripts(scripts) => Ok((scripts, None, None)),
+            Self::Scripts(scripts) => Ok((scripts, None, None, None)),
             Self::WithCheckpoint {
                 scripts,
                 checkpoint,
-            } => Ok((scripts, None, Some(checkpoint))),
+            } => Ok((scripts, None, Some(checkpoint), None)),
+            Self::WithCelestial {
+                scripts,
+                simulation,
+                celestial,
+            } => {
+                if let Some(graph) = &simulation {
+                    graph.validate()?;
+                }
+                Ok((scripts, simulation, None, Some(*celestial)))
+            }
             Self::WithSimulation {
                 scripts,
                 simulation,
             } => {
                 simulation.validate()?;
-                Ok((scripts, Some(simulation), None))
+                Ok((scripts, Some(simulation), None, None))
             }
         }
     }
@@ -1471,6 +1512,9 @@ pub struct Project {
     /// The planets any scene can stand on, each once. Absent when written
     /// for a project without.
     pub planets: Vec<crate::planet::Planet>,
+    /// Has planets and stars move by their own gravity. None leaves planets
+    /// to go as their own Motion says. See [`crate::celestial`].
+    pub celestial: Option<crate::celestial::System>,
     pub simulation: Option<crate::simulation::Graph>,
     /// A native stopped room with isolated checkpoint copies.
     pub checkpoint: Option<crate::checkpoint_room::Spec>,
@@ -1529,6 +1573,11 @@ struct SceneSummary<'a> {
 impl Project {
     fn check_systems(&self) -> Result<(), String> {
         if self.checkpoint.is_some() {
+            if self.celestial.is_some() {
+                return Err(
+                    "Incompatible systems: a checkpoint room can't hold a star system".into(),
+                );
+            }
             if self.simulation.is_some() {
                 return Err(
                     "Incompatible systems: choose a checkpoint room or a simulation graph".into(),
@@ -1556,7 +1605,7 @@ impl Project {
             self.check_systems().map_err(serde::ser::Error::custom)?;
         }
         let active = self.active_scene_ref();
-        let mut s = serializer.serialize_struct("Project", 17)?;
+        let mut s = serializer.serialize_struct("Project", 18)?;
         s.serialize_field("id", &self.id)?;
         s.serialize_field("name", &self.name)?;
         s.serialize_field("icon", &self.icon)?;
@@ -1620,6 +1669,11 @@ impl Project {
             s.serialize_field("planets", &self.planets)?;
         }
         if stored.is_none()
+            && let Some(system) = &self.celestial
+        {
+            s.serialize_field("celestial", system)?;
+        }
+        if stored.is_none()
             && let Some(graph) = &self.simulation
         {
             s.serialize_field("simulation", graph)?;
@@ -1678,6 +1732,8 @@ impl<'de> Deserialize<'de> for Project {
             living: crate::living::LivingSpec,
             #[serde(default)]
             planets: Vec<crate::planet::Planet>,
+            #[serde(default)]
+            celestial: Option<crate::celestial::System>,
             #[serde(default, deserialize_with = "crate::simulation::saved")]
             simulation: Option<crate::simulation::Graph>,
             #[serde(default)]
@@ -1689,7 +1745,7 @@ impl<'de> Deserialize<'de> for Project {
             Err(serde::de::Error::custom(UNGUARDED_ROOM))
         }
         let de = ProjectDe::deserialize(deserializer)?;
-        let (systems, saved_graph, checkpoint) =
+        let (systems, saved_graph, checkpoint, saved_system) =
             de.systems.split().map_err(serde::de::Error::custom)?;
         if checkpoint.is_some() {
             check_room_ids(
@@ -1718,6 +1774,14 @@ impl<'de> Deserialize<'de> for Project {
             return Err(serde::de::Error::custom(
                 "Duplicate simulation: keep one graph",
             ));
+        }
+        if saved_system.is_some() && de.celestial.is_some() {
+            return Err(serde::de::Error::custom(
+                "Duplicate star system: keep one of them",
+            ));
+        }
+        if let Some(system) = &de.celestial {
+            system.known().map_err(serde::de::Error::custom)?;
         }
         let physics = de
             .physics
@@ -1766,6 +1830,7 @@ impl<'de> Deserialize<'de> for Project {
             systems,
             living: de.living,
             planets: de.planets,
+            celestial: saved_system.or(de.celestial),
             simulation: saved_graph.or(de.simulation),
             checkpoint,
             settings: de.settings.clone().unwrap_or_default(),
@@ -2046,6 +2111,7 @@ impl Project {
             systems: Vec::new(),
             living: Default::default(),
             planets: Vec::new(),
+            celestial: None,
             simulation: None,
             checkpoint: None,
             settings: crate::settings::GameSettings::starter(),
@@ -3306,7 +3372,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         .physics
         .into_project()
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let (systems, simulation, checkpoint) = file
+    let (systems, simulation, checkpoint, celestial) = file
         .systems
         .split()
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -3376,6 +3442,7 @@ pub fn read_project_dir(dir: &Path) -> Result<Project, String> {
         systems,
         living: file.living,
         planets: file.planets,
+        celestial,
         simulation,
         checkpoint,
         settings: file.settings.clone().unwrap_or_default(),
@@ -3604,8 +3671,10 @@ pub fn export_project(project: &Project, path: &Path) -> Result<(), String> {
     struct Export<'a>(&'a Project);
     impl Serialize for Export<'_> {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let stored = (self.0.simulation.is_some() || self.0.checkpoint.is_some())
-                .then(|| StoredSystems::for_project(self.0));
+            let stored = (self.0.simulation.is_some()
+                || self.0.checkpoint.is_some()
+                || self.0.celestial.is_some())
+            .then(|| StoredSystems::for_project(self.0));
             self.0.serialize_as(serializer, true, true, stored.as_ref())
         }
     }

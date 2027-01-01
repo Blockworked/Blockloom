@@ -74,6 +74,7 @@ mod review;
 pub(crate) mod screens;
 pub(crate) mod sfx;
 mod skill;
+pub(crate) mod systems;
 pub(crate) mod version_control;
 pub(crate) mod worldgen;
 

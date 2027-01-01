@@ -25,6 +25,7 @@ mod plugins;
 mod problems;
 mod profiler;
 mod project_settings;
+mod systems;
 mod workspace;
 use workspace::{Panels, Tab, Workspace};
 mod edits;
@@ -102,6 +103,7 @@ struct Editor {
     living: Option<Entity<living::LivingPanel>>,
     machines: Option<Entity<machines::MachinesPanel>>,
     planets: Option<Entity<planets::PlanetsPanel>>,
+    systems: Option<Entity<systems::SystemsPanel>>,
     captures: Option<Entity<captures::CapturesPanel>>,
     creatures: Option<Entity<creatures::CreaturesPanel>>,
     watching_metrics: bool,
@@ -251,6 +253,7 @@ impl Editor {
                             this.sync_living_run(cx);
                             this.sync_machines_run(cx);
                             this.sync_planets_run(cx);
+                            this.sync_systems_run(cx);
                             this.sync_creatures_run(cx);
                         }
                         match reply.panel {
@@ -273,6 +276,9 @@ impl Editor {
                             }
                             Some(backend::PanelReply::Planets(token, result)) => {
                                 this.planets_reply(token, result, cx);
+                            }
+                            Some(backend::PanelReply::Systems(token, result)) => {
+                                this.systems_reply(token, result, cx);
                             }
                             Some(backend::PanelReply::Machines(token, result)) => {
                                 this.machines_reply(token, result, cx);
@@ -409,6 +415,7 @@ impl Editor {
                             this.living = None;
                             this.machines = None;
                             this.planets = None;
+                            this.systems = None;
                             this.captures = None;
                             // A repaint of the kit goes on in a copy with the same creatures.
                             let variants = this
@@ -437,6 +444,7 @@ impl Editor {
                         this.sync_living(cx);
                         this.sync_machines(cx);
                         this.sync_planets(cx);
+                        this.sync_systems(cx);
                         this.sync_captures(cx);
                         this.sync_creatures(cx);
                         if check_project && this.problems.is_some() {
@@ -501,6 +509,7 @@ impl Editor {
             living: None,
             machines: None,
             planets: None,
+            systems: None,
             captures: None,
             creatures: None,
             watching_metrics: false,
@@ -1142,6 +1151,9 @@ impl Render for Editor {
             if let Some(planets) = &self.planets {
                 planets.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
+            if let Some(systems) = &self.systems {
+                systems.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
+            }
             if let Some(machines) = &self.machines {
                 machines.update(cx, |p, cx| p.set_kit(self.kit.clone(), cx));
             }
@@ -1297,12 +1309,14 @@ impl Render for Editor {
         self.show_living(cx);
         self.show_machines(cx);
         self.show_planets(cx);
+        self.show_systems(cx);
         self.show_captures(cx);
         self.show_creatures(cx);
         let watch = self.panel_visible_anywhere(&workspace::PanelId::Profiler)
             || self.panel_visible_anywhere(&workspace::PanelId::Living)
             || self.panel_visible_anywhere(&workspace::PanelId::Machines)
             || self.panel_visible_anywhere(&workspace::PanelId::Planets)
+            || self.panel_visible_anywhere(&workspace::PanelId::Systems)
             || self.panel_visible_anywhere(&workspace::PanelId::Creatures)
             || self.inspecting_blend();
         if self.watching_metrics != watch {

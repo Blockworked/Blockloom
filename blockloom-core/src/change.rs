@@ -423,6 +423,7 @@ pub fn header_of(p: &Project) -> Project {
         systems,
         living,
         planets,
+        celestial,
         simulation,
         checkpoint,
         settings,
@@ -446,6 +447,7 @@ pub fn header_of(p: &Project) -> Project {
         systems: systems.clone(),
         living: living.clone(),
         planets: planets.clone(),
+        celestial: celestial.clone(),
         simulation: simulation.clone(),
         checkpoint: checkpoint.clone(),
         settings: settings.clone(),
@@ -472,6 +474,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         systems,
         living,
         planets,
+        celestial,
         simulation,
         checkpoint,
         settings,
@@ -493,6 +496,7 @@ fn header_eq(a: &Project, b: &Project) -> bool {
         && *systems == b.systems
         && *living == b.living
         && *planets == b.planets
+        && *celestial == b.celestial
         && *simulation == b.simulation
         && *checkpoint == b.checkpoint
         && *settings == b.settings

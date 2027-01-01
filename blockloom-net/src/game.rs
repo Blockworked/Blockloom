@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// Both sides must have the same one to connect. Raise it whenever a build before the
 /// change couldn't read what one after it sends, or the other way around. That includes
 /// the JSON inside, such as the actor roster: the project's hash doesn't cover it.
-pub const SCHEMA: u32 = 15;
+pub const SCHEMA: u32 = 16;
 /// Integrated games reserve seat 0. Dedicated hosts assign it to a guest.
 pub const MAX_SEAT: u8 = 16;
 /// Actions one input frame may carry, and how long each name may be.
@@ -169,7 +169,7 @@ pub const MAX_HEADSET: usize = 160;
 /// Bytes the list of what players hold may take.
 pub const MAX_HELD: usize = 32 * 1024;
 /// Bytes that say where the planets are may take.
-pub const MAX_SKY: usize = 4 * 1024;
+pub const MAX_SKY: usize = 32 * 1024;
 
 /// One host tick of the players' headsets, by seat, opaque here. It goes
 /// with the motion, so a missing one costs only its tick.

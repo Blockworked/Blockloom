@@ -35,6 +35,11 @@ pub struct System {
     /// Places on the ground whose light is measured.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub posts: Vec<Post>,
+    /// Goes on next time from where it was.
+    pub saves: bool,
+    /// The living world's own clock goes by this system's time, one beat
+    /// after another, when it has regions here.
+    pub calendar: bool,
     /// Regions of the living world that hear of it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<Region>,
@@ -55,6 +60,8 @@ impl Default for System {
             brightness: 1.0,
             bodies: Vec::new(),
             posts: Vec::new(),
+            saves: true,
+            calendar: true,
             regions: Vec::new(),
         }
     }
@@ -333,11 +340,12 @@ pub struct Region {
     pub region: String,
     /// The post whose light and climate it has.
     pub post: String,
-    /// Kilojoules of light a square metre got in the beat.
+    /// Joules of light a square metre got in the beat.
     pub light: String,
     /// Hundredths of a degree Celsius.
     pub warmth: String,
-    /// Share of the beat without sun though it was up, in thousandths.
+    /// Share of the light that something before the star kept off, in
+    /// thousandths.
     pub shade: String,
 }
 
@@ -354,6 +362,17 @@ impl System {
     pub fn new_id(&mut self, kind: &str) -> String {
         self.made += 1;
         format!("{kind}-{}", self.made)
+    }
+
+    /// Whether this build knows the format it is written in.
+    pub fn known(&self) -> Result<(), String> {
+        if self.format == FORMAT {
+            return Ok(());
+        }
+        Err(format!(
+            "This star system is of format {} and this Blockloom knows {FORMAT}: open it with the version that saved it",
+            self.format
+        ))
     }
 
     /// Reads a file, telling a newer format from a broken file.

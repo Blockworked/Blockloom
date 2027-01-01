@@ -25,7 +25,7 @@ impl Page {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Text,
     /// A number and what it counts, shown times `scale`.
     Number {
@@ -39,7 +39,7 @@ pub(super) enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Field {
+pub(crate) struct Field {
     pub at: &'static str,
     pub label: &'static str,
     pub kind: Kind,
@@ -320,7 +320,7 @@ fn linear(v: f64) -> f64 {
 }
 
 /// A number as somebody would write it.
-fn short(v: f64) -> String {
+pub(crate) fn short(v: f64) -> String {
     let places = if v.abs() >= 100.0 { 1 } else { 4 };
     let text = format!("{v:.places$}");
     let text = if text.contains('.') {
@@ -332,7 +332,7 @@ fn short(v: f64) -> String {
 }
 
 /// What a field's value looks like in its box.
-pub(super) fn show(kind: Kind, value: &Value) -> String {
+pub(crate) fn show(kind: Kind, value: &Value) -> String {
     match kind {
         Kind::Text | Kind::Choice(_) => value.as_str().unwrap_or_default().into(),
         Kind::Number { scale, .. } => short(value.as_f64().unwrap_or_default() * scale),
@@ -348,7 +348,7 @@ pub(super) fn show(kind: Kind, value: &Value) -> String {
 }
 
 /// And back to what the document holds.
-pub(super) fn read(field: &Field, text: &str) -> Result<Value, String> {
+pub(crate) fn read(field: &Field, text: &str) -> Result<Value, String> {
     let text = text.trim();
     match field.kind {
         Kind::Text | Kind::Choice(_) => Ok(json!(text)),

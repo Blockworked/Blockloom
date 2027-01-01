@@ -42,6 +42,7 @@ impl Problem {
             "worldgen" => "World generation",
             "machines" => "Machines",
             "planets" => "Planets",
+            "star system" => "Star system",
             "captures" => "Captures",
             "creatures" => "Creatures",
             "scripts" => "Script",

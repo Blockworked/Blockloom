@@ -5,8 +5,21 @@
 
 import blockloom::planet::{
     PlanetBody, Stretch, then, in_ball, sun_at, sky_at, clear_air, cloud_at, phases, turned, PI,
+    to_star, lit_share, hides,
 };
 import blockloom::hash::{hash_cell3, hash21};
+
+// A body of a star system that has no ground here: the star itself, and
+// whatever else goes round. `air::Ball`, field for field.
+struct Ball {
+    // Its middle in the world and its radius.
+    at: vec4<f32>,
+    // What it shines by itself, a part of a disk, and 1 for a star.
+    glow: vec4<f32>,
+    // The light that falls on it, and its color.
+    light: vec4<f32>,
+    color: vec4<f32>,
+}
 
 // `air::AirView`, field for field.
 struct AirView {
@@ -17,7 +30,7 @@ struct AirView {
     // Pixels across and down, and one over them.
     size: vec4<f32>,
     // How many bodies, steps through air, steps through clouds, 1 with a
-    // sky of its own.
+    // sky of its own and 2 with a star system's.
     count: vec4<u32>,
     // The bodies, nearest first.
     order: vec4<u32>,
@@ -26,6 +39,13 @@ struct AirView {
     sun: vec4<f32>,
     light: vec4<f32>,
     bodies: array<PlanetBody, 4>,
+    // From the world's axes to those of the stars behind everything.
+    turn: vec4<f32>,
+    // The star in the world and its radius.
+    star: vec4<f32>,
+    // How many balls, farthest first, and the light here against the scene's.
+    more: vec4<f32>,
+    balls: array<Ball, 32>,
 }
 
 @group(0) @binding(0) var<uniform> air: AirView;
@@ -76,7 +96,7 @@ fn through_clouds(body: PlanetBody, eye: vec3<f32>, way: vec3<f32>, from_: f32, 
     // A ray along the edge of the world goes a long way through them.
     let layer = body.clouds.y - body.clouds.x;
     let steps = i32(f32(count) * clamp((to - from_) / (layer * 3.0), 1.0, 3.0));
-    let sun = body.sun.xyz;
+    let sun = to_star(body, eye + way * from_);
     let along = dot(way, sun);
     // Mostly forward, a little back, and the rest every way.
     let fore = phases(body, along).y;
@@ -94,8 +114,9 @@ fn through_clouds(body: PlanetBody, eye: vec3<f32>, way: vec3<f32>, from_: f32, 
         }
         let r = length(at);
         let up = dot(at, sun) / r;
-        let lit = sun_at(body, tables, even, r - body.middle.w, up);
-        let sky = sky_at(body, tables, even, up) + body.light.w;
+        let left = lit_share(body, at);
+        let lit = sun_at(body, tables, even, r - body.middle.w, up) * left;
+        let sky = sky_at(body, tables, even, up) * left + body.light.w;
         // What lies between here and the sun, from two looks that way.
         let near = cloud_at(body, noise, wrap, at + sun * thick * 0.18, false, level);
         let over = cloud_at(body, noise, wrap, at + sun * thick * 0.5, false, level);
@@ -172,11 +193,31 @@ fn under_water(body: PlanetBody, eye: vec3<f32>, way: vec3<f32>, far: f32) -> St
     let end = min(in_ball(eye, way, body.sea.x).y, far);
     let clear = body.sea.y * 3.0;
     let keep = exp(-end / vec3<f32>(clear * 0.45, clear, clear * 1.2));
-    let high = dot(normalize(eye), body.sun.xyz);
+    let high = dot(normalize(eye), to_star(body, eye));
     let deep = body.sea.x - length(eye);
     let light = (sun_at(body, tables, even, 0.0, high) * saturate(high) + sky_at(body, tables, even, high))
-        * exp(-deep / (clear * 2.0));
+        * exp(-deep / (clear * 2.0)) * lit_share(body, eye);
     return Stretch(mix(body.shallow.rgb, body.deep.rgb, 0.35) / PI * light * (1.0 - keep), keep);
+}
+
+// How a ball looks where a ray meets it.
+fn ball_color(which: i32, at: vec3<f32>) -> vec3<f32> {
+    let ball = air.balls[which];
+    if ball.glow.a > 0.5 {
+        return ball.glow.rgb;
+    }
+    let out = normalize(at - ball.at.xyz);
+    var share = 1.0;
+    for (var k = 0u; k < air.count.x; k++) {
+        share -= hides(air.star, air.bodies[k].middle, at);
+    }
+    for (var k = 0; k < i32(air.more.x); k++) {
+        if k != which && air.balls[k].glow.a < 0.5 {
+            share -= hides(air.star, air.balls[k].at, at);
+        }
+    }
+    let falls = saturate(dot(out, normalize(air.star.xyz - at))) * max(share, 0.0);
+    return ball.color.rgb / PI * ball.light.rgb * falls;
 }
 
 @fragment
@@ -198,6 +239,53 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         far = length(hit.xyz / hit.w);
     }
     let jitter = mix(0.3, 0.7, grain(position.xy));
+    // A planet whose ground hasn't come yet still hides what is behind it.
+    var wall = far;
+    for (var k = 0u; k < air.count.x; k++) {
+        let body = air.bodies[air.order[k]];
+        let ball = in_ball(eye - body.middle.xyz, way, body.middle.w * 0.97);
+        if ball.y > ball.x && ball.x > 0.0 {
+            wall = min(wall, ball.x);
+        }
+    }
+    var behind = scene.rgb;
+    // Bodies without ground, each over the one behind it.
+    var glow = vec3<f32>(0.0);
+    var open = 1.0;
+    for (var k = 0; k < i32(air.more.x); k++) {
+        let ball = air.balls[k];
+        let there = ball.at.xyz - eye;
+        let close = dot(there, way);
+        let away = length(there);
+        if close <= 0.0 || close - ball.at.w >= wall {
+            continue;
+        }
+        let off = length(way - there / away);
+        let half = ball.at.w / away;
+        if ball.glow.a > 0.5 && nothing && wall >= FAR {
+            glow += ball.glow.rgb * exp(-max(off - half, 0.0) / (half * 2.2)) * 0.0022;
+        }
+        // One that is smaller than a pixel dims instead of blinking.
+        let drawn = max(half, wide * 0.5);
+        let cover = (1.0 - smoothstep(drawn - wide * 0.5, drawn + wide * 0.5, off))
+            * (half * half) / (drawn * drawn);
+        if cover <= 0.0 {
+            continue;
+        }
+        let reach = length(there - way * close);
+        let t = close - sqrt(max((ball.at.w - reach) * (ball.at.w + reach), 0.0));
+        if t >= wall {
+            continue;
+        }
+        behind = mix(behind, ball_color(k, eye + way * t) * air.eye.w, cover);
+        open *= 1.0 - cover;
+        if ball.glow.a < 0.5 {
+            glow *= 1.0 - cover;
+        }
+        if cover > 0.5 {
+            far = min(far, t);
+        }
+    }
 
     var all = Stretch(vec3<f32>(0.0), vec3<f32>(1.0));
     for (var k = 0u; k < air.count.x; k++) {
@@ -208,28 +296,28 @@ fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         if reach > max(body.air.x, body.clouds.y) {
             continue;
         }
-        all = then(all, under_water(body, from_middle, way, far));
-        all = then(all, shells(body, from_middle, way, far, jitter));
-    }
-    var behind = scene.rgb;
-    if nothing && air.count.w == 1u {
-        var hidden = false;
-        // A planet whose ground hasn't come yet is still in front of stars.
-        for (var k = 0u; k < air.count.x; k++) {
-            let body = air.bodies[air.order[k]];
-            let ball = in_ball(eye - body.middle.xyz, way, body.middle.w * 0.97);
-            hidden = hidden || (ball.y > ball.x && ball.y > 0.0 && ball.x > 0.0);
+        var some = then(under_water(body, from_middle, way, far), shells(body, from_middle, way, far, jitter));
+        if air.count.w == 2u {
+            // Each at its own distance from the star.
+            some.light *= body.light.rgb / max(air.light.rgb, vec3<f32>(1e-9));
         }
-        if !hidden {
-            let off = length(way - air.sun.xyz);
-            let disk = 1.0 - smoothstep(air.sun.w - wide, air.sun.w + wide, off);
-            let glow = exp(-off / (air.sun.w * 2.2)) * 0.0022;
-            let solid = PI * air.sun.w * air.sun.w;
-            behind += air.light.rgb / solid * (disk + glow) * air.eye.w;
+        all = then(all, some);
+    }
+    if nothing && air.count.w > 0u {
+        if wall >= FAR {
+            if air.count.w == 1u {
+                let off = length(way - air.sun.xyz);
+                let disk = 1.0 - smoothstep(air.sun.w - wide, air.sun.w + wide, off);
+                let glow = exp(-off / (air.sun.w * 2.2)) * 0.0022;
+                let solid = PI * air.sun.w * air.sun.w;
+                behind += air.light.rgb / solid * (disk + glow) * air.eye.w;
+            } else {
+                behind += glow * air.eye.w;
+            }
             // The picture keeps one exposure, so the day has to put the stars
             // out the way an eye that got used to it would.
-            let day = dot(all.light, vec3<f32>(0.33)) * 1500.0;
-            behind += stars(way, wide) * air.light.a * air.eye.w / (1.0 + day * day);
+            let day = dot(all.light, vec3<f32>(0.33)) * 1500.0 * air.more.y;
+            behind += open * stars(turned(air.turn, way), wide) * air.light.a * air.eye.w / (1.0 + day * day);
         }
     }
     let strength = air.light.rgb * air.eye.w;

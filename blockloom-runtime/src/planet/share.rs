@@ -41,6 +41,7 @@ pub(crate) fn sky(planets: &Planets) -> Vec<u8> {
     }
     // Better nobody knows than half of it.
     told.sky = Some(Err("there are too many bodies to send".into()));
+    told.system = None;
     write(&told)
 }
 
@@ -127,6 +128,8 @@ mod tests {
         let sky = Told {
             epoch: Epoch::new(5, 60),
             sky: None,
+            system: None,
+            report: None,
             news: Vec::new(),
         };
         let mut state = Snapshot {

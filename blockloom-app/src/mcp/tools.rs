@@ -306,6 +306,12 @@ fn get_studio_state(backend: &Backend, settings: &Settings) -> Result<Value, Str
         "planets": project.planets.iter().map(|p| json!({
             "body": p.body, "name": p.name, "radius": p.radius,
         })).collect::<Vec<_>>(),
+        "star_system": project.celestial.as_ref().map(|s| json!({
+            "on": s.on,
+            "bodies": s.bodies.iter().map(|b| json!({
+                "id": b.id, "name": b.name, "star": b.star.is_some(),
+            })).collect::<Vec<_>>(),
+        })),
         "actor_count": project.scenes.iter().map(|scene| scene.actors.len()).sum::<usize>(),
         "active_actor_count": project.actors.len(),
         "can_undo": s.can_undo(),
@@ -827,6 +833,15 @@ const EDIT_COMMANDS: &[&str] = &[
     "stroke-planet",
     "export-planet",
     "import-planet",
+    "create-star-system",
+    "remove-star-system",
+    "change-star-system",
+    "check-star-system",
+    "preview-star-system",
+    "watch-star-system",
+    "ask-star-system",
+    "export-star-system",
+    "import-star-system",
     "create-creature-family",
     "edit-creature-family",
     "remove-creature-family",

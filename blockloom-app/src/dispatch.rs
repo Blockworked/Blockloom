@@ -1142,6 +1142,35 @@ impl Backend {
                 &arg::<String>(&args, "path")?,
                 arg(&args, "replace").unwrap_or_default(),
             )?),
+            "create_star_system" => to_json(commands::systems::create(state, app)?),
+            "remove_star_system" => to_json(commands::systems::remove(state, app)?),
+            "change_star_system" => to_json(commands::systems::alter(
+                state,
+                app,
+                arg(&args, "changes")?,
+                // All digits, so a shell may send it as a number.
+                match args.get("digest") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(of)) => Some(of.clone()),
+                    Some(other) => Some(other.to_string()),
+                },
+            )?),
+            "check_star_system" => to_json(commands::systems::look(state)?),
+            "preview_star_system" => to_json(commands::systems::preview(state, whole(&args)?)?),
+            "watch_star_system" => {
+                to_json(commands::systems::watch_system(state, app, whole(&args)?)?)
+            }
+            "ask_star_system" => to_json(commands::systems::ask(state, arg(&args, "ask")?)?),
+            "export_star_system" => to_json(commands::systems::export(
+                state,
+                &arg::<String>(&args, "path")?,
+            )?),
+            "import_star_system" => to_json(commands::systems::import(
+                state,
+                app,
+                &arg::<String>(&args, "path")?,
+                arg(&args, "replace").unwrap_or_default(),
+            )?),
             "create_creature_family" => to_json(commands::creatures::create_family(
                 state,
                 app,

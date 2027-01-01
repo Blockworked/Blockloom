@@ -115,12 +115,12 @@ else. It adds the pull of each `Here` planet from the law in its document
 `planet/weight.rs` applies it once in each step and switches the physics
 scene's own gravity off meanwhile. A mover doesn't send a pull, and must not
 add one: what a solver uses to move bodies is between it and its bodies. A
-solver that wants walkers to feel a real field sets the law's numbers in the
-document, `surface = GM / r²` with `Falling`.
+star system gives the law's numbers by mass, `surface = GM / r²` with
+`Falling`, in place of those in the document.
 
-Fictitious forces of a turning ground are left out on purpose. At the sizes a
-scene has they are either too small to notice or a surprise, and a solver that
-wants them has `spin` and `velocity_of` to work them out from.
+A walker never feels the turning of its ground. Loose bodies do in a star
+system, together with what the other bodies do to them, and only there
+(`Planets::adrift`, see [Star systems](celestial.md)).
 
 ## What a solver has to do
 
@@ -135,9 +135,6 @@ LAN message of its own.
 
 ## Left open
 
-- Lights come from one star at the origin. A mover can't move it yet.
 - Light takes no time here. The relativity work (study 528) needs the time
   light left, not the time it arrives: ask the mover for that epoch on its
   side and draw from it. `Sky` itself stays at one time.
-- A scene stays on the planet it began on. Handing a body over to another
-  planet's frame on the way there is part of flight and isn't here.

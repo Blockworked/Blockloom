@@ -1041,6 +1041,7 @@ impl Editor {
             ("editor.living", PanelId::Living, "Living world", "sprout"),
             ("editor.machines", PanelId::Machines, "Machines", "cog"),
             ("editor.planets", PanelId::Planets, "Planets", "globe"),
+            ("editor.systems", PanelId::Systems, "Star system", "orbit"),
             ("editor.captures", PanelId::Captures, "Captures", "camera"),
             ("editor.creatures", PanelId::Creatures, "Creatures", "dna"),
         ] {

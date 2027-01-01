@@ -503,6 +503,7 @@ fn check_project(project: &Project) -> Result<(), Issue> {
         || !project.systems.is_empty()
         || project.living != Default::default()
         || !project.planets.is_empty()
+        || project.celestial.is_some()
         || project.multiplayer != Default::default()
         || project.workbench != Default::default()
         || !project.global_lists.is_empty()

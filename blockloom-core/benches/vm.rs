@@ -122,6 +122,7 @@ fn project(actor: impl Fn(usize) -> Actor) -> Project {
         localization: Default::default(),
         living: Default::default(),
         planets: Default::default(),
+        celestial: None,
         simulation: None,
         checkpoint: None,
         systems: Vec::new(),

@@ -31,8 +31,9 @@ use std::time::{Duration, Instant};
 struct Script {
     size: [u32; 2],
     fps: f64,
-    /// Every frame is kept, for a film.
+    /// Every frame is kept, for a film, or one in so many.
     film: bool,
+    every: usize,
     /// The actor that walks.
     player: String,
     steps: Vec<Step>,
@@ -44,6 +45,7 @@ impl Default for Script {
             size: [1280, 720],
             fps: 30.0,
             film: false,
+            every: 1,
             player: "Player".into(),
             steps: Vec::new(),
         }
@@ -66,6 +68,12 @@ struct Step {
     /// 1 pulls the view out to the whole planet, 0 brings it back.
     view: Option<f32>,
     over: Option<f32>,
+    /// Keys held down all the while, as blocks name them.
+    keys: Vec<String>,
+    /// Ends the step early: in this scene, or with the player under so many
+    /// metres over the ground and slower than a walk.
+    until_scene: String,
+    until_low: Option<f64>,
     /// Blocks to run: a name and its slots.
     blocks: Vec<(String, Vec<serde_json::Value>)>,
     /// Turns the player's camera, degrees.
@@ -88,9 +96,11 @@ struct Shown {
     gravity: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Eye {
+    /// Looks at a body of the star system, by name.
+    look_body: String,
     /// Latitude and longitude, and metres over the ground there.
     at: [f64; 2],
     up: f64,
@@ -102,6 +112,7 @@ struct Eye {
 impl Default for Eye {
     fn default() -> Self {
         Self {
+            look_body: String::new(),
             at: [0.0; 2],
             up: 2.0,
             look: None,
@@ -111,7 +122,7 @@ impl Default for Eye {
 }
 
 impl Eye {
-    fn pose(&self, live: &Live) -> Transform {
+    fn pose(&self, planets: &Planets, live: &Live) -> Transform {
         let radius = live.ground.radius();
         let spot = |at: [f64; 2], up: f64| {
             let way = from_lat_lon(at);
@@ -119,8 +130,13 @@ impl Eye {
         };
         let from = spot(self.at, self.up);
         let to = (self.look).map_or(live.frame.at.as_vec3(), |at| spot(at, self.look_up));
+        let body = (planets.system.as_ref())
+            .and_then(|now| now.named(&self.look_body))
+            .and_then(|b| planets.seen_body(&b.about.id));
+        let aimed = body.is_some() || self.look.is_some();
+        let to = body.map_or(to, |b| b.at.as_vec3());
         let out = (from - live.frame.at.as_vec3()).normalize();
-        let up = if self.look.is_some() && out.dot((to - from).normalize()).abs() < 0.995 {
+        let up = if aimed && out.dot((to - from).normalize()).abs() < 0.995 {
             out
         } else {
             (live.frame.turn * bevy::math::DVec3::Y).as_vec3()
@@ -146,6 +162,13 @@ struct Frame<'a> {
     player: f64,
     at: [f64; 2],
     grounded: bool,
+    scene: &'a str,
+    /// The player's speed along the ground's own axes.
+    speed: f32,
+    /// What the star system says here: its seconds, its revision, the light
+    /// and the light without anything before the star.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<(f64, u64, [f64; 2])>,
     picture: super::draw::Stats,
     settled: bool,
     support: super::solid::Stats,
@@ -266,6 +289,7 @@ fn play(game: &str, steps: &Path, out: &Path) -> Result<(), String> {
         waited: 0,
     })
     .add_systems(First, step)
+    .add_systems(PreUpdate, hold.after(bevy::input::InputSystems))
     .add_systems(FixedUpdate, walk.before(crate::simulation::SimStep::Common))
     .add_systems(
         Update,
@@ -336,6 +360,22 @@ fn aim(
     }
 }
 
+fn hold(run: Res<Run>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    let step = run.script.steps.get(run.at).filter(|_| run.began);
+    let wanted: Vec<KeyCode> = (step.iter())
+        .flat_map(|s| &s.keys)
+        .filter_map(|k| crate::world::key_code(k))
+        .collect();
+    for key in keys.get_pressed().copied().collect::<Vec<_>>() {
+        if !wanted.contains(&key) {
+            keys.release(key);
+        }
+    }
+    for key in wanted {
+        keys.press(key);
+    }
+}
+
 /// Goes on to the next step when this one is over.
 #[allow(clippy::too_many_arguments)]
 fn step(
@@ -347,6 +387,7 @@ fn step(
     mut outlook: ResMut<Outlook>,
     mut overlay: ResMut<Overlay>,
     mut rigs: Query<&mut CameraRig>,
+    bodies: Query<(&PhysicsPose, Option<&bevy_rapier3d::prelude::Velocity>)>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let run = &mut *run;
@@ -432,7 +473,18 @@ fn step(
         return;
     }
     run.gone += dt;
-    if run.gone >= step.seconds {
+    let scene = &engine.project.active_scene().name;
+    let low = step.until_low.is_some_and(|low| {
+        let id = player(&engine, &run.script.player);
+        let found = engine.entities.get(&id).and_then(|e| bodies.get(*e).ok());
+        found.is_some_and(|(pose, speed)| {
+            let over = planets
+                .nearest(pose.0.translation)
+                .map_or(f64::MAX, |n| n.1);
+            over < low && speed.is_none_or(|v| v.linear.length() < 1.0)
+        })
+    });
+    if run.gone >= step.seconds || low || step.until_scene == *scene {
         // The picture comes a frame or two after it is asked for, so the
         // eye stays where it is until then. It has to rest first too, or
         // its glide smears what is far off.
@@ -455,6 +507,8 @@ fn player(engine: &Engine, name: &str) -> String {
         .project
         .actors
         .iter()
+        // Whoever came along from another scene, too.
+        .chain(engine.spawned.values())
         .find(|a| a.name == name || a.id == name))
     .map_or_else(|| name.to_string(), |a| a.id.clone())
 }
@@ -494,8 +548,10 @@ fn eyes(
         return;
     };
     if let Some(eye) = &step.eye {
-        let goal = eye.pose(live);
-        let t = if step.seconds > 0.0 && run.from.is_some() {
+        let goal = eye.pose(&planets, live);
+        // A body is followed, not glided to.
+        let glides = eye.look_body.is_empty() && step.seconds > 0.0;
+        let t = if glides && run.from.is_some() {
             (run.gone / step.seconds).clamp(0.0, 1.0)
         } else {
             1.0
@@ -508,7 +564,7 @@ fn eyes(
         *at = eye;
     }
     if let (Some(eye), Ok(mut at)) = (&step.other, other.single_mut()) {
-        *at = eye.pose(live);
+        *at = eye.pose(&planets, live);
     }
 }
 
@@ -521,6 +577,7 @@ fn shoot(
     solid: Res<Solid>,
     engine: NonSend<Engine>,
     poses: Query<&PhysicsPose>,
+    speeds: Query<&bevy_rapier3d::prelude::Velocity>,
     cameras: Query<&Transform, With<WorldCamera>>,
     mut shot: Local<usize>,
 ) {
@@ -547,6 +604,15 @@ fn shoot(
             blockloom_core::planet::kernel::sphere::lat_lon(live.local(p).normalize())
         }),
         grounded: motor::state_of(&id).is_some_and(|s| s.grounded),
+        scene: &engine.project.active_scene().name,
+        speed: (engine.entities.get(&id))
+            .and_then(|e| speeds.get(*e).ok())
+            .map_or(0.0, |v| v.linear.length()),
+        system: planets.system.as_ref().zip(here).map(|(now, here)| {
+            let light = blockloom_core::sense::read(|s| s.system.light(here.to_array()));
+            let seconds = now.epoch.map_or(0.0, |e| e.seconds());
+            (seconds, now.generation, light)
+        }),
         picture: sheet.map(|s| s.stats).unwrap_or_default(),
         settled: drawn.sheets.values().all(|s| s.settled()),
         support: solid.stats,
@@ -568,7 +634,7 @@ fn shoot(
                 .observe(save_to_disk(path));
         }
     };
-    if run.script.film {
+    if run.script.film && run.frame.is_multiple_of(run.script.every.max(1)) {
         keep(&mut commands, format!("film-{:05}", run.frame));
     }
     if run.pictures > *shot {
