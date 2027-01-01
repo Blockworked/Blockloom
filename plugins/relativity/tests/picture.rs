@@ -412,6 +412,48 @@ fn what_is_seen_is_as_old_and_as_shifted_as_its_light() {
     }
 }
 
+/// Falling in where something fell before, at most its old light is there.
+#[test]
+#[ignore = "needs a GPU or lavapipe"]
+fn what_went_in_is_not_left_behind_at_the_edge() {
+    let mut gpu = Gpu::open();
+    let scene = Scene::hole()
+        .ship([60.0, 0.0, 0.0], json!({}))
+        .place("Probe", [40.0, 0.0, 0.5], json!({"moves": "falls"}))
+        .add(
+            "can",
+            "sight",
+            [40.0, 0.0, 0.5],
+            json!({"on": "probe", "wide": 3, "high": 3, "deep": 3}),
+        );
+    let mut flight = Flight::new(&scene);
+    flight.act(Act::Coast);
+    flight.until(30.0, |f| f.voyage.state.over.is_some());
+    let state = &flight.voyage.state;
+    let (ship, probe) = (state.ship.unwrap(), state.falls[0].unwrap());
+    let since = state.t - probe.t;
+    assert!(since > 0.5, "{since}");
+    for way in [-1.0, 1.0] {
+        let eye = Eye {
+            x: ship.x * 1.001,
+            p: ship.p,
+            forward: v3(way, 0.0, 0.0),
+            up: v3(0.0, 1.0, 0.0),
+            fov: 120.0,
+            width: 64,
+            height: 64,
+        };
+        let hits = gpu.ask(&flight, &eye, Answer::WayAndHit);
+        let times = gpu.ask(&flight, &eye, Answer::ShiftAndTime);
+        let ages: Vec<f64> = (hits.iter().zip(&times))
+            .filter(|(hit, _)| hit[1] >= 2.0)
+            .map(|(_, time)| f64::from(time[1]) * 12.0 / 25.0)
+            .collect();
+        println!("{way}: {} pixels of it, {since:.2} s after", ages.len());
+        assert!(ages.iter().all(|age| *age > since - 0.1), "{ages:?}");
+    }
+}
+
 #[test]
 #[ignore = "needs a GPU or lavapipe"]
 fn flat_space_is_plain_sight_late_and_aberrated() {

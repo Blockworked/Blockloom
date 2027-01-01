@@ -285,6 +285,14 @@ fn hoop(a: vec3<f32>, b: vec3<f32>, half: vec3<f32>, axis: u32) -> vec4<f32> {
 fn meet(place: u32, source: vec3<f32>, way: vec3<f32>, long: f32, ago: f32, time: f32, when: f32, best: Hit) -> Hit {
     var out = best;
     let base = PLACES + place * PLACE_ROWS;
+    let ends = scene[base + 3u];
+    if scene[base].w == 2.0 {
+        // One that went in is nowhere out here any more.
+        let last = scene[u32(ends.z) + 2u * u32(ends.w) - 2u].w;
+        if last < -1e-4 && -when > last {
+            return out;
+        }
+    }
     let at = centre(place, when);
     // Where the path is next to the place, both going.
     var a = source - at.x - at.v * (when - ago);
