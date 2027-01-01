@@ -158,6 +158,8 @@ pub struct InstanceTable {
     records: Vec<InstanceRecord>,
     free: Vec<u32>,
     owners: HashMap<Entity, u32>,
+    /// Slots that many entities read, by what they hold. Nobody owns one.
+    shared: HashMap<[u32; 12], u32>,
     buffer: Option<Handle<ShaderBuffer>>,
     uploaded: usize,
     dirty: bool,
@@ -171,6 +173,7 @@ impl Default for InstanceTable {
             records: vec![InstanceRecord::IDENTITY],
             free: Vec::new(),
             owners: HashMap::new(),
+            shared: HashMap::new(),
             buffer: None,
             uploaded: 0,
             dirty: true,
@@ -198,6 +201,21 @@ impl InstanceTable {
             }
         };
         self.set(slot, record);
+        slot
+    }
+
+    /// A slot for everything that wears this same record, kept for good: for
+    /// things that come and go by the thousand in a few shades.
+    pub fn share(&mut self, record: InstanceRecord) -> u32 {
+        let key = bytemuck::cast(record);
+        if let Some(slot) = self.shared.get(&key) {
+            return *slot;
+        }
+        self.records.push(record);
+        let slot = (self.records.len() - 1) as u32;
+        self.shared.insert(key, slot);
+        self.dirty = true;
+        self.version += 1;
         slot
     }
 
@@ -267,6 +285,30 @@ pub fn attach_instanced(
     base: Option<StandardMaterial>,
     record: InstanceRecord,
 ) {
+    attach(world, entity, key, base, |table| {
+        table.assign(entity, record)
+    });
+}
+
+/// [`attach_instanced`] with a slot shared by all that wear `record`. Such an
+/// entity can't be recolored on its own.
+pub fn attach_shared(
+    world: &mut World,
+    entity: Entity,
+    key: String,
+    base: Option<StandardMaterial>,
+    record: InstanceRecord,
+) {
+    attach(world, entity, key, base, |table| table.share(record));
+}
+
+fn attach(
+    world: &mut World,
+    entity: Entity,
+    key: String,
+    base: Option<StandardMaterial>,
+    slot: impl FnOnce(&mut InstanceTable) -> u32,
+) {
     if world.get_entity(entity).is_err() {
         return;
     }
@@ -296,7 +338,7 @@ pub fn attach_instanced(
     else {
         return;
     };
-    let slot = world.resource_mut::<InstanceTable>().assign(entity, record);
+    let slot = slot(&mut world.resource_mut::<InstanceTable>());
     world.entity_mut(entity).insert((
         MeshMaterial3d(handle),
         MeshTag::new(slot),
@@ -1095,6 +1137,30 @@ mod tests {
 
     fn cube() -> Mesh {
         Cuboid::new(1.0, 1.0, 1.0).into()
+    }
+
+    #[test]
+    fn shared_slots_are_one_for_each_shade_and_outlive_their_wearers() {
+        let shade = |v: f32| InstanceRecord {
+            tint: Vec4::new(v, v, v, 1.0),
+            ..InstanceRecord::IDENTITY
+        };
+        let mut world = World::new();
+        let [a, b] = [(); 2].map(|()| world.spawn_empty().id());
+        let mut table = InstanceTable::default();
+        let light = table.share(shade(1.1));
+        let own = table.assign(a, shade(1.1));
+        assert_ne!(light, own, "an owned slot can change under the others");
+        assert_eq!(table.share(shade(1.1)), light);
+        assert_ne!(table.share(shade(0.9)), light);
+        table.release(b);
+        table.release(a);
+        assert_eq!(table.record(light), Some(shade(1.1)));
+        assert_eq!(
+            table.assign(b, shade(0.5)),
+            own,
+            "a freed slot is used again"
+        );
     }
 
     #[test]

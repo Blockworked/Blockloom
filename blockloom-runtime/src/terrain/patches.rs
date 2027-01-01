@@ -9,7 +9,7 @@
 use super::vegetation::Part;
 use super::vegetation::{Look, ModelPart, ScatterInstance, solid_at};
 use super::{Built, Terrained};
-use crate::batching::{InstanceRecord, attach_instanced};
+use crate::batching::{InstanceRecord, attach_shared};
 use crate::culling::{LodChanged, LodGroup, LodPolicy};
 use crate::streaming::Warmup;
 use crate::world::WorldCamera;
@@ -360,6 +360,9 @@ fn show(world: &mut World, entity: Entity) {
     };
     let at = world.get::<GlobalTransform>(entity).copied();
     let at = at.unwrap_or_default();
+    // A few dozen shades for all of it: thousands come and go on a walk, and
+    // a slot each would send the whole table to the GPU every frame.
+    let tint = (tint * 64.0).round() / 64.0;
     let record = InstanceRecord {
         tint: Vec4::new(tint, tint, tint, 1.0),
         ..InstanceRecord::IDENTITY
@@ -379,7 +382,7 @@ fn show(world: &mut World, entity: Entity) {
                     ChildOf(entity),
                 ))
                 .id();
-            attach_instanced(
+            attach_shared(
                 world,
                 child,
                 part.key.clone(),

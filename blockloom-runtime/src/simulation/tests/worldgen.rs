@@ -260,7 +260,11 @@ fn rules_grow_the_same_trunks_in_a_game_nobody_looks_at_and_in_a_pack() {
     let spec = terrain.clone();
     let around = Around::of(&project.actors, "land", Some(&dir));
     let stands = Stands::grow(&Land::load(Some(&dir), &spec, around).site(), None);
-    let full = |layer: usize| stands.scatter[layer].iter().filter(|p| !p.instances.is_empty());
+    let full = |layer: usize| {
+        stands.scatter[layer]
+            .iter()
+            .filter(|p| !p.instances.is_empty())
+    };
     let patches = full(0).count() + full(1).count();
     assert!(full(1).count() > 3, "{}", full(1).count());
 
