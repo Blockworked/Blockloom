@@ -63,6 +63,24 @@ Blocks, all under Curved space:
 - `what I hold`, `what I could pick up`, `metres ... was carried`, `my speed`,
   `am I standing on something?`, `put movers and props back`
 
+A Rust script has the same as methods of its actor:
+
+```rust
+use blockloom::*;
+
+fn tick(me: &Actor, _dt: f32) {
+    // Drifts to the beacon by the straight way, and stops near it.
+    let ahead = |side| me.space_way(side, "Beacon").unwrap_or(0.0);
+    if me.space_distance("Beacon").is_some_and(|m| m > 2.0) {
+        me.space_steer(ahead("right"), ahead("up"), ahead("ahead"));
+    } else {
+        me.space_steer(0.0, 0.0, 0.0);
+    }
+}
+
+blockloom::export!(tick = tick);
+```
+
 ### What a loop does
 
 Anything carried round a flat loop comes home turned about the line through the
