@@ -230,7 +230,7 @@ def town(make, name, at, lamp_color, wall):
     box("terrace", "#D8D4CC", (1, 0.06, 3), [7.5, 0.12, 8.5])
     for i, (x, z, high) in enumerate([(-0.9, 1.4, 1.3), (1.4, -0.2, 1.7), (3.2, 2.6, 0.9)]):
         box(f"standing stone {i + 1}", "#8D8479", (x, high / 2, z), [0.35, high, 0.35])
-    make.box(f"{name} white wall", "#D8D4CC", put(7.6, 1.2, 4), [5.0, 2.4, 0.25], turn=[0, turn - 58, 0])
+    make.box(f"{name} white wall", "#D8D4CC", put(7.2, 1.2, 6), [6.0, 2.4, 0.25], turn=[0, turn + 66, 0])
     for i, (x, z, high) in enumerate([(13, 8, 4.5), (15.5, 2, 3.2), (-2, 13, 3.6)]):
         box(f"house {i + 1}", wall, (x, high / 2, z), [4.2, high, 4.2])
     for i, (x, z) in enumerate([(9.5, 9), (-4.2, 7.5)]):
