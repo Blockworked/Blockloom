@@ -2243,7 +2243,7 @@
     },
     {
       "name": "body_sample",
-      "summary": "Its stable id, frame, time, position, velocity and who pulls on it, as JSON for other systems.",
+      "summary": "Its stable id, frame, time, place, velocity, own clock and who pulls on it, as JSON for other systems. Don't use it while trouble says why it isn't current.",
       "args": [
         {
           "name": "who",
@@ -3601,7 +3601,7 @@
         "type": "text"
       },
       "command": "body_sample",
-      "help": "Its stable id, frame, time, position, velocity and who pulls on it, as JSON for other systems."
+      "help": "Its stable id, frame, time, place, velocity, own clock and who pulls on it, as JSON for other systems. Don't use it while trouble says why it isn't current."
     },
     {
       "type_id": "when_ship_met",

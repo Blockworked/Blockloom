@@ -497,7 +497,7 @@ impl State {
     }
 
     /// When a place fell to the horizon, if it did.
-    fn end_of(&self, who: Who) -> Option<f64> {
+    pub fn end_of(&self, who: Who) -> Option<f64> {
         let body = self.falls.get(who.checked_sub(1)?)?.as_ref()?;
         (body.t < self.t - 1e-6).then_some(body.t)
     }

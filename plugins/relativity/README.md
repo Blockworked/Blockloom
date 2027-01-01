@@ -86,9 +86,30 @@ from above and says what it comes to before you play: how low the ship can
 hold still, how each clock runs, how long light takes from each place, and
 how long each process lasts. The blocks are under **Space and clocks**.
 `samples/flight.py` and the two `setup.py` beside it build both scenes from
-nothing but components and blocks. `body sample of` gives a body's ID, frame,
-epoch, place, velocity, own time and who owns its gravity, as JSON for other
-systems.
+nothing but components and blocks.
+
+### For other systems
+
+`body sample of` gives where a body is as JSON. The fields it shares with the
+boundary planets have to whatever moves them (contract 1, on the planetary
+worlds branch) have the same names, units and meaning, and a current sample
+reads as one of its `Sample`s. This plugin doesn't need that code.
+
+| Here | For planets |
+| --- | --- |
+| `body` | The same field, but `com.blockworked.relativity/` and the actor's ID, as nothing here has a planet's body ID. It stays when the actor is renamed. `actor` is the plain ID |
+| `epoch`, `generation` | The same. Steps of the game, and a number that goes up when the trip starts over, a save opens or a replay starts or ends |
+| `at` | The same: sectors of 1024 and the rest, from the hole's middle. `frame.origin` is that middle in the scene |
+| `velocity` | The same: units for each second of `epoch`. Divide it by `map.pace` for units for each second of the map's time, which is the one that stays under what light does |
+| `turn`, `spin` | The same, and always unturned: motion turns nothing here. Which way the ship looks is `yaw of the ship` |
+| `trouble` | What `Sky::trouble` says: empty while the sample is current, and otherwise why it isn't. Something past the horizon has no `at` or `velocity`, like `Unknown`. After the trip ends they are the last ones |
+| `map`, `own_time`, `frame.slices` | Nothing like it. A planet's seconds are everyone's. `map.time` is the time the trip is worked out in, and `own_time` is the body's own clock |
+| `gravity_owner` | `Planets::fall` pulls on walkers and bodies in the scene. It never does on what this plugin moves, which may have no body that physics moves |
+
+Two things stay apart. A planet's sky is one moment for everyone, while here
+each place is seen as it was when its light left, so what the ship sees comes
+from `in its light` and not from a sample. And a trip doesn't ask a planet
+where it is yet: a place that goes by another system's samples isn't built.
 
 ### The model
 

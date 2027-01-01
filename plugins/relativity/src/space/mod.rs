@@ -18,6 +18,7 @@ pub mod play;
 pub mod process;
 pub mod report;
 pub mod river;
+pub mod sample;
 pub mod setup;
 pub mod vector;
 pub mod view;

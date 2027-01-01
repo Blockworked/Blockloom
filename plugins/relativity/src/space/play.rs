@@ -4,6 +4,7 @@
 //! The trip itself is [`Voyage`]. What is here besides, such as who is looked
 //! from, which way the ship faces and a replay, never reaches it.
 
+use super::sample::{Clock, sample};
 use super::setup::{Moves, SHIP, Setup, Who};
 use super::vector::{V3, v3};
 use super::view::{Answer, Eye, GROUP, KERNEL, ROWS, pack};
@@ -29,6 +30,7 @@ pub struct Play {
     placed: Vec<(String, Option<V3>, Option<bool>)>,
     /// The size the picture's buffer has.
     size: (u32, u32),
+    clock: Clock,
 }
 
 /// The statement blocks.
@@ -73,10 +75,6 @@ fn round(n: f64) -> Value {
     json!((n * 1e6).round() / 1e6)
 }
 
-fn rounded(v: V3) -> Value {
-    json!(v.0.map(|n| (n * 1e6).round() / 1e6))
-}
-
 impl Play {
     pub fn new(setup: Setup) -> Play {
         let (yaw, pitch) = setup.ship.as_ref().map_or((0.0, 0.0), |s| (s.yaw, s.pitch));
@@ -91,6 +89,10 @@ impl Play {
             since_save: 0.0,
             placed: vec![],
             size: (0, 0),
+            clock: Clock {
+                generation: 1,
+                rate: 60,
+            },
             setup,
         }
     }
@@ -100,6 +102,11 @@ impl Play {
         self.replay
             .as_ref()
             .map_or(&self.voyage.state, |r| &r.state)
+    }
+
+    /// What is on show from here on doesn't follow from what was.
+    fn start_over(&mut self) {
+        self.clock.generation += 1;
     }
 
     pub fn begin(&mut self, host: &Host, out: &mut Vec<Value>) {
@@ -125,10 +132,16 @@ impl Play {
 
     /// One step of the game.
     pub fn step(&mut self, host: &Host, dt: f64, out: &mut Vec<Value>) {
+        let rate = (1.0 / dt.max(1e-6)).round().max(1.0) as u32;
+        if rate != self.clock.rate {
+            self.clock.rate = rate;
+            self.start_over();
+        }
         if let Some(replay) = &mut self.replay {
             replay.advance(&self.setup, &self.voyage);
             if replay.is_over() {
                 self.replay = None;
+                self.start_over();
                 self.message = "That was the replay".into();
                 out.push(event("trip_replayed", vec![]));
             }
@@ -391,6 +404,7 @@ impl Play {
             .map_err(|_| "This save is damaged: start again".to_string())?;
         self.voyage = Voyage::open(&self.setup, save)?;
         (self.replay, self.unsaved) = (None, false);
+        self.start_over();
         Ok(true)
     }
 
@@ -481,6 +495,7 @@ impl Play {
             "trip_restart" => {
                 self.voyage = Voyage::new(&self.setup);
                 (self.replay, self.unsaved) = (None, true);
+                self.start_over();
                 self.message.clear();
                 if let Some(ship) = &self.setup.ship {
                     (self.yaw, self.pitch) = (ship.yaw, ship.pitch);
@@ -510,7 +525,10 @@ impl Play {
                 self.message = "Erased".into();
             }
             "trip_replay" => match Replay::new(&self.setup, &self.voyage) {
-                Some(replay) => self.replay = Some(replay),
+                Some(replay) => {
+                    self.replay = Some(replay);
+                    self.start_over();
+                }
                 None => {
                     self.message = format!(
                         "This trip can't be replayed: more than {MOST_ACTS} things were done on it"
@@ -518,7 +536,11 @@ impl Play {
                     out.push(event("trip_refused", vec![]));
                 }
             },
-            "trip_end_replay" => self.replay = None,
+            "trip_end_replay" => {
+                if self.replay.take().is_some() {
+                    self.start_over();
+                }
+            }
             "view_from" => self.from = self.who(args, "who")?,
             _ => return Err(format!("{op} isn't something a trip does")),
         }
@@ -617,41 +639,10 @@ impl Play {
             "viewed_from" => ready(json!(setup.who(self.from))),
             "body_sample" => Some(
                 self.who(args, "who")
-                    .map(|w| json!(self.sample(w).to_string())),
+                    .map(|w| json!(sample(setup, state, self.clock, w).to_string())),
             ),
             _ => None,
         }
-    }
-
-    /// Where a body is in the shared terms other systems can take: whose it
-    /// is, when, in which frame, and who already pulls on it.
-    fn sample(&self, who: Who) -> Value {
-        let (setup, state) = (&self.setup, self.state());
-        let Some(spot) = state.spot(setup, who) else {
-            return Value::Null;
-        };
-        let id = match who {
-            SHIP => setup.ship.as_ref().map_or("", |s| s.actor.as_str()),
-            place => setup.places[place - 1].actor.as_str(),
-        };
-        let own = setup.space.hole.is_some();
-        json!({
-            "body": id,
-            "frame": {
-                "id": "com.blockworked.relativity/map",
-                "origin": rounded(setup.middle),
-                "axes": "scene",
-                "length": "scene units",
-                "time": "seconds",
-                "slices": if own { "rain time round a still hole" } else { "inertial" },
-            },
-            "epoch": state.t,
-            "position": rounded(spot.x - setup.middle),
-            "velocity": rounded(spot.v),
-            "own_time": spot.own,
-            "gravity": if own { "com.blockworked.relativity" } else { "none" },
-            "fresh": state.over.is_none(),
-        })
     }
 
     /// What is between the ship and the light it sees a place by.
