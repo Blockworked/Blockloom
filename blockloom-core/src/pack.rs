@@ -427,8 +427,8 @@ impl GamePack {
 
     fn check_physics_version(&self) -> Result<(), String> {
         self.project.multiplayer.require_standard_player()?;
-        if crate::curved::check::curved_scene(&self.project).is_some() != (self.pack == PACK_CURVED)
-        {
+        let curved = crate::curved::check::curved_scene(&self.project).is_some();
+        if curved && self.pack < PACK_CURVED {
             return Err("Geometry settings do not match this pack: rebuild the game".into());
         }
         let materials = self.project.living.enabled && self.project.living.materials.is_some();
