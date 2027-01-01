@@ -13,6 +13,7 @@ use crate::materials::BoxMaterial;
 use crate::world::WorldCamera;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::core_pipeline::prepass::DepthPrepass;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef, VertexAttributeValues};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
@@ -27,7 +28,7 @@ use blockloom_core::components::LightKind;
 use blockloom_core::curved::kernel::volume::{Core, Pose, Ray, Shape, V4};
 use blockloom_core::curved::space::{SpaceWorld, look_of};
 use blockloom_core::scene::Visual;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The near end of sight, metres.
 const NEAR: f64 = 0.03;
@@ -81,8 +82,8 @@ impl Material for SpaceMaterial {
         shader()
     }
 
-    fn enable_prepass() -> bool {
-        false
+    fn prepass_vertex_shader() -> ShaderRef {
+        shader()
     }
 
     fn enable_shadows() -> bool {
@@ -207,7 +208,13 @@ pub(super) fn register(app: &mut App) {
         .init_resource::<SpaceArt>()
         .add_systems(
             Update,
-            (follow, adopt.after(crate::dim3::realize_looks), refresh)
+            (
+                depth_first,
+                follow,
+                adopt.after(crate::dim3::realize_looks),
+                refresh,
+                shrink,
+            )
                 .chain()
                 .after(crate::world::interpolate_poses)
                 .run_if(super::space::is_space),
@@ -221,6 +228,17 @@ pub(super) fn register(app: &mut App) {
                 .run_if(super::space::is_space),
         )
         .add_systems(Update, clear.run_if(not(super::space::is_space)));
+}
+
+/// What shows is lit by many lamps, each with its shadows: depth goes first, so
+/// that nothing hidden is.
+fn depth_first(
+    mut commands: Commands,
+    cameras: Query<Entity, (With<WorldCamera>, Without<DepthPrepass>)>,
+) {
+    for camera in &cameras {
+        commands.entity(camera).insert(DepthPrepass);
+    }
 }
 
 /// Ends the pictures of a scene that isn't in space any more.
@@ -544,6 +562,112 @@ fn refresh(
             *it = stand_in(&base, lies, buffers, white);
         }
     }
+}
+
+/// Gives the pictures on surfaces their smaller copies. A curved hall shows its
+/// far end for a long way, and there a full one would shimmer.
+fn shrink(
+    mut made: ResMut<Assets<SpaceMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut events: MessageReader<AssetEvent<Image>>,
+    mut done: Local<HashSet<AssetId<Image>>>,
+) {
+    for event in events.read() {
+        if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
+            done.remove(id);
+        }
+    }
+    let mut any = false;
+    for (_, surface) in made.iter() {
+        for map in [
+            &surface.color_map,
+            &surface.normal_map,
+            &surface.feel_map,
+            &surface.hollow_map,
+            &surface.glow_map,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if done.contains(&map.id()) || images.get(map).is_none() {
+                continue;
+            }
+            done.insert(map.id());
+            if images.get(map).is_some_and(can_shrink)
+                && let Some(mut image) = images.get_mut(map)
+            {
+                smaller(&mut image);
+                any = true;
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    // A surface keeps the picture it was bound with until it changes itself.
+    let all: Vec<_> = made.ids().collect();
+    for id in all {
+        let _ = made.get_mut(id);
+    }
+}
+
+fn can_shrink(image: &Image) -> bool {
+    use bevy::render::render_resource::TextureFormat::{Rgba8Unorm, Rgba8UnormSrgb};
+    let it = &image.texture_descriptor;
+    it.mip_level_count == 1
+        && it.size.depth_or_array_layers == 1
+        && it.size.width.max(it.size.height) > 1
+        && matches!(it.format, Rgba8Unorm | Rgba8UnormSrgb)
+        && (image.data.as_ref())
+            .is_some_and(|d| d.len() == (it.size.width * it.size.height * 4) as usize)
+}
+
+/// Each half as wide as the one before, down to one dot, averaged as light is.
+fn smaller(image: &mut Image) {
+    let srgb = image.texture_descriptor.format.is_srgb();
+    let light = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if srgb { v.powf(2.2) } else { v }
+    };
+    let byte = |v: f32| {
+        let v = if srgb { v.powf(1.0 / 2.2) } else { v };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    let size = image.texture_descriptor.size;
+    let (mut wide, mut high) = (size.width as usize, size.height as usize);
+    let Some(data) = &mut image.data else {
+        return;
+    };
+    let (mut start, mut count) = (0, 1);
+    while wide > 1 || high > 1 {
+        let (w, h) = ((wide / 2).max(1), (high / 2).max(1));
+        let mut next = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let dot = |dx: usize, dy: usize| {
+                        let (x, y) = ((x * 2 + dx).min(wide - 1), (y * 2 + dy).min(high - 1));
+                        let v = data[start + (y * wide + x) * 4 + c];
+                        if c == 3 {
+                            f32::from(v) / 255.0
+                        } else {
+                            light(v)
+                        }
+                    };
+                    let mean = (dot(0, 0) + dot(1, 0) + dot(0, 1) + dot(1, 1)) / 4.0;
+                    next.push(if c == 3 {
+                        (mean * 255.0).round() as u8
+                    } else {
+                        byte(mean)
+                    });
+                }
+            }
+        }
+        start = data.len();
+        data.extend(next);
+        (wide, high, count) = (w, h, count + 1);
+    }
+    image.texture_descriptor.mip_level_count = count;
 }
 
 fn small(v: V4) -> [f32; 4] {
@@ -991,6 +1115,31 @@ pub(crate) fn pointed<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+    #[test]
+    fn a_picture_gets_every_smaller_copy_down_to_one_dot() {
+        let mut image = Image::new(
+            Extent3d {
+                width: 8,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            [0u8, 0, 0, 255, 255, 255, 255, 255].repeat(8),
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        assert!(can_shrink(&image));
+        smaller(&mut image);
+        assert_eq!(image.texture_descriptor.mip_level_count, 4);
+        let data = image.data.as_ref().unwrap();
+        assert_eq!(data.len(), 4 * (16 + 4 + 2 + 1));
+        assert_eq!(data[64..68], [128, 128, 128, 255]);
+        assert!(!can_shrink(&image));
+    }
+
     #[test]
     fn the_space_shader_compiles() {
         // Bevy's modules only exist on the GPU side.
@@ -1003,14 +1152,17 @@ fn decompress_vertex(v: Vertex, i: u32) -> Vertex { return v; }\n\
 fn get_tag(i: u32) -> u32 { return i; }\n\
 fn tone_mapping(c: vec4<f32>, g: f32) -> vec4<f32> { return c; }\n";
         let source = crate::materials::tests::stubbed(include_str!("../shaders/space.wesl"), stub);
-        blockloom_core::shader_lib::validate(
-            &source,
-            &[
-                ("VERTEX_NORMALS", true),
-                ("VERTEX_UVS_A", true),
-                ("TONEMAP_IN_SHADER", true),
-            ],
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
+        for depth_alone in [false, true] {
+            blockloom_core::shader_lib::validate(
+                &source,
+                &[
+                    ("VERTEX_NORMALS", true),
+                    ("VERTEX_UVS_A", true),
+                    ("TONEMAP_IN_SHADER", true),
+                    ("PREPASS_PIPELINE", depth_alone),
+                ],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        }
     }
 }

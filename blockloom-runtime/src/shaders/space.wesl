@@ -6,13 +6,15 @@
 // line, so triangles cover exactly the pixels they should and the hardware
 // clips and sorts them right. Nothing here bends a flat picture.
 
-import bevy_pbr::render::{
-    forward_io::{Vertex, decompress_vertex, FragmentOutput},
-    mesh_functions::get_tag,
-    mesh_view_bindings::view,
-};
+import bevy_pbr::render::{mesh_functions::get_tag, mesh_view_bindings::view};
 
-@if(TONEMAP_IN_SHADER)
+// Depth alone goes first, so that only what shows is ever lit.
+@if(PREPASS_PIPELINE)
+import bevy_pbr::prepass::io::{Vertex, decompress_vertex};
+@if(!PREPASS_PIPELINE)
+import bevy_pbr::render::forward_io::{Vertex, decompress_vertex, FragmentOutput};
+
+@if(TONEMAP_IN_SHADER && !PREPASS_PIPELINE)
 import bevy_core_pipeline::tonemapping::tone_mapping;
 
 const PI: f32 = 3.14159265;
@@ -92,8 +94,9 @@ struct Surface {
 @group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> objects: array<Object>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var<storage, read> shades: array<Shade>;
 
+@if(!PREPASS_PIPELINE)
 struct Seen {
-    @builtin(position) clip: vec4<f32>,
+    @invariant @builtin(position) clip: vec4<f32>,
     // In the eye's frame and in the object's own, both to be drawn straight.
     @location(0) eye: vec4<f32>,
     @location(1) own: vec4<f32>,
@@ -144,14 +147,82 @@ fn out_to(v: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(v * s, cs(d));
 }
 
+// Where a spot of a mesh is in its object's own place, drawn straight, and
+// which way its face looks there.
+struct Laid {
+    own: vec4<f32>,
+    normal: vec4<f32>,
+}
+
+fn laid(it: Object, position: vec3<f32>, face: vec3<f32>) -> Laid {
+    let k = space.shape.x;
+    let r = space.shape.y;
+    let at = (it.own * vec4<f32>(position, 1.0)).xyz;
+    var out: Laid;
+    if (it.kind.x < 0.5) {
+        // A block's faces are flat in the space itself.
+        let d = at / r;
+        var t = d;
+        if (k < 0.0) { t = tanh(d); }
+        if (k > 0.0) { t = tan(d); }
+        out.own = vec4<f32>(t, 1.0);
+        let a = dot(at, face) / r;
+        out.normal = vec4<f32>(face * cs(a), -k * sn(a));
+        return out;
+    }
+    // Along its line first, then out from there.
+    let y = clamp(at.y, -it.half.y, it.half.y) * step(0.5, 1.5 - it.kind.x);
+    let u = at - vec3<f32>(0.0, y, 0.0);
+    let p = out_to(u);
+    // The way a direction at the middle points once it is taken out there.
+    let d = length(u) / r;
+    let w = select(vec3<f32>(0.0), u / max(length(u), 1e-9), d > 1e-6);
+    let off = dot(w, face);
+    let q = vec4<f32>(face + w * off * (cs(d) - 1.0), -k * off * sn(d));
+    let s = sn(y / r);
+    let c = cs(y / r);
+    let own = vec4<f32>(p.x, p.y * c + p.w * s, p.z, p.w * c - k * p.y * s);
+    let normal = vec4<f32>(q.x, q.y * c + q.w * s, q.z, q.w * c - k * q.y * s);
+    out.normal = normal / own.w;
+    out.own = own / own.w;
+    return out;
+}
+
+// The far sight of a thing on a sphere is the near sight of the spot opposite
+// it.
+fn clip_of(it: Object, eye: vec4<f32>) -> vec4<f32> {
+    let x = eye * it.kind.z;
+    let flat_clip = view.clip_from_view * vec4<f32>(x.xyz, 0.0);
+    let deep = -x.z;
+    var z = space.shape.z * x.w;
+    if (space.shape.x > 0.0) {
+        let half = select(0.25, 0.75, it.kind.z > 0.0);
+        z = half * deep + 0.25 * space.shape.w * x.w;
+    }
+    return vec4<f32>(flat_clip.xy, z, deep);
+}
+
+@if(PREPASS_PIPELINE)
+struct Deep {
+    @invariant @builtin(position) clip: vec4<f32>,
+}
+
+@if(PREPASS_PIPELINE)
+@vertex
+fn vertex(vertex_in: Vertex) -> Deep {
+    let v = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let it = objects[get_tag(v.instance_index)];
+    var out: Deep;
+    out.clip = clip_of(it, it.place * laid(it, v.position, vec3<f32>(0.0, 1.0, 0.0)).own);
+    return out;
+}
+
+@if(!PREPASS_PIPELINE)
 @vertex
 fn vertex(vertex_in: Vertex) -> Seen {
     let v = decompress_vertex(vertex_in, vertex_in.instance_index);
     let tag = get_tag(v.instance_index);
     let it = objects[tag];
-    let k = space.shape.x;
-    let r = space.shape.y;
-    let at = (it.own * vec4<f32>(v.position, 1.0)).xyz;
     var face = vec3<f32>(0.0, 1.0, 0.0);
     @if(VERTEX_NORMALS) {
         // Scale shrinks a normal where it stretches the solid.
@@ -159,39 +230,11 @@ fn vertex(vertex_in: Vertex) -> Seen {
         let cof = mat3x3<f32>(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
         face = normalize(cof * v.normal);
     }
-    var own: vec4<f32>;
-    var normal: vec4<f32>;
-    if (it.kind.x < 0.5) {
-        // A block's faces are flat in the space itself.
-        let d = at / r;
-        var t = d;
-        if (k < 0.0) { t = tanh(d); }
-        if (k > 0.0) { t = tan(d); }
-        own = vec4<f32>(t, 1.0);
-        let a = dot(at, face) / r;
-        normal = vec4<f32>(face * cs(a), -k * sn(a));
-    } else {
-        // Along its line first, then out from there.
-        let y = clamp(at.y, -it.half.y, it.half.y) * step(0.5, 1.5 - it.kind.x);
-        let p = out_to(at - vec3<f32>(0.0, y, 0.0));
-        let n = vec4<f32>(face, 0.0);
-        // The way a direction at the middle points once it is taken out there.
-        let u = at - vec3<f32>(0.0, y, 0.0);
-        let d = length(u) / r;
-        let w = select(vec3<f32>(0.0), u / max(length(u), 1e-9), d > 1e-6);
-        let off = dot(w, face);
-        let q = vec4<f32>(face + w * off * (cs(d) - 1.0), -k * off * sn(d));
-        let s = sn(y / r);
-        let c = cs(y / r);
-        own = vec4<f32>(p.x, p.y * c + p.w * s, p.z, p.w * c - k * p.y * s);
-        normal = vec4<f32>(q.x, q.y * c + q.w * s, q.z, q.w * c - k * q.y * s);
-        normal = normal / own.w;
-        own = own / own.w;
-    }
+    let at = laid(it, v.position, face);
     var out: Seen;
-    out.eye = it.place * own;
-    out.own = own;
-    out.normal = it.place * normal;
+    out.eye = it.place * at.own;
+    out.own = at.own;
+    out.normal = it.place * at.normal;
     out.face = face;
     out.tag = tag;
     @if(VERTEX_UVS_A) {
@@ -200,17 +243,7 @@ fn vertex(vertex_in: Vertex) -> Seen {
     @if(!VERTEX_UVS_A) {
         out.uv = vec2<f32>(0.0);
     }
-    // The far sight of a thing on a sphere is the near sight of the spot
-    // opposite it.
-    let x = out.eye * it.kind.z;
-    let flat_clip = view.clip_from_view * vec4<f32>(x.xyz, 0.0);
-    let deep = -x.z;
-    var z = space.shape.z * x.w;
-    if (k > 0.0) {
-        let half = select(0.25, 0.75, it.kind.z > 0.0);
-        z = half * deep + 0.25 * space.shape.w * x.w;
-    }
-    out.clip = vec4<f32>(flat_clip.xy, z, deep);
+    out.clip = clip_of(it, out.eye);
     return out;
 }
 
@@ -296,6 +329,7 @@ fn lit(it: Finish, n: vec4<f32>, v: vec4<f32>, l: vec4<f32>) -> vec3<f32> {
     return (it.color / PI * (1.0 - fresnel) + d * g * fresnel) * nl;
 }
 
+@if(!PREPASS_PIPELINE)
 @fragment
 fn fragment(in: Seen) -> FragmentOutput {
     let it = objects[in.tag];
@@ -416,9 +450,10 @@ fn fragment(in: Seen) -> FragmentOutput {
                 strong *= inside * inside;
             }
         }
-        if (strong < 1e-7) { continue; }
-        strong *= open_to(lamp, lifted);
-        light += lit(finish, n, v, way) * lamp.color.rgb * strong;
+        let more = lit(finish, n, v, way) * lamp.color.rgb * strong;
+        // Too little to tell, and its shadows are the dear part.
+        if (max(more.r, max(more.g, more.b)) * view.exposure < 0.0008) { continue; }
+        light += more * open_to(lamp, lifted);
     }
     light += surface.emissive.rgb * mix(vec3<f32>(1.0), glow, surface.maps.w);
 

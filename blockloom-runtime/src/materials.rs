@@ -1169,8 +1169,9 @@ fn main_pass_post_lighting_processing(p: PbrInput, c: vec4<f32>) -> vec4<f32> { 
         let mut skipping = false;
         for line in source.lines() {
             if line.starts_with("import bevy_") {
-                if out.ends_with("@if(LOOM_BOX_MAPS)\n") {
-                    out.truncate(out.len() - "@if(LOOM_BOX_MAPS)\n".len());
+                let last = out.lines().last().unwrap_or_default();
+                if last.starts_with("@if(") && last.ends_with(')') {
+                    out.truncate(out.len() - last.len() - 1);
                 }
                 skipping = !line.trim_end().ends_with(';');
                 continue;

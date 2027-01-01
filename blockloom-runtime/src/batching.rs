@@ -571,6 +571,7 @@ pub fn batch_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
     instanced: Res<Assets<InstancedMaterial>>,
     boxes: Res<Assets<BoxMaterial>>,
+    space: Option<Res<crate::curved::space::CurvedSpace>>,
     mut changes: BatchChanges,
     actors: Query<
         (
@@ -602,6 +603,8 @@ pub fn batch_meshes(
     {
         batches.passes += 1;
     }
+    // Curved space draws every actor itself: a merged mesh would be flat.
+    let bent = crate::curved::space::is_space(space);
     let mut candidates: Vec<Candidate> = Vec::with_capacity(batches.seen);
     // Copies of one prop sit together in the query: ask the assets once.
     let mut last: Option<(AssetId<Mesh>, Option<usize>)> = None;
@@ -618,7 +621,7 @@ pub fn batch_meshes(
         // A merged mesh can't change level, so mesh-swapping actors stay
         // instanced; a culled prop stays out entirely rather than costing
         // tris inside a merge.
-        if !visible.get() || lod.is_some_and(|lod| lod.swaps_meshes() || lod.is_culled()) {
+        if bent || !visible.get() || lod.is_some_and(|lod| lod.swaps_meshes() || lod.is_culled()) {
             continue;
         }
         let surface = match (inst, boxed) {
@@ -1092,6 +1095,9 @@ pub fn merge(parts: &[Part]) -> Option<Mesh> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blockloom_core::curved::{Geometry, space::SpaceWorld};
+    use blockloom_core::physics::PhysicsPlan;
+    use blockloom_core::scene::Mode;
 
     fn cube() -> Mesh {
         Cuboid::new(1.0, 1.0, 1.0).into()
@@ -1336,5 +1342,16 @@ mod tests {
             lazy.update();
         }
         assert_eq!(passes(&lazy), before);
+        // Curved space draws its own: nothing may stay merged there.
+        assert!(!lazy.world().resource::<Batches>().hidden.is_empty());
+        let project = blockloom_core::project::Project::starter("Bent", Mode::ThreeD);
+        let plan = PhysicsPlan::build(&[], Mode::ThreeD, &project.physics);
+        let bent = SpaceWorld::new(&Geometry::default(), &[], &plan, &project.physics.layers);
+        lazy.insert_resource(crate::curved::space::CurvedSpace(Some(bent)));
+        lazy.world_mut().resource_mut::<Batches>().steady = false;
+        for _ in 0..5 {
+            lazy.update();
+        }
+        assert!(lazy.world().resource::<Batches>().hidden.is_empty());
     }
 }

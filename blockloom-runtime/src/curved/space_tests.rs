@@ -565,8 +565,18 @@ fn a_save_halfway_round_goes_on_as_if_nothing_had_happened() {
 #[test]
 fn what_shows_is_what_is_picked_and_what_is_in_the_way() {
     use super::picture::pointed;
-    for scene in SCENES {
-        let mut swim = Swim::scene(scene);
+    for (scene, reloaded) in SCENES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let project = observatory(scene);
+        let mut swim = Swim::new(project.clone(), None);
+        if reloaded {
+            // The instrument elsewhere, in hand, and all of it from a file.
+            swim.take(INSTRUMENT);
+            swim.round(&RECEIVERS[1].way[..2]);
+            let saved = swim.app.world().non_send::<Engine>().save_data.clone();
+            let text = serde_json::to_string(&saved).unwrap();
+            swim = Swim::new(project, Some(serde_json::from_str(&text).unwrap()));
+            assert!(swim.holding(), "{scene}");
+        }
         let space = swim.space();
         swim.wait(5);
         let world = swim.world().clone();
@@ -623,7 +633,9 @@ fn what_shows_is_what_is_picked_and_what_is_in_the_way() {
                 same += 1;
             }
         }
-        println!("{scene}: {same} the same, {edges} at seams or soft, {nothing} empty");
+        println!(
+            "{scene}, reloaded {reloaded}: {same} the same, {edges} at seams or soft, {nothing} empty"
+        );
         assert!(same > 700, "{scene}: {same}");
         assert!(edges < 120, "{scene}: {edges}");
         // A swept ball stops where sight says the wall is.
