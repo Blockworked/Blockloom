@@ -1,5 +1,5 @@
 {
-  "id": "0c604497e7534499a6542d145eed62b0",
+  "id": "5fb13d30da184a72ae09ecdba25c5c4a",
   "name": "Scene 1",
   "format": 1,
   "components": [
@@ -678,7 +678,7 @@
   ],
   "actors": [
     {
-      "id": "42e234be96274204b19220044dba12f3",
+      "id": "da3acd30ee6043298cbfbaa81d77a1c3",
       "name": "Player",
       "components": [
         {
@@ -713,7 +713,7 @@
         {
           "component": "Rigidbody",
           "rigidbody": {
-            "id": "42e234be96274204b19220044dba12f3-rigidbody",
+            "id": "da3acd30ee6043298cbfbaa81d77a1c3-rigidbody",
             "body_type": "Kinematic",
             "simulated": true,
             "mass": {
@@ -747,7 +747,7 @@
         {
           "component": "Collider",
           "collider": {
-            "id": "42e234be96274204b19220044dba12f3-collider",
+            "id": "da3acd30ee6043298cbfbaa81d77a1c3-collider",
             "name": "Legacy shape",
             "enabled": true,
             "geometry": {
@@ -776,7 +776,7 @@
         {
           "component": "CharacterController",
           "controller": {
-            "id": "d7adfab234ad424b980c7e8c0f5a3d13",
+            "id": "65df68f2af584f68808ecc5c5357032f",
             "enabled": true,
             "center": [
               0.0,
@@ -802,7 +802,7 @@
         {
           "component": "CharacterMotor",
           "motor": {
-            "id": "26be6e0f94384c19b62f0a7351f62a99",
+            "id": "04438154759f41c59eeac8c472327e6f",
             "enabled": true,
             "owner": "Player",
             "player": 0,
@@ -884,7 +884,7 @@
       "block_defs": []
     },
     {
-      "id": "2d1e557b5047498ab6c87e2a9824bc0d",
+      "id": "fcc0b9b7d2d4422c8c4a00383d737f36",
       "name": "Coast",
       "components": [
         {
@@ -967,7 +967,7 @@
               },
               {
                 "name": "Litter",
-                "color": "#B5A88F",
+                "color": "#8C96BC",
                 "albedo_texture": "assets/ground/forest_leaves_02_diffuse.jpg",
                 "normal_texture": "assets/ground/forest_leaves_02_normal.jpg",
                 "roughness_texture": "assets/ground/forest_leaves_02_rough.jpg",
@@ -1074,11 +1074,11 @@
                 "layer": 0,
                 "density": 58.0,
                 "height": [
-                  0.04,
-                  0.11
+                  0.09,
+                  0.2
                 ],
-                "width": 0.013,
-                "base_color": "#74853F",
+                "width": 0.02,
+                "base_color": "#5F7034",
                 "tip_color": "#9DAE5E",
                 "variation": 0.35,
                 "stiffness": 0.5,
@@ -1089,6 +1089,19 @@
                 "density_map": "",
                 "seed": 84,
                 "rules": [
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
                   {
                     "name": "Shaded out under the trees",
                     "enabled": true,
@@ -1113,7 +1126,7 @@
                     "fade": 0.4,
                     "effect": "Resize",
                     "amount": 1.0,
-                    "size": 0.55
+                    "size": 0.62
                   },
                   {
                     "name": "Keep off Rocks*",
@@ -1161,11 +1174,11 @@
                 "layer": 0,
                 "density": 44.0,
                 "height": [
-                  0.08,
-                  0.24
+                  0.14,
+                  0.34
                 ],
-                "width": 0.013,
-                "base_color": "#6B7A3C",
+                "width": 0.02,
+                "base_color": "#596A31",
                 "tip_color": "#A9B567",
                 "variation": 0.35,
                 "stiffness": 0.5,
@@ -1176,6 +1189,19 @@
                 "density_map": "",
                 "seed": 81,
                 "rules": [
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
                   {
                     "name": "Shaded out under the trees",
                     "enabled": true,
@@ -1200,7 +1226,7 @@
                     "fade": 0.4,
                     "effect": "Resize",
                     "amount": 1.0,
-                    "size": 0.55
+                    "size": 0.62
                   },
                   {
                     "name": "Keep off Rocks*",
@@ -1248,10 +1274,10 @@
                 "layer": 0,
                 "density": 18.0,
                 "height": [
-                  0.14,
-                  0.42
+                  0.2,
+                  0.55
                 ],
-                "width": 0.013,
+                "width": 0.02,
                 "base_color": "#8C8450",
                 "tip_color": "#D6C88E",
                 "variation": 0.35,
@@ -1263,6 +1289,19 @@
                 "density_map": "",
                 "seed": 83,
                 "rules": [
+                  {
+                    "name": "Above the spring tide",
+                    "enabled": true,
+                    "source": "Height",
+                    "of": "Sea",
+                    "side": "Around",
+                    "from": 2.1,
+                    "to": 100.0,
+                    "fade": 0.5,
+                    "effect": "Only",
+                    "amount": 1.0,
+                    "size": 1.0
+                  },
                   {
                     "name": "Shaded out under the trees",
                     "enabled": true,
@@ -1287,7 +1326,7 @@
                     "fade": 0.4,
                     "effect": "Resize",
                     "amount": 1.0,
-                    "size": 0.55
+                    "size": 0.62
                   },
                   {
                     "name": "Keep off Rocks*",
@@ -2981,7 +3020,7 @@
       "block_defs": []
     },
     {
-      "id": "f6d17bbd38c04a8eba7f2cae95ab464e",
+      "id": "ee271cb2188a420c975cae52d31cff6f",
       "name": "Sea",
       "components": [
         {
@@ -3015,7 +3054,7 @@
             ],
             "depth": 30.0,
             "waves": {
-              "amplitude": 0.16,
+              "amplitude": 0.1,
               "wavelength": 11.0,
               "steepness": 0.5,
               "chop": 0.4,
@@ -3043,9 +3082,9 @@
               "glint": 1.0
             },
             "foam": {
-              "amount": 1.0,
+              "amount": 0.6,
               "color": "#F2F6F8",
-              "shore": 0.5,
+              "shore": 0.05,
               "crest": 0.45,
               "scale": 2.5,
               "drift": 0.2
@@ -3093,7 +3132,7 @@
       "block_defs": []
     },
     {
-      "id": "3dfa049a07c7401ab80d6d4f6dccae55",
+      "id": "31563a9bea8d4a1587be467b66eebf65",
       "name": "Boulder: lookout",
       "components": [
         {
@@ -3134,7 +3173,7 @@
         {
           "component": "Collider",
           "collider": {
-            "id": "b62d4a26678b4e868fbf36d1c3847c38",
+            "id": "84166d7cdbad4783969e4622e068a291",
             "name": "",
             "enabled": true,
             "geometry": {
@@ -3173,7 +3212,7 @@
       "block_defs": []
     },
     {
-      "id": "ea2468ee36b94d3680b56659bde9c93b",
+      "id": "fb80bb84658e488c8890e6053873957e",
       "name": "Boulder: bend",
       "components": [
         {
@@ -3214,7 +3253,7 @@
         {
           "component": "Collider",
           "collider": {
-            "id": "a029507ac7f84355a9b32f3e9e323d91",
+            "id": "ce599a8d761c4f409cb60039a800e8f5",
             "name": "",
             "enabled": true,
             "geometry": {
@@ -3253,7 +3292,7 @@
       "block_defs": []
     },
     {
-      "id": "6c3f2fcec1554d62809c96aeee73dde3",
+      "id": "54f269417a804b83be6618b0c3c97ea7",
       "name": "Boulder: tide",
       "components": [
         {
@@ -3294,7 +3333,7 @@
         {
           "component": "Collider",
           "collider": {
-            "id": "6b6c035fb4214d1c8d3a94453e14a16b",
+            "id": "a1ab6a8716d343dbb9004df9cf34441c",
             "name": "",
             "enabled": true,
             "geometry": {
@@ -3333,7 +3372,7 @@
       "block_defs": []
     },
     {
-      "id": "3e0ef013bfcc42b7b7572dd238a052b7",
+      "id": "8a0469b598444c5886e0697c3a5f7c3d",
       "name": "Guide",
       "components": [
         {
@@ -3360,19 +3399,19 @@
       ],
       "strands": [
         {
-          "id": "79eb716b51864f95b518f4f85f0ce4ca",
+          "id": "2b08397813c64f988fd7f15554035384",
           "x": 40,
           "y": 40,
           "instructions": [
             {
-              "id": "5418116dc05e44ae91d47aa5612865df",
+              "id": "69d7b16b358642949722c20daab4c2d6",
               "kind": {
                 "type": "WhenKeyPressed",
                 "key": "t"
               }
             },
             {
-              "id": "babb004af7574378ad40c376f20a3dcb",
+              "id": "3d24a46b383344baae08ab97416e91fa",
               "kind": {
                 "type": "SetVariable",
                 "name": "step",
@@ -3383,7 +3422,7 @@
               }
             },
             {
-              "id": "48f25c0ad74148a2832e1f40e4860c59",
+              "id": "8f02c32b21b241f1a0f5cd6ebe9d6759",
               "kind": {
                 "type": "PlayCutscene",
                 "cutscene": {
@@ -3393,7 +3432,7 @@
               }
             },
             {
-              "id": "a8a06fdfd0c84763bc5711d4f808ea96",
+              "id": "e6762f062c38404cb55b213030f61ac5",
               "kind": {
                 "type": "Repeat",
                 "count": {
@@ -3402,37 +3441,7 @@
                 },
                 "body": [
                   {
-                    "id": "8bbf50a5a40e4b60a433b03a35b9ecec",
-                    "kind": {
-                      "type": "TweenRotation",
-                      "axis": "Y",
-                      "degrees": {
-                        "kind": "Op",
-                        "op": "ListItem",
-                        "args": [
-                          {
-                            "kind": "Var",
-                            "name": "step"
-                          },
-                          {
-                            "kind": "Text",
-                            "value": "turn"
-                          }
-                        ],
-                        "saved": {
-                          "kind": "Number",
-                          "value": 0.0
-                        }
-                      },
-                      "seconds": {
-                        "kind": "Number",
-                        "value": 1.0
-                      },
-                      "easing": "Linear"
-                    }
-                  },
-                  {
-                    "id": "04ae2409571c4fca98b4a22d49d3b664",
+                    "id": "52c2fdc60d1a4247acc659cade20b334",
                     "kind": {
                       "type": "Glide",
                       "seconds": {
@@ -3497,10 +3506,88 @@
                     }
                   },
                   {
-                    "id": "ba9b6ea9167e47d4a326ae11dc75fe8b",
+                    "id": "44424332f0bb4bdaa9c86162772774f9",
                     "kind": {
                       "type": "ChangeVariable",
                       "name": "step",
+                      "value": {
+                        "kind": "Number",
+                        "value": 1.0
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "47406e9ecc164d769ea1446276f2cd4f",
+          "x": 40,
+          "y": 320,
+          "instructions": [
+            {
+              "id": "1f2f79adb9d74944b378e76a3d5915f5",
+              "kind": {
+                "type": "WhenKeyPressed",
+                "key": "t"
+              }
+            },
+            {
+              "id": "7859cf8e05e9400d8bb2233bf5fc3e29",
+              "kind": {
+                "type": "SetVariable",
+                "name": "look",
+                "value": {
+                  "kind": "Number",
+                  "value": 1.0
+                }
+              }
+            },
+            {
+              "id": "e3b6df6dc5bc42129d32ceacdd525bf6",
+              "kind": {
+                "type": "Repeat",
+                "count": {
+                  "kind": "Number",
+                  "value": 136.0
+                },
+                "body": [
+                  {
+                    "id": "249500cd7c2747d588433a84f0648f9b",
+                    "kind": {
+                      "type": "TweenRotation",
+                      "axis": "Y",
+                      "degrees": {
+                        "kind": "Op",
+                        "op": "ListItem",
+                        "args": [
+                          {
+                            "kind": "Var",
+                            "name": "look"
+                          },
+                          {
+                            "kind": "Text",
+                            "value": "turn"
+                          }
+                        ],
+                        "saved": {
+                          "kind": "Number",
+                          "value": 0.0
+                        }
+                      },
+                      "seconds": {
+                        "kind": "Number",
+                        "value": 1.0
+                      },
+                      "easing": "Linear"
+                    }
+                  },
+                  {
+                    "id": "1a7201c89c8c41f4b779612522de0c1a",
+                    "kind": {
+                      "type": "ChangeVariable",
+                      "name": "look",
                       "value": {
                         "kind": "Number",
                         "value": 1.0
@@ -3518,6 +3605,13 @@
       "variables": [
         {
           "name": "step",
+          "value": {
+            "kind": "Number",
+            "value": 1.0
+          }
+        },
+        {
+          "name": "look",
           "value": {
             "kind": "Number",
             "value": 1.0

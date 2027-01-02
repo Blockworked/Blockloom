@@ -10,7 +10,9 @@ the mouse, or press **T** for a guided walk at eye height.
 
 ## Things to try
 
-Select **Coast** and open **Ecology** from the bottom tab strip.
+In the scene view, select **Boulder: lookout** and press **Frame selected** to
+stand on the land. Then select **Coast** and press **Ecology** at the foot of
+its inspector.
 
 - **Rules on** off and on: the same seed without and with its rules.
 - Press **Ask why here** and click by a boulder, under a tree and on the sand.

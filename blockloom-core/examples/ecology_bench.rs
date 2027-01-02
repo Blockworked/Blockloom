@@ -6,9 +6,9 @@
 //! everything stands each time, as `layer,x,y,z,scale` lines.
 
 use blockloom_core::project::{self, Project};
-use blockloom_core::terrain::ecology::stands::{Land, Stands};
+use blockloom_core::terrain::ecology::stands::{Land, Stands, patch_rect, patches};
 use blockloom_core::terrain::ecology::survey::Around;
-use blockloom_core::terrain::scatter::{Instance, scatter_instances};
+use blockloom_core::terrain::scatter::{Instance, grass_blades, scatter_instances};
 use blockloom_core::terrain::sculpt::{Brush, BrushOp, BrushTarget, Editable, Stroke, set_target};
 use blockloom_core::terrain::{TerrainSpec, store};
 use serde_json::{Value, json};
@@ -90,6 +90,34 @@ fn plain(land: &Land) -> Value {
             .sum::<usize>()
     });
     json!({"ms": ms, "instances": count, "kilobytes": count * size_of::<Instance>() / 1024})
+}
+
+/// The slowest square of grass to grow, with its rules and without: a square
+/// at a time is what a walk asks for.
+fn grass(land: &Land, stands: &Stands) -> Value {
+    let site = land.site();
+    let [nx, nz] = patches(site.ground.shape);
+    let squares: Vec<_> = (0..nx * nz)
+        .map(|n| patch_rect(site.ground.shape, [n % nx, n / nx]))
+        .collect();
+    let slowest = |ruled: bool| {
+        let layers = land.spec.grass.iter().enumerate();
+        let layers = layers.map(|(k, layer)| {
+            let rules = stands.grass_rules(k).filter(|_| ruled);
+            let times = squares.iter().map(|&(min, max)| {
+                let began = Instant::now();
+                let blades =
+                    grass_blades(&site.ground, layer, rules, None, min, max, usize::MAX).len();
+                (began.elapsed().as_secs_f64() * 1000.0, blades)
+            });
+            times.fold((0.0, 0), |a, b| if b.0 > a.0 { b } else { a })
+        });
+        let all: Vec<Value> = layers
+            .map(|(ms, blades)| json!({"ms": (ms * 100.0_f64).round() / 100.0, "blades": blades}))
+            .collect();
+        all
+    };
+    json!({"plain": slowest(false), "ruled": slowest(true)})
 }
 
 fn dump(stands: &Stands, path: &Path) -> Result<(), String> {
@@ -175,6 +203,7 @@ fn main() -> Result<(), String> {
         "nothing_changed": unchanged,
         "boulder_moved": moved,
         "trail_repainted": stroke,
+        "slowest_grass_square": grass(&land, &stands),
         "layers_off_and_on": layers,
     });
     let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;

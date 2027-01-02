@@ -805,6 +805,7 @@ fn wrack() -> Vec<ScatterLayer> {
 fn grass() -> Vec<GrassLayer> {
     let thin = |shade: f32| {
         vec![
+            dry(),
             EcologyRule {
                 name: "Shaded out under the trees".into(),
                 source: RuleSource::Layer,
@@ -821,7 +822,7 @@ fn grass() -> Vec<GrassLayer> {
                 to: 0.15,
                 fade: 0.4,
                 effect: RuleEffect::Resize,
-                size: 0.55,
+                size: 0.62,
                 ..EcologyRule::default()
             },
             off("Rocks*"),
@@ -836,7 +837,7 @@ fn grass() -> Vec<GrassLayer> {
         layer: 0,
         density,
         height,
-        width: 0.013,
+        width: 0.02,
         base_color: base.into(),
         tip_color: tip.into(),
         variation: 0.35,
@@ -852,8 +853,8 @@ fn grass() -> Vec<GrassLayer> {
             84,
             58.0,
             16.0,
-            [0.04, 0.11],
-            "#74853F",
+            [0.09, 0.2],
+            "#5F7034",
             "#9DAE5E",
         ),
         turf(
@@ -861,8 +862,8 @@ fn grass() -> Vec<GrassLayer> {
             81,
             44.0,
             30.0,
-            [0.08, 0.24],
-            "#6B7A3C",
+            [0.14, 0.34],
+            "#596A31",
             "#A9B567",
         ),
         turf(
@@ -870,7 +871,7 @@ fn grass() -> Vec<GrassLayer> {
             83,
             18.0,
             42.0,
-            [0.14, 0.42],
+            [0.2, 0.55],
             "#8C8450",
             "#D6C88E",
         ),
@@ -955,7 +956,7 @@ fn terrain(dir: &Path) -> Result<TerrainSpec, String> {
             ),
             paint(
                 "Litter",
-                "#B5A88F",
+                "#8C96BC",
                 "forest_leaves_02",
                 3.0,
                 LayerRules::default(),
@@ -1051,15 +1052,18 @@ fn guided() -> (Actor, Cutscene) {
             editor_y: 0,
         });
     }
-    guide.graph.variables.push(VariableDef {
-        name: "step".into(),
-        value: Evaluated::Number(1.0),
-    });
+    // Feet and eyes each keep their own count, so turning never stops a step.
+    for name in ["step", "look"] {
+        guide.graph.variables.push(VariableDef {
+            name: name.into(),
+            value: Evaluated::Number(1.0),
+        });
+    }
     let at = |list: &str| Value::Op {
         op: Op::from_name("ListItem"),
         args: vec![
             Value::Var {
-                name: "step".into(),
+                name: if list == "turn" { "look" } else { "step" }.into(),
             },
             Value::text(list),
         ],
@@ -1070,13 +1074,15 @@ fn guided() -> (Actor, Cutscene) {
         name: name.into(),
         value: Value::number(value),
     };
-    let body = [
-        InstructionKind::TweenRotation {
-            axis: Axis::Y,
-            degrees: at("turn"),
-            seconds: seconds(),
-            easing: TweenEasing::Linear,
-        },
+    let on = |name: &str| InstructionKind::ChangeVariable {
+        name: name.into(),
+        value: Value::number(1.0),
+    };
+    let repeat = |body: [InstructionKind; 2]| InstructionKind::Repeat {
+        count: Value::number(steps as f64),
+        body: body.into_iter().map(Instruction::new).collect(),
+    };
+    let walking = [
         InstructionKind::Glide {
             seconds: seconds(),
             x: at("x"),
@@ -1084,24 +1090,37 @@ fn guided() -> (Actor, Cutscene) {
             z: at("z"),
             easing: TweenEasing::Linear,
         },
-        InstructionKind::ChangeVariable {
-            name: "step".into(),
-            value: Value::number(1.0),
-        },
+        on("step"),
     ];
+    let looking = [
+        InstructionKind::TweenRotation {
+            axis: Axis::Y,
+            degrees: at("turn"),
+            seconds: seconds(),
+            easing: TweenEasing::Linear,
+        },
+        on("look"),
+    ];
+    let pressed = || Instruction::new(InstructionKind::WhenKeyPressed { key: "t".into() });
     guide.graph.push_strand(Strand::with_instructions(
         40,
         40,
         vec![
-            Instruction::new(InstructionKind::WhenKeyPressed { key: "t".into() }),
+            pressed(),
             Instruction::new(set("step", 1.0)),
             Instruction::new(InstructionKind::PlayCutscene {
                 cutscene: Value::text("Guided walk"),
             }),
-            Instruction::new(InstructionKind::Repeat {
-                count: Value::number(steps as f64),
-                body: body.into_iter().map(Instruction::new).collect(),
-            }),
+            Instruction::new(repeat(walking)),
+        ],
+    ));
+    guide.graph.push_strand(Strand::with_instructions(
+        40,
+        320,
+        vec![
+            pressed(),
+            Instruction::new(set("look", 1.0)),
+            Instruction::new(repeat(looking)),
         ],
     ));
     let walk = Cutscene {
@@ -1167,7 +1186,7 @@ fn build(dir: &Path) -> Result<Project, String> {
         depth: 30.0,
         ..WaterSpec::default()
     };
-    water.waves.amplitude = 0.16;
+    water.waves.amplitude = 0.1;
     water.waves.wavelength = 11.0;
     water.waves.direction = 20.0;
     // A calm day: a wind sea would wash right over the wrack line.
@@ -1175,7 +1194,8 @@ fn build(dir: &Path) -> Result<Project, String> {
     water.waves.wind = 0.0;
     water.look.shallow = "#4F8F86".into();
     water.look.deep = "#123C4C".into();
-    water.foam.shore = 0.5;
+    water.foam.shore = 0.05;
+    water.foam.amount = 0.6;
     sea.components.insert(ActorComponent::Water { water });
     scene.add_actor(sea);
 

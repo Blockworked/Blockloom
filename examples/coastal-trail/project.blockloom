@@ -1,5 +1,5 @@
 {
-  "id": "156fa5b5565a4f89a2ea001da151b55d",
+  "id": "b97478c4bf9347389441b39502d454c0",
   "name": "Coastal trail",
   "icon": "",
   "android": {
@@ -10,11 +10,11 @@
     "key_alias": "",
     "headset": false
   },
-  "active_scene": "0c604497e7534499a6542d145eed62b0",
-  "default_scene": "0c604497e7534499a6542d145eed62b0",
+  "active_scene": "5fb13d30da184a72ae09ecdba25c5c4a",
+  "default_scene": "5fb13d30da184a72ae09ecdba25c5c4a",
   "scenes": [
     {
-      "id": "0c604497e7534499a6542d145eed62b0",
+      "id": "5fb13d30da184a72ae09ecdba25c5c4a",
       "name": "Scene 1",
       "path": "assets/scenes/Scene 1.blockscene",
       "mode": "ThreeD"

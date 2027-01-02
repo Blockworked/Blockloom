@@ -1,0 +1,683 @@
+{
+  "format": 1,
+  "resources": {
+    "assets/ground/forest_leaves_02_diffuse.jpg": {
+      "id": "2df1edfbe91f40cebde1cbda30d4a9cb"
+    },
+    "assets/ground/forest_leaves_02_normal.jpg": {
+      "id": "005c4aeaf9d44926a1ebbc7ea50a3dc6"
+    },
+    "assets/ground/forest_leaves_02_rough.jpg": {
+      "id": "5795b92b9ac9434488e994ee2cb3816f"
+    },
+    "assets/ground/forrest_ground_01_diffuse.jpg": {
+      "id": "1c5b666fe1424de99af04d546666026d"
+    },
+    "assets/ground/forrest_ground_01_normal.jpg": {
+      "id": "32b05b8a8d0346bdb0ee460b43326f3f"
+    },
+    "assets/ground/forrest_ground_01_rough.jpg": {
+      "id": "2995a02be84340da9b05c021f0c36b4e"
+    },
+    "assets/ground/rocky_trail_diffuse.jpg": {
+      "id": "2be8df919a944025927a375355214282"
+    },
+    "assets/ground/rocky_trail_normal.jpg": {
+      "id": "952f90e4e3c24b8f8f48f96000f8f627"
+    },
+    "assets/ground/rocky_trail_rough.jpg": {
+      "id": "db81bc3144a844ba93ed2318d52f9efb"
+    },
+    "assets/ground/withered_grass_diffuse.jpg": {
+      "id": "71eca2b2fadc46e4b344d0f24857a7ec"
+    },
+    "assets/ground/withered_grass_normal.jpg": {
+      "id": "96e00dc8efd749279d2bcfc320818a2e"
+    },
+    "assets/ground/withered_grass_rough.jpg": {
+      "id": "ec4ed0886a5f4069be6b088f7dc77980"
+    },
+    "assets/nature/bark_debris_01/bark.bin": {
+      "id": "914dc0a11d6f4bd7a1a8ee8b34c050fc"
+    },
+    "assets/nature/bark_debris_01/bark.gltf": {
+      "id": "d6e3934553454551b68e800e74574d9d"
+    },
+    "assets/nature/bark_debris_01/bark_debris_01_arm.jpg": {
+      "id": "2fed1b85b0f1467bb19a9ab74221065e"
+    },
+    "assets/nature/bark_debris_01/bark_debris_01_diff.jpg": {
+      "id": "02912e54004149f2bb8202a243362a2b"
+    },
+    "assets/nature/bark_debris_01/bark_debris_01_nor_gl.jpg": {
+      "id": "ac004267e1ad4e53af7665ce48b7c7bc"
+    },
+    "assets/nature/bark_debris_01/bark_far.bin": {
+      "id": "27427620294f4a3d85b0dd55297f6b00"
+    },
+    "assets/nature/bark_debris_01/bark_far.gltf": {
+      "id": "25035c8c2549421094f716eaacda174a"
+    },
+    "assets/nature/bark_debris_01/bark_speck.bin": {
+      "id": "df6147962380424fb755ffffd6083518"
+    },
+    "assets/nature/bark_debris_01/bark_speck.gltf": {
+      "id": "0feddfc4a7ac488d8d30a94dade41dc9"
+    },
+    "assets/nature/cheiridopsis_succulent/cheiridopsis_succulent_arm.jpg": {
+      "id": "5a1ee04a8a2444faac4000aca5016e4a"
+    },
+    "assets/nature/cheiridopsis_succulent/cheiridopsis_succulent_diff.png": {
+      "id": "5b2c767d73404165b12b43a7f935d882"
+    },
+    "assets/nature/cheiridopsis_succulent/cheiridopsis_succulent_nor_gl.jpg": {
+      "id": "d508aeb298da4070941ebebc841386b6"
+    },
+    "assets/nature/cheiridopsis_succulent/succulent.bin": {
+      "id": "c1bb66a31a9042cdbc3dae0c4cd8345b"
+    },
+    "assets/nature/cheiridopsis_succulent/succulent.gltf": {
+      "id": "5fc5f2ea04ed40d8a713a3c998a81354"
+    },
+    "assets/nature/cheiridopsis_succulent/succulent_far.bin": {
+      "id": "29370312c9c744918e9f79ad5ada7fde"
+    },
+    "assets/nature/cheiridopsis_succulent/succulent_far.gltf": {
+      "id": "f16fd46b05564d07b3250de2a4bf6ffd"
+    },
+    "assets/nature/cheiridopsis_succulent/succulent_speck.bin": {
+      "id": "4cb604e7b78c4a13b2c589ba014ce4fd"
+    },
+    "assets/nature/cheiridopsis_succulent/succulent_speck.gltf": {
+      "id": "6750251228a645cba8fcbab9e428fad7"
+    },
+    "assets/nature/crystalline_iceplant/crystalline_iceplant_arm.jpg": {
+      "id": "81352c521c6748d7bf43630f678da123"
+    },
+    "assets/nature/crystalline_iceplant/crystalline_iceplant_diff.png": {
+      "id": "143ffc0cbb7b45d1857c9e2d5a401b40"
+    },
+    "assets/nature/crystalline_iceplant/crystalline_iceplant_nor_gl.jpg": {
+      "id": "51ee56144e6e4945b062e990413c8a2f"
+    },
+    "assets/nature/crystalline_iceplant/iceplant.bin": {
+      "id": "23adddba41474f30a11ab641e275c6af"
+    },
+    "assets/nature/crystalline_iceplant/iceplant.gltf": {
+      "id": "ac5f5e775c7c49cf98670eab33193fe2"
+    },
+    "assets/nature/crystalline_iceplant/iceplant_far.bin": {
+      "id": "455dab64e23441929be2983a4ff7e014"
+    },
+    "assets/nature/crystalline_iceplant/iceplant_far.gltf": {
+      "id": "244e55c4e1af4a92a111e0b7360380c8"
+    },
+    "assets/nature/crystalline_iceplant/iceplant_speck.bin": {
+      "id": "d3797df0d7d8434aaf56323ad416270f"
+    },
+    "assets/nature/crystalline_iceplant/iceplant_speck.gltf": {
+      "id": "8ba26a59a47048caa91a42f691ebfeee"
+    },
+    "assets/nature/dead_quiver_trunk/dead_quiver_trunk_arm.jpg": {
+      "id": "d85eaab05a0c4856848b9302da76556c"
+    },
+    "assets/nature/dead_quiver_trunk/dead_quiver_trunk_diff.jpg": {
+      "id": "2a8df5e520de47d2bcbd11efcd64b294"
+    },
+    "assets/nature/dead_quiver_trunk/dead_quiver_trunk_nor_gl.jpg": {
+      "id": "a1ee9034d9144d73b0b8433027656f0e"
+    },
+    "assets/nature/dead_quiver_trunk/driftwood.bin": {
+      "id": "eecaa127efdd4e8da5f10e4519708fb6"
+    },
+    "assets/nature/dead_quiver_trunk/driftwood.gltf": {
+      "id": "a11e39800b6b4e68887595bac1bf0035"
+    },
+    "assets/nature/dead_quiver_trunk/driftwood_far.bin": {
+      "id": "171aa0954a0c4caba9b3d7d48bb26674"
+    },
+    "assets/nature/dead_quiver_trunk/driftwood_far.gltf": {
+      "id": "0bb690b7f83b4efdb47838c4af829632"
+    },
+    "assets/nature/dead_quiver_trunk/driftwood_speck.bin": {
+      "id": "20488f3506f246d884aa105f461bd7e2"
+    },
+    "assets/nature/dead_quiver_trunk/driftwood_speck.gltf": {
+      "id": "2cd63a1fde0c470682668959578beeff"
+    },
+    "assets/nature/dead_tree_trunk/dead_tree_trunk_arm.jpg": {
+      "id": "284623550c424fa7ae5956d0079398dd"
+    },
+    "assets/nature/dead_tree_trunk/dead_tree_trunk_diff.jpg": {
+      "id": "2741afe741bc44a5b4ea4945392ff96d"
+    },
+    "assets/nature/dead_tree_trunk/dead_tree_trunk_nor_gl.jpg": {
+      "id": "12e64eaec86c46109f537e4fd3505d72"
+    },
+    "assets/nature/dead_tree_trunk/log_thin.bin": {
+      "id": "7f94b78a0b1443c9ba4cd291ae476e13"
+    },
+    "assets/nature/dead_tree_trunk/log_thin.gltf": {
+      "id": "309f20b0ccd74bccb722f84057b80bf7"
+    },
+    "assets/nature/dead_tree_trunk/log_thin_far.bin": {
+      "id": "f006469ff2ee4445a355ad633f9852f2"
+    },
+    "assets/nature/dead_tree_trunk/log_thin_far.gltf": {
+      "id": "f6a265e34df340b485f40f49b80a5233"
+    },
+    "assets/nature/dead_tree_trunk/log_thin_speck.bin": {
+      "id": "f696419568d142cda535264f933ffc35"
+    },
+    "assets/nature/dead_tree_trunk/log_thin_speck.gltf": {
+      "id": "36dff5ee18324d849709ae53827eed87"
+    },
+    "assets/nature/dead_tree_trunk_02/dead_tree_trunk_02_arm.jpg": {
+      "id": "f31a9d1a9c9d40718a7eb1b22812e78a"
+    },
+    "assets/nature/dead_tree_trunk_02/dead_tree_trunk_02_diff.jpg": {
+      "id": "a63a6da5bccc455d99162230cb9e3885"
+    },
+    "assets/nature/dead_tree_trunk_02/dead_tree_trunk_02_nor_gl.jpg": {
+      "id": "767866457cdb4bce9f30a0ba8c05d980"
+    },
+    "assets/nature/dead_tree_trunk_02/log.bin": {
+      "id": "7ba74ede5909434498375c54e87e8951"
+    },
+    "assets/nature/dead_tree_trunk_02/log.gltf": {
+      "id": "89f80b7cffd84427814ae3f8eb9a08c6"
+    },
+    "assets/nature/dead_tree_trunk_02/log_far.bin": {
+      "id": "09378959c5544a6aa8e652a7a2cb7776"
+    },
+    "assets/nature/dead_tree_trunk_02/log_far.gltf": {
+      "id": "d0cf9ddfe3e547b881f3028dd4e32182"
+    },
+    "assets/nature/dead_tree_trunk_02/log_speck.bin": {
+      "id": "a99e86422a944a79982beaf5ec928ea0"
+    },
+    "assets/nature/dead_tree_trunk_02/log_speck.gltf": {
+      "id": "3582c55b4ad44de8a8225ba8ecfb5312"
+    },
+    "assets/nature/dry_branches_medium_01/branch.bin": {
+      "id": "ec8821ef95c04f8eb60617b61f148dea"
+    },
+    "assets/nature/dry_branches_medium_01/branch.gltf": {
+      "id": "055be9c759bf45e5ae343e3fd083600b"
+    },
+    "assets/nature/dry_branches_medium_01/branch_far.bin": {
+      "id": "cfd4ed4ad718429697bb55b69826be1d"
+    },
+    "assets/nature/dry_branches_medium_01/branch_far.gltf": {
+      "id": "cf86e32f111a413c8d69393599f769a4"
+    },
+    "assets/nature/dry_branches_medium_01/branch_speck.bin": {
+      "id": "a8bcb02c6e5f4e4eafbec1f6279579c0"
+    },
+    "assets/nature/dry_branches_medium_01/branch_speck.gltf": {
+      "id": "f7627d593c1e4f7d9b20e0bf2e2b7887"
+    },
+    "assets/nature/dry_branches_medium_01/dry_branches_medium_01_arm.jpg": {
+      "id": "d02c0783ea8d4f95b6e39766d4737378"
+    },
+    "assets/nature/dry_branches_medium_01/dry_branches_medium_01_diff.jpg": {
+      "id": "9fb0f3f2594f491691718d29111e6af7"
+    },
+    "assets/nature/dry_branches_medium_01/dry_branches_medium_01_nor_gl.jpg": {
+      "id": "43904cb5722f488fa7c240a685199dfd"
+    },
+    "assets/nature/fern_02/fern.bin": {
+      "id": "4443f5d0e960487aa6ebfa55755ce7e3"
+    },
+    "assets/nature/fern_02/fern.gltf": {
+      "id": "4aff8b69305c4c9aab92701ee3bc7518"
+    },
+    "assets/nature/fern_02/fern_02_arm.jpg": {
+      "id": "df05d3ccbd024461bd2d75de7cd34b7e"
+    },
+    "assets/nature/fern_02/fern_02_diff.png": {
+      "id": "b2bd1162320c4ec6acc12087dc238eea"
+    },
+    "assets/nature/fern_02/fern_02_nor_gl.jpg": {
+      "id": "fd097358bcc04dc793f9061c7b8e1845"
+    },
+    "assets/nature/fern_02/fern_far.bin": {
+      "id": "7f403129503a4fb5a6c540605a93bacb"
+    },
+    "assets/nature/fern_02/fern_far.gltf": {
+      "id": "aa5d322694644a9baf08385ee9f2dd13"
+    },
+    "assets/nature/fern_02/fern_speck.bin": {
+      "id": "710c3f8862ec40f89c24f564948e1ea5"
+    },
+    "assets/nature/fern_02/fern_speck.gltf": {
+      "id": "795eb041162746b38678b19a5c860bbe"
+    },
+    "assets/nature/flower_gazania/flower_gazania_arm.jpg": {
+      "id": "6236a14b38cd40fb82cc2a256594ee32"
+    },
+    "assets/nature/flower_gazania/flower_gazania_diff.png": {
+      "id": "3aa953c5f44f47b290ef72e3f53111d7"
+    },
+    "assets/nature/flower_gazania/flower_gazania_nor_gl.jpg": {
+      "id": "b29e7698d27d4f29816b0eed8919b0e5"
+    },
+    "assets/nature/flower_gazania/gazania.bin": {
+      "id": "0cd56946e99e431bad046035d12458cb"
+    },
+    "assets/nature/flower_gazania/gazania.gltf": {
+      "id": "c0593037071b4e43bf9ddb86cbcf7651"
+    },
+    "assets/nature/flower_gazania/gazania_far.bin": {
+      "id": "fa2c7e2d94074a25ae3e050078aea075"
+    },
+    "assets/nature/flower_gazania/gazania_far.gltf": {
+      "id": "7ef87cfcb7ae4844bda9aaf737294fd2"
+    },
+    "assets/nature/flower_gazania/gazania_speck.bin": {
+      "id": "440844f428534a3bbc814bb412e69eb0"
+    },
+    "assets/nature/flower_gazania/gazania_speck.gltf": {
+      "id": "67c64c8fe9c54435be307a0bc7fc3d16"
+    },
+    "assets/nature/grass_medium_02/grass_medium_02_arm.jpg": {
+      "id": "e87d511598a24297b915c8b1a564fc56"
+    },
+    "assets/nature/grass_medium_02/grass_medium_02_diff.png": {
+      "id": "1eb6a764f8714daf8f74f609515828a2"
+    },
+    "assets/nature/grass_medium_02/grass_medium_02_nor_gl.jpg": {
+      "id": "f18c97be7c0c4b159b54e5d6022d6e6f"
+    },
+    "assets/nature/grass_medium_02/tussock.bin": {
+      "id": "8cc4278607f241c8bb394a4d0504d9f2"
+    },
+    "assets/nature/grass_medium_02/tussock.gltf": {
+      "id": "fdb4af72a21b420f8d08761b22330c35"
+    },
+    "assets/nature/grass_medium_02/tussock_far.bin": {
+      "id": "1fa9c1b369c24b64a13421ba39a1ceb2"
+    },
+    "assets/nature/grass_medium_02/tussock_far.gltf": {
+      "id": "8b0c0851082d4207b95be2c7cd29923a"
+    },
+    "assets/nature/grass_medium_02/tussock_speck.bin": {
+      "id": "919d2b950cf34f5f99789e34da4f19aa"
+    },
+    "assets/nature/grass_medium_02/tussock_speck.gltf": {
+      "id": "af17df320e9d4406a3599ca2fe9bf364"
+    },
+    "assets/nature/island_tree_01/island_tree_01_arm.jpg": {
+      "id": "f74a4e6586a34c8eaba1310cbd9b1d05"
+    },
+    "assets/nature/island_tree_01/island_tree_01_branches_arm.jpg": {
+      "id": "665be199b6684deb8858d88262ccd7cc"
+    },
+    "assets/nature/island_tree_01/island_tree_01_branches_diff.jpg": {
+      "id": "96cf209ce0584551ada60e6df58de844"
+    },
+    "assets/nature/island_tree_01/island_tree_01_branches_nor_gl.jpg": {
+      "id": "56925fe5745b4109be136c09b263c633"
+    },
+    "assets/nature/island_tree_01/island_tree_01_diff.jpg": {
+      "id": "bbf5da6207ac4df9ba245fcfa5ee8b0b"
+    },
+    "assets/nature/island_tree_01/island_tree_01_leaves_arm.jpg": {
+      "id": "06efcaff676742c1b2221233137f8679"
+    },
+    "assets/nature/island_tree_01/island_tree_01_leaves_diff.png": {
+      "id": "c8ec744f92c34259ad059d1593d75c7b"
+    },
+    "assets/nature/island_tree_01/island_tree_01_leaves_nor_gl.jpg": {
+      "id": "1f13cd3b8a0040539ef7f557ef731b30"
+    },
+    "assets/nature/island_tree_01/island_tree_01_nor_gl.jpg": {
+      "id": "a49b8b2ec4514cc3b36d3a3a36792836"
+    },
+    "assets/nature/island_tree_01/tree_leaning.bin": {
+      "id": "b56d82e62606413b893e18a16ffb6ea4"
+    },
+    "assets/nature/island_tree_01/tree_leaning.gltf": {
+      "id": "876a590692d240998ad977c978184d4a"
+    },
+    "assets/nature/island_tree_01/tree_leaning_far.bin": {
+      "id": "9c0b49639cfd41608ab9b78f49a5123d"
+    },
+    "assets/nature/island_tree_01/tree_leaning_far.gltf": {
+      "id": "e59e4839942548a2a21078c2a773c102"
+    },
+    "assets/nature/island_tree_01/tree_leaning_picture.png": {
+      "id": "156e45a47e2944138b895bc8663bcd09"
+    },
+    "assets/nature/island_tree_01/tree_leaning_speck.bin": {
+      "id": "9bb381bca38c4d378ef01b1d6362b87a"
+    },
+    "assets/nature/island_tree_01/tree_leaning_speck.gltf": {
+      "id": "a104f9e0d39343f9a8a70148b520a9f7"
+    },
+    "assets/nature/island_tree_02/island_tree_02_arm.jpg": {
+      "id": "26aa5506add542f8a64a90dd60daccec"
+    },
+    "assets/nature/island_tree_02/island_tree_02_branches_arm.jpg": {
+      "id": "c3baff65d5a44c329c3084f2ce9d2de9"
+    },
+    "assets/nature/island_tree_02/island_tree_02_branches_diff.jpg": {
+      "id": "396ca6d41ef24c54b6e30d3ca9df5d6d"
+    },
+    "assets/nature/island_tree_02/island_tree_02_branches_nor_gl.jpg": {
+      "id": "e6b45591b3384b7d860c2deffb97ae72"
+    },
+    "assets/nature/island_tree_02/island_tree_02_diff.jpg": {
+      "id": "025865f1fea64836a81be744ffeed33c"
+    },
+    "assets/nature/island_tree_02/island_tree_02_leaves_arm.jpg": {
+      "id": "d54e00d7c3464f73b6db6ca2162ba0e7"
+    },
+    "assets/nature/island_tree_02/island_tree_02_leaves_diff.png": {
+      "id": "08598dc9c8234b7286a673d257005f26"
+    },
+    "assets/nature/island_tree_02/island_tree_02_leaves_nor_gl.jpg": {
+      "id": "e37b43a7b6044f7ab37bd92b6a84946e"
+    },
+    "assets/nature/island_tree_02/island_tree_02_nor_gl.jpg": {
+      "id": "fa15512594204701b39001b5559ad928"
+    },
+    "assets/nature/island_tree_02/tree_low.bin": {
+      "id": "fe06a3dec3db43d3b3bbdaedc0ea4f19"
+    },
+    "assets/nature/island_tree_02/tree_low.gltf": {
+      "id": "c6d7161c7ce54fc1896b7d32b37e5bf1"
+    },
+    "assets/nature/island_tree_02/tree_low_far.bin": {
+      "id": "9c5303d85f624fe98594c8800530220e"
+    },
+    "assets/nature/island_tree_02/tree_low_far.gltf": {
+      "id": "90d47fadb95541ecbc93c6a3b54c5859"
+    },
+    "assets/nature/island_tree_02/tree_low_picture.png": {
+      "id": "9a081aa4cf104661b5aca3cf16f13f61"
+    },
+    "assets/nature/island_tree_02/tree_low_speck.bin": {
+      "id": "069ee21bba03435da86c75853cd5ec7a"
+    },
+    "assets/nature/island_tree_02/tree_low_speck.gltf": {
+      "id": "ef73787406ec4eacbc20ca4d5d6c785a"
+    },
+    "assets/nature/lambis_shell/lambis_shell_arm.jpg": {
+      "id": "537cff6c756b46419b10c095410d48d4"
+    },
+    "assets/nature/lambis_shell/lambis_shell_diff.jpg": {
+      "id": "7998802041084c6ab182ce03540295be"
+    },
+    "assets/nature/lambis_shell/lambis_shell_nor_gl.jpg": {
+      "id": "db896d9665a74cb58f7cbf205fd84406"
+    },
+    "assets/nature/lambis_shell/shell.bin": {
+      "id": "5d022c3d81bd4ce199c68c64c8f8763f"
+    },
+    "assets/nature/lambis_shell/shell.gltf": {
+      "id": "c44a78f87d95446e9b7b3f7fa406947d"
+    },
+    "assets/nature/lambis_shell/shell_far.bin": {
+      "id": "6d584091e52c46ce8ab0a6fb5c872d0c"
+    },
+    "assets/nature/lambis_shell/shell_far.gltf": {
+      "id": "0c45c9692dcb43fdbaebab82f36346d3"
+    },
+    "assets/nature/lambis_shell/shell_speck.bin": {
+      "id": "1a38a81b11ad4c02bbea901c1f8a984a"
+    },
+    "assets/nature/lambis_shell/shell_speck.gltf": {
+      "id": "0e46d5a5a24248aba490ff93e637ce18"
+    },
+    "assets/nature/namaqualand_boulder_02/namaqualand_boulder_02_arm.jpg": {
+      "id": "438527ef9965461186d51cffc0e3d6d1"
+    },
+    "assets/nature/namaqualand_boulder_02/namaqualand_boulder_02_diff.jpg": {
+      "id": "3efe4912474a479bb66396981fc2c91d"
+    },
+    "assets/nature/namaqualand_boulder_02/namaqualand_boulder_02_nor_gl.jpg": {
+      "id": "358355415ede43869a55a998a8bd5e20"
+    },
+    "assets/nature/namaqualand_boulder_02/rock_slab.bin": {
+      "id": "bfdcb12203084ab19bd16d3456cdd4cf"
+    },
+    "assets/nature/namaqualand_boulder_02/rock_slab.gltf": {
+      "id": "b3b85cbd692247ff879524889dc5b537"
+    },
+    "assets/nature/namaqualand_boulder_02/rock_slab_far.bin": {
+      "id": "6205a12a65674fdeb148250f933420dd"
+    },
+    "assets/nature/namaqualand_boulder_02/rock_slab_far.gltf": {
+      "id": "bc5c1fa9b0ea43f29f94416e37438964"
+    },
+    "assets/nature/namaqualand_boulder_02/rock_slab_speck.bin": {
+      "id": "3f7672a03f4e4950b1d0aadb04221584"
+    },
+    "assets/nature/namaqualand_boulder_02/rock_slab_speck.gltf": {
+      "id": "86e355ee26a14a7cb4386a250a1a0590"
+    },
+    "assets/nature/namaqualand_boulder_03/boulder_tall.bin": {
+      "id": "40f2b93fc3544e92b42fbdb3d361aaa3"
+    },
+    "assets/nature/namaqualand_boulder_03/boulder_tall.gltf": {
+      "id": "6efed41fdd63493abd3e3f23ff47b3df"
+    },
+    "assets/nature/namaqualand_boulder_03/boulder_tall_far.bin": {
+      "id": "307a22a566194be4ac8189803d3bbba9"
+    },
+    "assets/nature/namaqualand_boulder_03/boulder_tall_far.gltf": {
+      "id": "3e1bac04f4784862a59a3829bfa7b42f"
+    },
+    "assets/nature/namaqualand_boulder_03/boulder_tall_speck.bin": {
+      "id": "53f0d56f834f40d09065758ec327b1e9"
+    },
+    "assets/nature/namaqualand_boulder_03/boulder_tall_speck.gltf": {
+      "id": "05aacd7ca5e3402b8ce26c60298e777c"
+    },
+    "assets/nature/namaqualand_boulder_03/namaqualand_boulder_03_arm.jpg": {
+      "id": "0af6447a4d124f228c1f798b992e2f04"
+    },
+    "assets/nature/namaqualand_boulder_03/namaqualand_boulder_03_diff.jpg": {
+      "id": "7ffe2a5fde73435a80957809ec7372e9"
+    },
+    "assets/nature/namaqualand_boulder_03/namaqualand_boulder_03_nor_gl.jpg": {
+      "id": "7f0e61eb58dd4193a63b7d1ad7e1786b"
+    },
+    "assets/nature/namaqualand_boulder_04/boulder_wide.bin": {
+      "id": "43ebea028e914d258746692b3597d7c4"
+    },
+    "assets/nature/namaqualand_boulder_04/boulder_wide.gltf": {
+      "id": "01a2054bd9f649d99f57eaa1a346d641"
+    },
+    "assets/nature/namaqualand_boulder_04/boulder_wide_far.bin": {
+      "id": "dd9a14d9004f488db7951590daf07198"
+    },
+    "assets/nature/namaqualand_boulder_04/boulder_wide_far.gltf": {
+      "id": "8ce289cb80e544369e89275910cbffa8"
+    },
+    "assets/nature/namaqualand_boulder_04/boulder_wide_speck.bin": {
+      "id": "dcee57c9c31b4513bc45d50533124863"
+    },
+    "assets/nature/namaqualand_boulder_04/boulder_wide_speck.gltf": {
+      "id": "3c68cc2afe7f4a7f9fc08b2c0a812205"
+    },
+    "assets/nature/namaqualand_boulder_04/namaqualand_boulder_04_arm.jpg": {
+      "id": "5a18950baf6c4aa4b8214580b2072549"
+    },
+    "assets/nature/namaqualand_boulder_04/namaqualand_boulder_04_diff.jpg": {
+      "id": "a32abf1e1dc64648b32440e067f55fb2"
+    },
+    "assets/nature/namaqualand_boulder_04/namaqualand_boulder_04_nor_gl.jpg": {
+      "id": "257a4e9b03f245b5a3c6bb29c3d915b1"
+    },
+    "assets/nature/namaqualand_boulder_05/namaqualand_boulder_05_arm.jpg": {
+      "id": "8fc4ad1d41944b308b47f5173e0247d2"
+    },
+    "assets/nature/namaqualand_boulder_05/namaqualand_boulder_05_diff.jpg": {
+      "id": "7ce03ef6e3d84503add3d090fb0adc82"
+    },
+    "assets/nature/namaqualand_boulder_05/namaqualand_boulder_05_nor_gl.jpg": {
+      "id": "fa91fb61625541028fd26d42e0c54b72"
+    },
+    "assets/nature/namaqualand_boulder_05/rock_small.bin": {
+      "id": "f53a7bf66e144229a44dc438ce119526"
+    },
+    "assets/nature/namaqualand_boulder_05/rock_small.gltf": {
+      "id": "9b1cf24cae894943b99e068f6abe9602"
+    },
+    "assets/nature/namaqualand_boulder_05/rock_small_far.bin": {
+      "id": "c169be3f7d4048a688169eca2a4aa96d"
+    },
+    "assets/nature/namaqualand_boulder_05/rock_small_far.gltf": {
+      "id": "481ca36c45e94015a963aaa59451af61"
+    },
+    "assets/nature/namaqualand_boulder_05/rock_small_speck.bin": {
+      "id": "7665202561cf435c9ee746c0d6446265"
+    },
+    "assets/nature/namaqualand_boulder_05/rock_small_speck.gltf": {
+      "id": "17f6f8e0c2884e66bebd800aeef63486"
+    },
+    "assets/nature/namaqualand_rocks_01/namaqualand_rocks_01_arm.jpg": {
+      "id": "3e1d647526bf49e283c9787c043886c3"
+    },
+    "assets/nature/namaqualand_rocks_01/namaqualand_rocks_01_diff.jpg": {
+      "id": "46925932e71e48ce8f848fed1dc60c9f"
+    },
+    "assets/nature/namaqualand_rocks_01/namaqualand_rocks_01_nor_gl.jpg": {
+      "id": "d7fcef6b69d64485bf6577dc1bc8b94c"
+    },
+    "assets/nature/namaqualand_rocks_01/pebble.bin": {
+      "id": "bc5c1127a74644bfbfca55272b6ba0d7"
+    },
+    "assets/nature/namaqualand_rocks_01/pebble.gltf": {
+      "id": "51f756044bbc46fc8eeac889e4f9be89"
+    },
+    "assets/nature/namaqualand_rocks_01/pebble_far.bin": {
+      "id": "8156066eb02741f1b32686e279d72cba"
+    },
+    "assets/nature/namaqualand_rocks_01/pebble_far.gltf": {
+      "id": "56e9183b3ab04e14ab6cf764267778e6"
+    },
+    "assets/nature/namaqualand_rocks_01/pebble_speck.bin": {
+      "id": "db44c20ad4b248d6a1b0ebb68f12c063"
+    },
+    "assets/nature/namaqualand_rocks_01/pebble_speck.gltf": {
+      "id": "3c17824fbb8c461b99f1f3378b73577e"
+    },
+    "assets/nature/periwinkle_plant/periwinkle.bin": {
+      "id": "75abd01797174106849fcc17133a2873"
+    },
+    "assets/nature/periwinkle_plant/periwinkle.gltf": {
+      "id": "4fdb32d8d9fb452792dbcd606327e036"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_far.bin": {
+      "id": "7a8e6a8b933a452195215404395eb8cb"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_far.gltf": {
+      "id": "53f28ab3abed4dd8823e53e05c3a8e1b"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_plant_arm.jpg": {
+      "id": "bb7e1330a3744ebdbf980b722a187168"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_plant_diff.png": {
+      "id": "203893592eb54f0b94fd49f05536a2bf"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_plant_nor_gl.jpg": {
+      "id": "4d48ef0ebb454e4f8fb367412723d4c0"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_speck.bin": {
+      "id": "62d2a2dfb4fd4506b0d77ff9ce94994c"
+    },
+    "assets/nature/periwinkle_plant/periwinkle_speck.gltf": {
+      "id": "1b57c5dae10d4ee4bc7fc838da4ca629"
+    },
+    "assets/nature/root_cluster_02/root_cluster_02_arm.jpg": {
+      "id": "42f83930c0b24f039f56024b0b7af9ef"
+    },
+    "assets/nature/root_cluster_02/root_cluster_02_diff.jpg": {
+      "id": "27797972f0824a6eaa5685483af200b8"
+    },
+    "assets/nature/root_cluster_02/root_cluster_02_nor_gl.jpg": {
+      "id": "74ca0fadc5b74bb4a77fe1165b0599de"
+    },
+    "assets/nature/root_cluster_02/roots.bin": {
+      "id": "258b748c5c6d4a91ac22efd76edde0dd"
+    },
+    "assets/nature/root_cluster_02/roots.gltf": {
+      "id": "f636d3c304fe4f04b1ec09b0a1a77535"
+    },
+    "assets/nature/root_cluster_02/roots_far.bin": {
+      "id": "16fd1699397942d78bf3ab81e566c41e"
+    },
+    "assets/nature/root_cluster_02/roots_far.gltf": {
+      "id": "a6032eaccec64fd18bf2cbd7e5129e6b"
+    },
+    "assets/nature/root_cluster_02/roots_speck.bin": {
+      "id": "dc98844ba61e4a58af801738be0072af"
+    },
+    "assets/nature/root_cluster_02/roots_speck.gltf": {
+      "id": "ea6edf0df3ba4fbb8a26ee7bc8697f06"
+    },
+    "assets/nature/searsia_burchellii/bush_wide.bin": {
+      "id": "c069befd8cfc43698fbb5a77f62cb617"
+    },
+    "assets/nature/searsia_burchellii/bush_wide.gltf": {
+      "id": "6ff5c9241eee4665904a9a990c3b0462"
+    },
+    "assets/nature/searsia_burchellii/bush_wide_far.bin": {
+      "id": "857f4a4579184364a241f5a877ba0e93"
+    },
+    "assets/nature/searsia_burchellii/bush_wide_far.gltf": {
+      "id": "199bbdd4bf1c49daa6a42894cf02d529"
+    },
+    "assets/nature/searsia_burchellii/bush_wide_picture.png": {
+      "id": "13096b2fc4c2443c8dd6bd046a8c27b1"
+    },
+    "assets/nature/searsia_burchellii/bush_wide_speck.bin": {
+      "id": "0f07b3afbdf44b7c921929009a95f2a4"
+    },
+    "assets/nature/searsia_burchellii/bush_wide_speck.gltf": {
+      "id": "caca512595694ee5b8029be1952a4e02"
+    },
+    "assets/nature/searsia_burchellii/searsia_burchellii_arm.jpg": {
+      "id": "26d8b891af8f4453ac96a296114e81b6"
+    },
+    "assets/nature/searsia_burchellii/searsia_burchellii_diff.png": {
+      "id": "ca3cdee553b54ccd8b97b46a73620e42"
+    },
+    "assets/nature/searsia_burchellii/searsia_burchellii_nor_gl.jpg": {
+      "id": "dba2d9c4147a4c5a99089c0f4f059ad0"
+    },
+    "assets/nature/searsia_lucida/bush_round.bin": {
+      "id": "99d6c6c5426e4d87b8f253e5d6c1fa99"
+    },
+    "assets/nature/searsia_lucida/bush_round.gltf": {
+      "id": "942c2f98b8b2454da036ccbc2e471ae2"
+    },
+    "assets/nature/searsia_lucida/bush_round_far.bin": {
+      "id": "8a0d89c8e7394de7b23ed5ec88c51cb6"
+    },
+    "assets/nature/searsia_lucida/bush_round_far.gltf": {
+      "id": "b3128153a42e405f829231c12da60061"
+    },
+    "assets/nature/searsia_lucida/bush_round_picture.png": {
+      "id": "97da403e5ee14eef9db6879bd65afe23"
+    },
+    "assets/nature/searsia_lucida/bush_round_speck.bin": {
+      "id": "98f35173bed0428db63abab47443115d"
+    },
+    "assets/nature/searsia_lucida/bush_round_speck.gltf": {
+      "id": "2bede21bf37b4d18a426d0fdcc26424f"
+    },
+    "assets/nature/searsia_lucida/searsia_lucida_arm.jpg": {
+      "id": "10a5e6d0bbb54bcf8af10e7317e43704"
+    },
+    "assets/nature/searsia_lucida/searsia_lucida_diff.png": {
+      "id": "2f94e0df644f498da2316d0947067bbb"
+    },
+    "assets/nature/searsia_lucida/searsia_lucida_nor_gl.jpg": {
+      "id": "875d6eecf32a41e99ff168ac7c5a8505"
+    }
+  }
+}

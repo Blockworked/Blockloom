@@ -1240,6 +1240,18 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 | `terrain.grass[].cull_distance` | number |  | Metres past which no grass draws. |
 | `terrain.grass[].density_map` | text |  | A density map in the terrain store; empty grows everywhere the layer does. |
 | `terrain.grass[].seed` | whole number from 0 |  |  |
+| `terrain.grass[].rules` | list of record |  | What it grows by besides, top to bottom (see `super::ecology`). |
+| `terrain.grass[].rules[].name` | text |  |  |
+| `terrain.grass[].rules[].enabled` | switch |  |  |
+| `terrain.grass[].rules[].source` | one of `Layer`, `Actor`, `Corridor`, `Paint`, `Mask`, `Shore`, `Height`, `Shelter` |  |  |
+| `terrain.grass[].rules[].of` | text |  | The layer, actor, corridor, paint layer or mask it measures, by name. Shore and Height take a water actor; empty is the first there is. |
+| `terrain.grass[].rules[].side` | one of `Around`, `Lee`, `Windward` |  |  |
+| `terrain.grass[].rules[].from` | number |  | The range it applies to in full. |
+| `terrain.grass[].rules[].to` | number |  |  |
+| `terrain.grass[].rules[].fade` | number |  | How softly it ends past the range. |
+| `terrain.grass[].rules[].effect` | one of `Only`, `More`, `Less`, `Grow`, `Resize` |  |  |
+| `terrain.grass[].rules[].amount` | number |  |  |
+| `terrain.grass[].rules[].size` | number |  | Size inside the range, times the layer's own. |
 | `terrain.scatter` | list of record | `[]` |  |
 | `terrain.scatter[].name` | text |  |  |
 | `terrain.scatter[].model` | text |  | A glTF/GLB file; its meshes draw at their node transforms. Empty draws `shape`. |
@@ -1260,12 +1272,32 @@ Add component calls it "Encounter zone". A 2D world starts it with its own defau
 | `terrain.scatter[].avoid_actors` | switch |  | Keep clear of other actors' footprints. |
 | `terrain.scatter[].collide` | switch |  | Give each instance a solid trunk (or rock) collider. |
 | `terrain.scatter[].radius` | number |  | Collider radius, metres, before scale. |
+| `terrain.scatter[].length` | number |  | Metres end to end along X of something that lies down, before scale: a log. It collides and is measured to as long as that. 0 stands up. |
 | `terrain.scatter[].lod1_distance` | number |  | Metres past which the lighter level draws. |
-| `terrain.scatter[].billboard` | text |  | An image drawn on crossed quads far away. Empty skips that level. |
+| `terrain.scatter[].billboard` | text |  | An image drawn on crossed quads far away, or a light model of its own. Empty skips that level. |
 | `terrain.scatter[].billboard_distance` | number |  |  |
 | `terrain.scatter[].cull_distance` | number |  | Metres past which nothing draws. |
 | `terrain.scatter[].density_map` | text |  | A density map in the terrain store; empty grows everywhere the rules allow. |
 | `terrain.scatter[].seed` | whole number from 0 |  |  |
+| `terrain.scatter[].rules` | list of record |  | What it grows by besides, top to bottom (see `super::ecology`). |
+| `terrain.scatter[].rules[].name` | text |  |  |
+| `terrain.scatter[].rules[].enabled` | switch |  |  |
+| `terrain.scatter[].rules[].source` | one of `Layer`, `Actor`, `Corridor`, `Paint`, `Mask`, `Shore`, `Height`, `Shelter` |  |  |
+| `terrain.scatter[].rules[].of` | text |  | The layer, actor, corridor, paint layer or mask it measures, by name. Shore and Height take a water actor; empty is the first there is. |
+| `terrain.scatter[].rules[].side` | one of `Around`, `Lee`, `Windward` |  |  |
+| `terrain.scatter[].rules[].from` | number |  | The range it applies to in full. |
+| `terrain.scatter[].rules[].to` | number |  |  |
+| `terrain.scatter[].rules[].fade` | number |  | How softly it ends past the range. |
+| `terrain.scatter[].rules[].effect` | one of `Only`, `More`, `Less`, `Grow`, `Resize` |  |  |
+| `terrain.scatter[].rules[].amount` | number |  |  |
+| `terrain.scatter[].rules[].size` | number |  | Size inside the range, times the layer's own. |
+| `terrain.ecology` | record |  | What the layers' rules share. |
+| `terrain.ecology.enabled` | switch |  | Off grows every layer as if it had no rules, from the same seeds. |
+| `terrain.ecology.wind` | number |  | Degrees the prevailing wind blows towards, clockwise from north, as the world's wind counts them. It is its own number so that a change of weather moves no tree. |
+| `terrain.ecology.masks` | list of record |  |  |
+| `terrain.ecology.masks[].name` | text |  |  |
+| `terrain.ecology.masks[].map` | text |  | Its map in the terrain store. Empty is painted nowhere. |
+| `terrain.ecology.masks[].keep_clear` | switch |  | Nothing at all grows where it is painted, whatever the rules say. |
 
 ## Corridor
 

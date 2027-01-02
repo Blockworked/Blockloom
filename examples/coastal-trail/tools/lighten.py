@@ -352,6 +352,21 @@ def settle(groups, lay):
     }
 
 
+def both_faces(g):
+    """A face for each side, lit from its own. Seen from behind, a leaf that
+    only says it has two sides is lit as if from under the ground."""
+    a, b, c = (g.pos[:, k] for k in range(3))
+    flat = np.cross(b - a, c - a)
+    flat /= np.maximum(np.linalg.norm(flat, axis=1, keepdims=True), 1e-12)
+    nor = g.nor - 2 * (g.nor * flat[:, None]).sum(2, keepdims=True) * flat[:, None]
+    front = g.nor.copy()
+    for n in (front, nor):
+        n[..., 2] = np.abs(n[..., 2])
+    return Group(
+        np.r_[g.pos, g.pos[:, ::-1]], np.r_[front, nor[:, ::-1]], np.r_[g.uv, g.uv[:, ::-1]]
+    )
+
+
 def maps(asset, source, out, side):
     """Shrinks the maps, folding an alpha map into its color map."""
     made = {}
@@ -430,6 +445,10 @@ def write(path, groups, materials):
     for name, g in groups.items():
         if not len(g):
             continue
+        # From afar there is nothing but the light to tell a plant by.
+        two = path.endswith("_speck") and materials[name].get("doubleSided")
+        if two:
+            g = both_faces(g)
         uv = g.uv.reshape(-1, 2).copy()
         repeat = materials[name]["repeat"]
         uv[:, 1] = 1 - uv[:, 1]
@@ -464,6 +483,7 @@ def write(path, groups, materials):
         out.append({
             "name": name,
             **{k: m[k] for k in ("doubleSided", "alphaMode", "alphaCutoff") if m.get(k)},
+            **({"doubleSided": False} if path.endswith("_speck") else {}),
             "pbrMetallicRoughness": {
                 "baseColorTexture": texture(m["color"]),
                 **({"metallicRoughnessTexture": texture(m["rough"])} if "rough" in m else {"roughnessFactor": 0.9}),

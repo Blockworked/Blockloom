@@ -49,3 +49,4 @@ plans/
 
 # What an open example project keeps for itself
 examples/*/.blockloom/
+examples/*/Cargo.toml
