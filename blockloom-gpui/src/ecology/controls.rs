@@ -423,6 +423,8 @@ impl EcologyPanel {
             .items_center()
             .min_h(px(26.))
             .gap_2()
+            // A narrow dock puts the label over what it names.
+            .when(self.width < WIDE, |d| d.flex_wrap().gap_y(px(2.)))
             .child(
                 div()
                     .w(px(150.))

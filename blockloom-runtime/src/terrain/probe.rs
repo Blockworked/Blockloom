@@ -14,7 +14,6 @@ const REACH: Color = Color::srgb(0.95, 0.85, 0.35);
 pub fn probe(
     mut editor: ResMut<SceneEditor>,
     engine: NonSend<Engine>,
-    mut pressed: Local<bool>,
     roots: Query<(&Transform, &Terrained)>,
     mut gizmos: Gizmos,
 ) {
@@ -42,8 +41,7 @@ pub fn probe(
             gizmos.circle(Isometry3d::new(at(end), flat), 0.15, REACH);
         }
     }
-    let (down, clicked) = (editor.brushing, editor.brushing && !*pressed);
-    *pressed = down;
+    let clicked = std::mem::take(&mut editor.pressed);
     if editor.view.tool != SceneTool::Probe {
         return;
     }

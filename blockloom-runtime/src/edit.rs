@@ -198,6 +198,9 @@ pub struct SceneEditor {
     outbox: Vec<RuntimeMessage>,
     /// The left button is down with the Brush tool on a terrain.
     pub brushing: bool,
+    /// The button went down with the Brush or Probe tool, until the tool
+    /// takes it. A quick click can be over before a slow frame sees it.
+    pub pressed: bool,
     /// Where the pointer looks into the world, for the terrain brush.
     pub pointer_ray: Option<Ray3d>,
     /// How far parallax drew each layer from its pose last frame, so a
@@ -266,6 +269,7 @@ impl Default for SceneEditor {
             hover: None,
             outbox: Vec::new(),
             brushing: false,
+            pressed: false,
             pointer_ray: None,
             parallax: HashMap::new(),
             plugin_stroke: None,
@@ -338,6 +342,7 @@ impl SceneEditor {
         self.drag = None;
         self.hover = None;
         self.brushing = false;
+        self.pressed = false;
         self.pointer_ray = None;
         self.plugin_stroke = None;
         self.plugin_hover = None;
@@ -796,6 +801,7 @@ fn press(
                 .is_some_and(|actor| actor.components.terrain().is_some()) =>
         {
             editor.brushing = true;
+            editor.pressed = true;
         }
         // The Tiles tool on a tilemap paints rather than picks.
         0 if editor.view.tool == SceneTool::Tiles

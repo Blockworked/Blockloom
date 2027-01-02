@@ -585,11 +585,13 @@ impl Stands {
                 percent(roll)
             ),
             Some(Why::Thin) => {
-                // The last step that took the chance under what was drawn.
+                // The last step that took the chance under what was drawn,
+                // or that left none at all: then no luck would have done.
+                let bar = if chance < 5e-4 { roll.min(5e-4) } else { roll };
                 let mut was = f32::INFINITY;
                 let mut by = None;
                 for (k, step) in trace.steps.iter().enumerate() {
-                    if was > roll && step.chance <= roll {
+                    if was > bar && step.chance <= bar {
                         by = Some(k);
                     }
                     was = step.chance;

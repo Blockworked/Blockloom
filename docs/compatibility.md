@@ -165,7 +165,7 @@ finite materials, and holds the recipe of everybody who was born, so editing a
 family never changes who is alive. A project without creatures is saved, sent
 and packed as before.
 
-Protocol 58 carries the scene view's Probe tool and the spot it marks, for
+Protocol 61 carries the scene view's Probe tool and the spot it marks, for
 terrains with [ecology rules](ecology.md). Rebuild the editor and player
 together. A terrain without rules or masks is saved, placed and drawn as
 before. The save and pack versions stay as they were: a built game ships the

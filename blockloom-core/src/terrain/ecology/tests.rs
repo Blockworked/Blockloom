@@ -568,6 +568,13 @@ fn a_reason_agrees_with_what_stands_there() {
                 }
                 let last = said.steps.last().unwrap();
                 assert!((last.chance - said.chance).abs() < 1e-6, "{said:?}");
+                // Where no luck would have done, the step that left none is
+                // to blame, not the layer's own density.
+                if let Some(step) = said.steps.iter().find(|s| s.decided)
+                    && said.chance < 5e-4
+                {
+                    assert!(step.chance <= 5e-4, "{said:?}");
+                }
             }
         }
     });

@@ -26,8 +26,9 @@ impl EcologyPanel {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(34.))
+            .min_h(px(34.))
             .px_2()
+            .when(self.width < WIDE, |d| d.flex_wrap().gap_y_1().py_1())
             .border_b_1()
             .border_color(soft)
             .child(
@@ -40,7 +41,7 @@ impl EcologyPanel {
             .child(self.line("Wind towards", "textDim"))
             .child(wind)
             .child(self.line("degrees", "textDim"))
-            .child(div().flex_1())
+            .when(self.width >= WIDE, |d| d.child(div().flex_1()))
             .when(self.width >= WIDE, |d| {
                 d.children(told.map(|told| self.line(told, "textDim")))
             })
@@ -482,6 +483,7 @@ impl EcologyPanel {
         // A chance over 1 grows everywhere, so the bars stop there.
         let most = said.steps.iter().map(|s| s.chance).fold(0.0, f32::max);
         let most = most.clamp(1e-4, 1.0);
+        let narrow = self.width < WIDE;
         let steps = said.steps.iter().enumerate().map(|(n, step)| {
             let wide = (step.chance.min(1.0) / most).clamp(0.0, 1.0);
             let tone = if step.decided { "accent" } else { "textDim" };
@@ -492,6 +494,7 @@ impl EcologyPanel {
                 .flex_none()
                 .items_center()
                 .gap_2()
+                .when(narrow, |d| d.flex_wrap().gap_y(px(2.)))
                 .when(rule.is_some(), |d| {
                     d.cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.pick(layer, rule, cx)))
@@ -527,8 +530,14 @@ impl EcologyPanel {
                 )
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
+                        .map(|d| {
+                            if narrow {
+                                d.w_full().pb_1()
+                            } else {
+                                d.flex_1()
+                            }
+                        })
                         .text_color(kit.c("textDim"))
                         .child(step.says.clone()),
                 )

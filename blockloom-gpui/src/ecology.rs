@@ -537,7 +537,8 @@ impl Focusable for EcologyPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{matters, terrains};
+    use serde_json::json;
 
     #[test]
     fn the_panel_looks_again_only_when_something_it_reads_changed() {
