@@ -164,7 +164,7 @@ fn main() -> Result<(), String> {
         // The stroke goes to a copy, so the project stays as it is.
         let mut copied = Vec::new();
         for name in store::names(&scene.spec) {
-            store::save(&out, &store::load(&scene.dir, &name)?)?;
+            store::save(&out, &store::load(&scene.dir, name)?)?;
             copied.push(name);
         }
         if let Some(grid) = maps.grid(brush.target) {

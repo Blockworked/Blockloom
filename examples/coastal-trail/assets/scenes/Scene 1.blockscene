@@ -3054,7 +3054,7 @@
             ],
             "depth": 30.0,
             "waves": {
-              "amplitude": 0.1,
+              "amplitude": 0.04,
               "wavelength": 11.0,
               "steepness": 0.5,
               "chop": 0.4,
@@ -3082,9 +3082,9 @@
               "glint": 1.0
             },
             "foam": {
-              "amount": 0.6,
+              "amount": 0.3,
               "color": "#F2F6F8",
-              "shore": 0.05,
+              "shore": 0.0,
               "crest": 0.45,
               "scale": 2.5,
               "drift": 0.2

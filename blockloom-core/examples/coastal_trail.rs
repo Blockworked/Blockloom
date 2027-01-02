@@ -1186,7 +1186,7 @@ fn build(dir: &Path) -> Result<Project, String> {
         depth: 30.0,
         ..WaterSpec::default()
     };
-    water.waves.amplitude = 0.1;
+    water.waves.amplitude = 0.04;
     water.waves.wavelength = 11.0;
     water.waves.direction = 20.0;
     // A calm day: a wind sea would wash right over the wrack line.
@@ -1194,8 +1194,8 @@ fn build(dir: &Path) -> Result<Project, String> {
     water.waves.wind = 0.0;
     water.look.shallow = "#4F8F86".into();
     water.look.deep = "#123C4C".into();
-    water.foam.shore = 0.05;
-    water.foam.amount = 0.6;
+    water.foam.shore = 0.0;
+    water.foam.amount = 0.3;
     sea.components.insert(ActorComponent::Water { water });
     scene.add_actor(sea);
 
