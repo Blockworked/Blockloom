@@ -121,6 +121,9 @@ pub struct Eclipse {
     pub left: f64,
 }
 
+/// Less than this much of the light kept off is a speck that nobody sees.
+const SPECK: f64 = 0.001;
+
 /// The next eclipse a place on the ground sees while its sun is up. None
 /// within `seconds` when there is none, and an error when that can't be
 /// told.
@@ -131,6 +134,20 @@ pub fn next_eclipse(
     seconds: f64,
     cap: Work,
 ) -> Result<Option<Eclipse>, String> {
+    Ok(eclipses(run, body, at, seconds, 1, cap)?.pop())
+}
+
+/// The next eclipses there, at most so many. Something so small before the
+/// star that it takes less than a thousandth of the light is left out.
+pub fn eclipses(
+    run: &Run,
+    body: &str,
+    at: [f64; 2],
+    seconds: f64,
+    most: usize,
+    cap: Work,
+) -> Result<Vec<Eclipse>, String> {
+    let mut all = Vec::new();
     let mut copy = run.imagine();
     copy.pause(false);
     let start = copy.epoch().step * PARTS;
@@ -139,6 +156,12 @@ pub fn next_eclipse(
     let mut spent = 0;
     let mut now = start;
     let mut open: Option<(Fine, Fine, f64)> = None;
+    let eclipse = |o: &(Fine, Fine, f64), ends: Fine| Eclipse {
+        begins: long(o.0 - start),
+        ends: long(ends - start),
+        deepest: long(o.1 - start),
+        left: o.2,
+    };
     while now < end {
         // A little at a time, so that what is kept of the past reaches back.
         let want = ((end - now) / PARTS).clamp(1, i64::from(time::RATE));
@@ -180,12 +203,13 @@ pub fn next_eclipse(
                     (None, true) => open = Some((a, least.0, least.1)),
                     (Some(o), true) if least.1 < o.2 => (o.1, o.2) = (least.0, least.1),
                     (Some(o), false) => {
-                        return Ok(Some(Eclipse {
-                            begins: long(o.0 - start),
-                            ends: long(a - start),
-                            deepest: long(o.1 - start),
-                            left: o.2,
-                        }));
+                        if o.2 < 1.0 - SPECK {
+                            all.push(eclipse(o, a));
+                        }
+                        open = None;
+                        if all.len() >= most {
+                            return Ok(all);
+                        }
                     }
                     _ => {}
                 }
@@ -193,15 +217,15 @@ pub fn next_eclipse(
             from = to;
         }
         if spent > cap {
+            // What was found so far is still so.
+            if !all.is_empty() {
+                return Ok(all);
+            }
             return Err("looking further takes too long: look less far ahead".into());
         }
     }
-    Ok(open.map(|o| Eclipse {
-        begins: long(o.0 - start),
-        ends: long(end - start),
-        deepest: long(o.1 - start),
-        left: o.2,
-    }))
+    all.extend(open.filter(|o| o.2 < 1.0 - SPECK).map(|o| eclipse(&o, end)));
+    Ok(all)
 }
 
 /// Seconds from noon to noon for a body that goes round another, its turning

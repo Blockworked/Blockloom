@@ -107,6 +107,9 @@ pub struct Stars {
     pub trouble: String,
     /// Something was asked of it that the editor should see at once.
     news: bool,
+    /// What the panel should read about that: why it was not done, or why
+    /// this run began from the start.
+    answer: String,
     /// The highest generation anybody has heard of.
     generation: u64,
 }
@@ -196,6 +199,7 @@ impl Stars {
         }
         self.key = None;
         self.trouble.clear();
+        self.answer.clear();
     }
 
     /// Begins one from the start, or goes on where the save was.
@@ -217,6 +221,7 @@ impl Stars {
                 Ok(run) => found = Some(run),
                 Err(Unfit::Another) => {
                     engine.save_data.celestial_before = engine.save_data.celestial.take();
+                    self.answer = "Started over: the system was changed since it was saved".into();
                     bridge::send(&RuntimeMessage::Say {
                         actor: String::new(),
                         text: "The star system was changed since it was saved, so it starts over"
@@ -231,6 +236,12 @@ impl Stars {
             }
         }
         let goes_on = found.is_some();
+        if let Some(run) = &mut found {
+            // Nobody comes back to a sky that races or stands still because
+            // it did when they left.
+            run.set_speed(system.speed);
+            run.pause(false);
+        }
         let mut run = match found {
             Some(run) => run,
             None => Run::new(system.clone(), grounded)?,
@@ -448,14 +459,16 @@ impl Stars {
         } else {
             Kind::Played
         };
-        let trouble = self.trouble.clone();
+        let (trouble, answer) = (self.trouble.clone(), self.answer.clone());
         match &self.open {
             Some(open) => Report {
                 trouble,
+                answer,
                 ..open.report(kind)
             },
             None => Report {
                 trouble,
+                answer,
                 kind,
                 ..Report::default()
             },
@@ -609,9 +622,13 @@ fn obey(
             Ask::Change { seen, change } => stars.change(EDITOR, Some(seen), change),
             ask => stars.ask(&mut engine, ask),
         };
-        if let Err(why) = done {
-            complain("", why);
-        }
+        stars.answer = match done {
+            Ok(()) => String::new(),
+            Err(why) => {
+                complain("", why.as_str());
+                format!("Not done: {why}")
+            }
+        };
     }
     if news {
         if let Some(open) = &mut stars.open {

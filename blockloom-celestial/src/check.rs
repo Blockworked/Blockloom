@@ -80,7 +80,8 @@ pub fn check(system: &System) -> Vec<Trouble> {
             "",
             "beat",
             true,
-            "The beat has to be from 0.05 to 86,400 seconds: change it under Rules".into(),
+            "The beat has to be from 0.05 to 86,400 seconds: change it under The whole system"
+                .into(),
         );
     }
     if system.speed > FASTEST {
@@ -99,7 +100,7 @@ pub fn check(system: &System) -> Vec<Trouble> {
             "",
             "brightness",
             true,
-            "The brightness has to be from 0 to 1000: change it under Rules".into(),
+            "The brightness has to be from 0 to 1000: change it under The whole system".into(),
         );
     }
     if let Solver::Even { seconds } = system.solver {
@@ -108,7 +109,7 @@ pub fn check(system: &System) -> Vec<Trouble> {
                 "",
                 "solver",
                 true,
-                "An even step has to be from 0.001 to 10,000,000 seconds: change it under Rules"
+                "An even step has to be from 0.001 to 10,000,000 seconds: change it under The whole system"
                     .into(),
             );
         }
@@ -117,7 +118,7 @@ pub fn check(system: &System) -> Vec<Trouble> {
                 "",
                 "solver",
                 true,
-                "Tides need careful steps: change the steps under Rules, or take the tides away"
+                "Tides need careful steps: change the steps under The whole system, or take the tides away"
                     .into(),
             );
         }
@@ -407,6 +408,22 @@ fn one(system: &System, k: usize, body: &Body) -> Vec<Trouble> {
     all
 }
 
+/// The names of those that go round each other, when `from` is one of them.
+fn ring(system: &System, from: &Body) -> Option<Vec<String>> {
+    let (mut names, mut at) = (Vec::new(), from);
+    for _ in &system.bodies {
+        names.push(at.name.clone());
+        let Start::Orbit(o) = &at.start else {
+            return None;
+        };
+        at = system.body(&o.around)?;
+        if at.id == from.id {
+            return Some(names);
+        }
+    }
+    None
+}
+
 /// Things that only show once everything is laid out.
 fn whole(system: &System, all: &mut Vec<Trouble>) {
     let mut say = |about: &str, field, stops, say: String| {
@@ -427,16 +444,18 @@ fn whole(system: &System, all: &mut Vec<Trouble>) {
             at = next;
         }
         if matches!(at.start, Start::Orbit(_)) {
-            say(
-                &body.id,
-                "around",
-                true,
-                format!(
-                    "{} goes round itself, or is more than {} deep: change what one of them goes round",
+            let why = match ring(system, at) {
+                Some(ring) => format!(
+                    "{} go round each other in a ring: have one of them go round something else",
+                    ring.join(", ")
+                ),
+                None => format!(
+                    "{} is a moon of a moon more than {} deep: have it go round something further in",
                     body.name,
                     orbit::DEEPEST
                 ),
-            );
+            };
+            say(&body.id, "around", true, why);
             return;
         }
     }

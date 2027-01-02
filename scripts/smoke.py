@@ -774,15 +774,15 @@ def flow_star_system(shell, work, env, args):
     authored = system()
     eclipses = shell.run("preview-star-system seconds=600")["result"]["eclipses"]
     first, second = eclipses[0]["next"], eclipses[1]["next"]
-    check(first and 280 < first["begins"] < 292 < first["ends"], f"no eclipse ahead at the landing: {eclipses}")
+    check(first and 55 < first[0]["begins"] < 67 < first[0]["ends"], f"no eclipse ahead at the landing: {eclipses}")
     check(not second, f"an eclipse ahead at the far shore: {eclipses}")
     shell.run("watch-star-system on=true")
     shell.run("run-project")
-    report(lambda r: 1 < r["seconds"] < 60, "it didn't begin at the start")
+    report(lambda r: 1 < r["seconds"] < 50, "it didn't begin at the start")
     ask({"pause": True})
     held = report(lambda r: r["pace"]["paused"], "it didn't hold")
-    ask({"step": 292 - held["seconds"]})
-    dark = report(lambda r: r["seconds"] > 291.9 and r["owed"] == 0, "it didn't go on to the eclipse")
+    ask({"step": 67 - held["seconds"]})
+    dark = report(lambda r: r["seconds"] > 66.9 and r["owed"] == 0, "it didn't go on to the eclipse")
     camp, far = dark["posts"][0]["light"], dark["posts"][1]["light"]
     check(camp[0] < 0.2 * camp[1], f"no eclipse at the landing: {camp}")
     check(far[0] == far[1] > 0, f"a shadow on the far shore: {far}")
@@ -793,7 +793,7 @@ def flow_star_system(shell, work, env, args):
     check(abs(after["bodies"][0]["power"] / 1e15 - 1) < 1e-9, "the star has another power")
     ask({"pause": False})
     ask({"speed": 60})
-    gone = report(lambda r: r["seconds"] > 420, "it didn't speed up")
+    gone = report(lambda r: r["seconds"] > 195, "it didn't speed up")
     time.sleep(3)
     shell.run("stop-project")
     check(system() == authored, "playing changed the project")
@@ -839,7 +839,7 @@ def flow_star_system_lan(shell, work, env, args):
     _, session = wait(lambda system, session: session.get("invite"), "LAN didn't open")
     # Late: the system is at its eclipse and the star has been changed.
     shell.run('ask-star-system ask={"speed":30}')
-    wait(lambda system, session: system["seconds"] > 286, "the host got to no eclipse")
+    wait(lambda system, session: system["seconds"] > 61, "the host got to no eclipse")
     shell.run('ask-star-system ask={"speed":1}')
     private = work / "star-invite.txt"
     private.touch(mode=0o600, exist_ok=False)

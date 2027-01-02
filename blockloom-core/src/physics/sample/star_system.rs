@@ -1,6 +1,6 @@
 //! A star, a planet and its moons that move by their own gravity. At the
-//! landing on Seabright the moon Ember covers the whole sun a few minutes in,
-//! and the far shore sees nothing of that. A pod flies between the two
+//! landing on Seabright the moon Ember covers the whole sun a minute in, and
+//! the far shore sees nothing of that. A pod flies between the two
 //! grounds, each of which stands still in a scene of its own; its keys are
 //! blocks like any others.
 
@@ -23,7 +23,7 @@ use crate::planet::kernel::sphere::{from_lat_lon, ground_axes};
 use crate::planet::{PlanetSpec, Stands, actor_standing, on_ground};
 use crate::project::{Actor, Project, Scene};
 use crate::scene::{Mode, Visual};
-use crate::ui::UiAnchor;
+use crate::ui::{UiAnchor, UiProp};
 use crate::value::{Evaluated, Op, Value};
 use serde_json::json;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ use std::sync::Arc;
 pub const SUN: &str = "star-1";
 pub const TOWER: &str = "body-2";
 /// Where nobody sees the eclipse of the landing.
-pub const FAR_SHORE: [f64; 2] = [-14.0, -2.0];
+pub const FAR_SHORE: [f64; 2] = [-26.0, 33.0];
 /// What the pod flies with at most, metres a second squared.
 const PUSH: f64 = 60.0;
 /// Metres from Ember's middle at which the pod changes over to its scene,
@@ -40,7 +40,7 @@ const OVER: f64 = 5000.0;
 const BACK: f64 = 6000.0;
 
 /// The system. The moon's orbit is laid so that its first shadow falls on
-/// the landing at noon, 290 seconds in.
+/// the landing about noon, a minute in.
 pub fn system() -> System {
     let far = 340_000.0;
     let orbit = |around: &str, size, along, tilt, node| {
@@ -69,7 +69,7 @@ pub fn system() -> System {
     let day = Spin {
         day: 1200.0,
         lean: 14.0,
-        start: 0.675,
+        start: 0.8625,
         ..Spin::default()
     };
     let post = |id: &str, name: &str, body: &str, at| Post {
@@ -97,13 +97,13 @@ pub fn system() -> System {
             },
             ground(
                 &seabright(),
-                orbit(SUN, far, 0.0, 0.0, 0.0),
+                orbit(SUN, far, 0.011_486, 0.0, 0.0),
                 day,
                 Some(Climate::default()),
             ),
             ground(
                 &ember(),
-                orbit(SEABRIGHT, 11_000.0, 0.7774, 12.0, 168.17),
+                orbit(SEABRIGHT, 11_000.0, 0.975_796, 12.0, 168.17),
                 Spin {
                     day: 2400.0,
                     lean: 4.0,
@@ -117,7 +117,7 @@ pub fn system() -> System {
                 mass: 2.0e6,
                 radius: 9.0,
                 color: [0.35, 0.37, 0.42],
-                start: orbit(SEABRIGHT, 3600.0, 0.62, 34.0, 60.0),
+                start: orbit(SEABRIGHT, 3600.0, 0.658_516, 34.0, 60.0),
                 ..Body::default()
             },
         ],
@@ -194,6 +194,12 @@ fn ask(name: &str, args: &[&str]) -> Value {
         args.iter().map(|a| Value::text(*a)).collect(),
     )
 }
+fn is(name: &str, value: Value) -> Value {
+    op(Op::Eq, vec![var(name), value])
+}
+fn both(a: Value, b: Value) -> Value {
+    op(Op::And, vec![a, b])
+}
 fn root(square: Value) -> Value {
     op(Op::Math, vec![Value::text("Sqrt"), square])
 }
@@ -254,17 +260,61 @@ fn fly() -> Vec<K> {
         mul(var(&format!("down {axis}")), num(-1.0))
     });
     steer("c", &|axis| var(&format!("down {axis}")));
-    steer("e", &|axis| {
-        div(var(&format!("red {axis}")), var("red far"))
+    for (held_key, name, there, other) in [
+        ("e", "red", "Ember", 2000.0),
+        ("q", "sea", "Seabright", 620.0),
+    ] {
+        let radius = if there == "Ember" { 620.0 } else { 2000.0 };
+        run.push(when(
+            held(held_key),
+            vec![K::IfElse {
+                condition: is("scene", Value::text(there)),
+                then_body: body(home_in(radius)),
+                else_body: body(leave(name, other)),
+            }],
+        ));
+    }
+    // With no key held it stays where it is, or rests on the ground.
+    run.push(set("going", length("go")));
+    let here = |axis: &str| ask("MyPosition", &[&axis.to_uppercase()]);
+    let speed = |axis: &str| {
+        let v = ask("Velocity", &["", &axis.to_uppercase()]);
+        mul(v.clone(), v)
+    };
+    let speed = root(add(add(speed("x"), speed("y")), speed("z")));
+    // Where it is once it has come to a stop.
+    let mark = (AXES.iter())
+        .map(|axis| set(&format!("stay {axis}"), here(axis)))
+        .chain([when(more(num(0.5), speed), vec![set("staying", num(1.0))])])
+        .collect();
+    let back: Vec<K> = (AXES.iter())
+        .map(|axis| {
+            let off = sub(var(&format!("stay {axis}")), here(axis));
+            set(&format!("aim {axis}"), mul(off, num(0.8)))
+        })
+        .collect();
+    let on = (AXES.iter())
+        .map(|axis| {
+            let way = mul(var(&format!("go {axis}")), var("pace"));
+            set(&format!("aim {axis}"), way)
+        })
+        .chain([set("staying", num(0.0))])
+        .collect();
+    run.push(K::IfElse {
+        condition: is("going", num(0.0)),
+        then_body: body(
+            std::iter::once(when(is("staying", num(0.0)), mark))
+                .chain(back)
+                .collect(),
+        ),
+        else_body: body(on),
     });
-    steer("q", &|axis| {
-        div(var(&format!("sea {axis}")), var("sea far"))
-    });
+    let rests = both(is("going", num(0.0)), more(num(2.3), var("over")));
     // What it lacks to that speed, and the pull it has to hold up against.
     let mut push = Vec::new();
     for axis in AXES {
         let lacks = sub(
-            mul(var(&format!("go {axis}")), var("pace")),
+            var(&format!("aim {axis}")),
             ask("Velocity", &["", &axis.to_uppercase()]),
         );
         let holds = mul(
@@ -289,7 +339,7 @@ fn fly() -> Vec<K> {
         y: part("y"),
         z: part("z"),
     });
-    run.push(when(op(Op::Eq, vec![var("engine"), num(1.0)]), push));
+    run.push(when(both(is("engine", num(1.0)), not(rests)), push));
     // And over to the other ground when that one is the nearer by far.
     let at = |scene: &str| op(Op::Eq, vec![var("scene"), Value::text(scene)]);
     let cross = |scene: &str, far: Value| {
@@ -307,6 +357,9 @@ fn fly() -> Vec<K> {
             ),
             vec![
                 set("scene", Value::text(scene)),
+                set("staying", num(0.0)),
+                // The others stay behind.
+                set("watching", num(1.0)),
                 act("system_cross", vec![Value::text(scene)]),
             ],
         )
@@ -314,6 +367,95 @@ fn fly() -> Vec<K> {
     run.push(cross("Ember", more(num(OVER), var("red far"))));
     run.push(cross("Seabright", more(var("red far"), num(BACK))));
     run
+}
+
+/// Round this ground to its pad in the middle of the scene, lower and slower
+/// the nearer it is, up to some metres over it.
+fn home_in(radius: f64) -> Vec<K> {
+    let down = |axis: &str| var(&format!("down {axis}"));
+    let mut all = vec![
+        // How far round it is from over the pad.
+        set("cos", mul(down("y"), num(-1.0))),
+        set("side", side()),
+        set(
+            "round",
+            mul(
+                num(radius),
+                root(sub(num(2.000001), mul(var("cos"), num(2.0)))),
+            ),
+        ),
+        set(
+            "rise",
+            sub(add(num(18.0), mul(var("round"), num(0.5))), var("over")),
+        ),
+        set(
+            "size",
+            add(
+                root(add(
+                    mul(var("round"), var("round")),
+                    mul(var("rise"), var("rise")),
+                )),
+                num(1.0),
+            ),
+        ),
+    ];
+    for axis in AXES {
+        let pad = num(if axis == "y" { 1.0 } else { 0.0 });
+        let along = div(add(pad, mul(down(axis), var("cos"))), var("side"));
+        let go = sub(mul(along, var("round")), mul(down(axis), var("rise")));
+        let name = format!("go {axis}");
+        all.push(set(&name, add(var(&name), div(go, var("size")))));
+    }
+    let most = add(num(1.0), mul(var("size"), num(0.4)));
+    all.push(when(
+        more(var("pace"), most.clone()),
+        vec![set("pace", most)],
+    ));
+    all
+}
+
+/// Away to another body: straight there, or first up and round this ground
+/// when that is in the way.
+fn leave(name: &str, radius: f64) -> Vec<K> {
+    let down = |axis: &str| var(&format!("down {axis}"));
+    let way = |axis: &str| div(var(&format!("{name} {axis}")), var(&format!("{name} far")));
+    let along = (AXES.iter())
+        .map(|axis| mul(way(axis), down(axis)))
+        .reduce(add)
+        .expect("three of them");
+    let go = |by: &dyn Fn(&str) -> Value| -> Vec<K> {
+        (AXES.iter())
+            .map(|axis| {
+                let name = format!("go {axis}");
+                set(&name, add(var(&name), by(axis)))
+            })
+            .collect()
+    };
+    let mut round = vec![
+        set("side", side()),
+        set(
+            "rise",
+            div(sub(num(radius * 0.6), var("over")), num(radius * 0.3)),
+        ),
+    ];
+    round.extend(go(&|axis| {
+        let level = div(add(way(axis), mul(down(axis), var("cos"))), var("side"));
+        sub(level, mul(down(axis), var("rise")))
+    }));
+    vec![
+        // 1 when it is right overhead.
+        set("cos", mul(along, num(-1.0))),
+        K::IfElse {
+            condition: more(var("cos"), num(0.5)),
+            then_body: body(go(&way)),
+            else_body: body(round),
+        },
+    ]
+}
+
+/// The sine to the cosine in `cos`, and never quite nothing.
+fn side() -> Value {
+    root(sub(num(1.0001), mul(var("cos"), var("cos"))))
 }
 
 fn nearest(name: &str, scene: &str) -> Vec<K> {
@@ -340,63 +482,146 @@ fn whole(value: Value) -> Value {
     op(Op::Round, vec![value])
 }
 
-const KEYS: &str = "W, S: fly where you look. Space, C: up, down.\nHold E: to Ember. Hold Q: to Seabright.\nG: engine. J: save. N: start over.\n1 pod, 2 camp, 3 far shore, 4 watchtower.\n[ ]: time slower, faster. P: hold time.\nL: dim the sun. H: halve Ember's mass.";
+const KEYS: &str = "W, S: fly where you look. Space, C: up, down.\nHold E: to the pad on Ember. Hold Q: back to the camp.\nG: engine. J: save. N: start over.\n1 pod, 2 camp, 3 far shore, 4 watchtower.\n[ ]: time slower, faster. P: hold time.\nL: dim the sun. H: halve Ember's mass.";
 
+/// Seconds to the first eclipse at the landing, while nobody changed a thing.
+const FIRST: f64 = 61.0;
+
+/// One under the other at the left, so they fit a narrow window too.
 fn board() -> Vec<K> {
     let mut told = vec![K::WhenSceneStarts];
-    told.extend(label("hint", UiAnchor::TopLeft, 16.0, 16.0, 440.0, 160.0));
+    told.extend(label("board", UiAnchor::TopLeft, 12.0, 12.0, 400.0, 176.0));
     told.extend(label(
-        "board",
-        UiAnchor::TopRight,
-        -16.0,
-        16.0,
-        440.0,
-        180.0,
+        "hint",
+        UiAnchor::BottomLeft,
+        12.0,
+        -12.0,
+        400.0,
+        136.0,
     ));
+    // Whoever is off the screen has no name on it.
+    told.extend(label("goal", UiAnchor::TopLeft, 0.0, -30.0, 150.0, 26.0));
+    for (name, size) in [("board", 13.0), ("hint", 13.0), ("goal", 12.0)] {
+        told.push(K::SetUiProp {
+            prop: UiProp::TextSize,
+            element: Value::text(name),
+            value: num(size),
+        });
+    }
+    told.push(K::SetUiProp {
+        prop: UiProp::Padding,
+        element: Value::text("goal"),
+        value: num(4.0),
+    });
     told.push(write("hint", Value::text(KEYS)));
-    let light = |who: &str| {
-        join(vec![
-            whole(read("system_light", &["light", who])),
-            Value::text(" W/m2, "),
-            whole(mul(
-                read("system_light", &["share of the sun", who]),
-                num(100.0),
-            )),
-            Value::text("% of the sun"),
-        ])
-    };
-    told.push(K::Forever {
-        body: body(vec![
-            write(
-                "board",
-                join(vec![
-                    Value::text("System time "),
-                    whole(read("system_number", &["seconds"])),
-                    Value::text(" s, "),
-                    read("system_number", &["speed"]),
-                    Value::text(" times, "),
-                    read("system_number", &["state"]),
-                    Value::text("\nHere "),
-                    light("myself"),
-                    Value::text("\nOver the ground "),
-                    tenth(var("over")),
-                    Value::text(" m\nEmber "),
-                    whole(read("body_number", &["distance", "Ember"])),
-                    Value::text(" m away, Seabright "),
-                    whole(read("body_number", &["distance", "Seabright"])),
-                    Value::text(" m\nSeabright is "),
-                    tenth(read("body_number", &["warmth", "Seabright"])),
-                    Value::text(" degrees\nBarley at the camp: "),
-                    read("living_stock", &["barley", "camp"]),
-                    Value::text(", "),
-                    read("living_field", &["state", "camp"]),
-                    Value::text("\n"),
-                    read("system_number", &["last event"]),
-                ]),
-            ),
-            wait(0.1),
+    told.push(K::IfElse {
+        condition: is("scene", Value::text("Ember")),
+        then_body: body(vec![
+            set("goal", Value::text("Seabright")),
+            set("mark", var("Seabright's mark")),
+        ]),
+        else_body: body(vec![
+            set("goal", Value::text("Ember")),
+            set("mark", var("Ember's mark")),
         ]),
     });
+    told.push(K::SetUiProp {
+        prop: UiProp::WorldActor,
+        element: Value::text("goal"),
+        value: var("mark"),
+    });
+    let of = |verb: &str, what: &str, who: Value| {
+        op(
+            Op::from_name(crate::verbs::OPERATOR),
+            vec![Value::text(verb), Value::text(what), who],
+        )
+    };
+    let round = |body: &str| whole(read("body_number", &["distance", body]));
+    let mut each = vec![set("who", Value::text("Pod"))];
+    for (number, who) in [
+        (2.0, "Camp observer"),
+        (3.0, "Far observer"),
+        (4.0, "Watchtower crew"),
+    ] {
+        each.push(when(
+            is("watching", num(number)),
+            vec![set("who", Value::text(who))],
+        ));
+    }
+    each.extend([
+        set("lit", of("system_light", "light", var("who"))),
+        set("kept off", of("system_light", "share kept off", var("who"))),
+        set("sky", join(vec![whole(var("lit")), Value::text(" W/m2")])),
+        when(
+            both(more(num(0.5), var("lit")), is("kept off", num(0.0))),
+            vec![set("sky", Value::text("night"))],
+        ),
+        when(
+            more(var("kept off"), num(0.001)),
+            vec![set(
+                "sky",
+                join(vec![
+                    whole(var("lit")),
+                    Value::text(" W/m2, "),
+                    whole(mul(sub(num(1.0), var("kept off")), num(100.0))),
+                    Value::text("% of the light is left"),
+                ]),
+            )],
+        ),
+        set("next", sub(num(FIRST), read("system_number", &["seconds"]))),
+        set("first", read("system_number", &["last event"])),
+        when(
+            both(more(var("next"), num(0.0)), is("changed", num(0.0))),
+            vec![set(
+                "first",
+                join(vec![
+                    Value::text("Look up: the moon covers the sun in "),
+                    whole(var("next")),
+                    Value::text(" s"),
+                ]),
+            )],
+        ),
+        write(
+            "goal",
+            join(vec![
+                var("goal"),
+                Value::text(" "),
+                tenth(div(of("body_number", "distance", var("goal")), num(1000.0))),
+                Value::text(" km"),
+            ]),
+        ),
+        write(
+            "board",
+            join(vec![
+                Value::text("System time "),
+                whole(read("system_number", &["seconds"])),
+                Value::text(" s, "),
+                read("system_number", &["speed"]),
+                Value::text(" times, "),
+                read("system_number", &["state"]),
+                Value::text("\n"),
+                var("first"),
+                Value::text("\nLight at the "),
+                var("who"),
+                Value::text(": "),
+                var("sky"),
+                Value::text("\nThe pod is "),
+                tenth(var("over")),
+                Value::text(" m over the ground\nEmber "),
+                round("Ember"),
+                Value::text(" m away, Seabright "),
+                round("Seabright"),
+                Value::text(" m\nSeabright is "),
+                tenth(read("body_number", &["warmth", "Seabright"])),
+                Value::text(" degrees\nBarley at the camp: "),
+                read("living_stock", &["barley", "camp"]),
+                Value::text(", "),
+                read("living_field", &["state", "camp"]),
+            ]),
+        ),
+        wait(0.1),
+    ]);
+    told.push(K::Forever { body: body(each) });
     told
 }
 
@@ -435,10 +660,13 @@ fn pod_strands() -> Vec<Strand> {
             "body_number",
             &[if what == "mass" { "mass" } else { "power" }, who],
         );
-        vec![act(
-            "system_change",
-            vec![Value::text(what), Value::text(who), mul(now, num(by))],
-        )]
+        vec![
+            set("changed", num(1.0)),
+            act(
+                "system_change",
+                vec![Value::text(what), Value::text(who), mul(now, num(by))],
+            ),
+        ]
     };
     let mut keep = vec![set("kept", num(1.0))];
     for axis in AXES {
@@ -506,10 +734,21 @@ fn pod_strands() -> Vec<Strand> {
                     y: num(0.0),
                     z: num(0.0),
                 },
+                // And it stays there, not where the scene had it.
+                set("stay x", var("kept x")),
+                set("stay y", var("kept y")),
+                set("stay z", var("kept z")),
+                set("staying", num(1.0)),
             ],
         ),
     ];
-    let look = |who: f64| vec![set("watching", num(who))];
+    // The others are on Seabright and nowhere else.
+    let look = |who: f64| {
+        vec![when(
+            is("scene", Value::text("Seabright")),
+            vec![set("watching", num(who))],
+        )]
+    };
     vec![
         strand(0, board()),
         strand(700, begin),
@@ -545,7 +784,11 @@ fn pod_strands() -> Vec<Strand> {
         key(
             5400,
             "n",
-            vec![act("system_pause", vec![Value::text("start over")])],
+            vec![
+                set("changed", num(0.0)),
+                act("system_pause", vec![Value::text("start over")]),
+                act("living_restart", vec![]),
+            ],
         ),
         key(5800, "1", look(1.0)),
         key(6100, "2", look(2.0)),
@@ -560,6 +803,13 @@ fn watch(number: f64) -> Vec<K> {
     let mine = || op(Op::Eq, vec![var("watching"), num(number)]);
     vec![
         K::WhenSceneStarts,
+        // Everybody has a camera to begin with, set up the way theirs is.
+        when(
+            not(mine()),
+            vec![K::DetachComponent {
+                component: "Camera".into(),
+            }],
+        ),
         K::Forever {
             body: body(vec![
                 K::WaitUntil { condition: mine() },
@@ -620,7 +870,32 @@ fn sky_actor(planet: &crate::planet::Planet) -> Actor {
             ..PlanetSpec::default()
         },
     });
+    // The sky draws it, and the actor itself is a box in the scene's middle.
+    actor.components.set_visible(false);
     actor
+}
+
+/// Nobody: goes along with a body of the sky for a name to hang on.
+fn mark(body_name: &str) -> Actor {
+    let mut actor = Actor::blank(format!("{body_name}'s mark"), Mode::ThreeD);
+    actor.components.set_visible(false);
+    actor.graph.strands = vec![Arc::new(along_with(0, body_name))];
+    actor
+}
+
+/// Stays where a body of the system is.
+fn along_with(at: i32, body_name: &str) -> Strand {
+    let [x, height, z] = AXES.map(|axis| read("body_place", &[axis, body_name]));
+    let go = K::GoTo { x, y: height, z };
+    strand(
+        at,
+        vec![
+            K::WhenSceneStarts,
+            K::Forever {
+                body: body(vec![go]),
+            },
+        ],
+    )
 }
 
 pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
@@ -639,7 +914,11 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
     project.planets = vec![sea.clone(), red.clone()];
     project.celestial = Some(system());
     project.living = camp();
+    let marks = [mark("Seabright"), mark("Ember")];
     for (name, value) in [
+        // Who the name on the other ground hangs on.
+        ("Seabright's mark", Evaluated::Text(marks[0].id.clone())),
+        ("Ember's mark", Evaluated::Text(marks[1].id.clone())),
         ("watching", Evaluated::Number(1.0)),
         ("scene", Evaluated::Text("Seabright".into())),
         ("begun", Evaluated::Number(0.0)),
@@ -650,6 +929,7 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
             value,
         });
     }
+    let [sea_mark, red_mark] = marks;
     let first = project.active_scene.clone();
     project.rename_scene(&first, "Seabright")?;
     let scene = project.active_scene_mut();
@@ -689,22 +969,11 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
     scene.add_actor(far);
     let mut tower = observer("Watchtower crew", "#AAB2C0", 4.0, 90.0, 62.0);
     tower.components.set_visible(false);
-    tower.graph.strands.push(Arc::new(strand(
-        420,
-        vec![
-            K::WhenSceneStarts,
-            K::Forever {
-                body: body(vec![K::GoTo {
-                    x: read("body_place", &["x", "Watchtower"]),
-                    y: read("body_place", &["y", "Watchtower"]),
-                    z: read("body_place", &["z", "Watchtower"]),
-                }]),
-            },
-        ],
-    )));
+    (tower.graph.strands).push(Arc::new(along_with(420, "Watchtower")));
     scene.add_actor(tower);
     scene.add_actor(home);
     scene.add_actor(sky_actor(&red));
+    scene.add_actor(red_mark);
 
     // The moon's own scene, which the pod comes into while it flies.
     let fresh = Scene::new("Ember", mode);
@@ -720,10 +989,15 @@ pub(super) fn build(name: &str, mode: Mode) -> Result<Project, String> {
     ] {
         let mut actor = actor_at(name, cuboid(color, size), [0.0; 3]);
         on_ground(&mut actor, &home, &grounds[1], at);
+        if name == "Beacon" {
+            // Seen from afar when it is night there.
+            actor.components.insert(lamp("#FFD27A", 2.0e6, 220.0));
+        }
         place(scene, &library, actor, None, false)?;
     }
     scene.add_actor(home);
     scene.add_actor(sky_actor(&sea));
+    scene.add_actor(sea_mark);
     project.scenes.push(red_scene);
     Ok(finish(project, library))
 }
@@ -736,6 +1010,17 @@ fn along(from: [f64; 2], to: [f64; 2], ground: &Ground) -> [f64; 2] {
     let side = (b - a * a.dot(b)).normalize();
     let far = a.angle_between(b) * (ground.radius() + ground.height(a));
     [side.dot(north) * far, side.dot(east) * far]
+}
+
+fn lamp(color: &str, lumens: f32, range: f32) -> ActorComponent {
+    ActorComponent::Light {
+        light: crate::components::LightSpec {
+            color: color.into(),
+            intensity: lumens,
+            range,
+            ..Default::default()
+        },
+    }
 }
 
 /// The pod: something round and heavy with a camera behind it.
@@ -773,16 +1058,21 @@ fn pod(
         player_camera: spec,
     });
     actor.components.insert(ActorComponent::Persist);
+    // For a landing at night.
+    actor.components.insert(lamp("#FFF1DC", 1.5e6, 160.0));
     let number = |v: f64| Evaluated::Number(v);
     let mut vars: Vec<(String, Evaluated)> = [
         "over", "pace", "push", "share", "next", "held", "dim", "kept", "sea far", "red far",
-        "sea over", "red over",
+        "sea over", "red over", "going", "staying", "changed", "lit", "kept off", "cos", "side",
+        "round", "rise", "size",
     ]
     .map(|n| (n.to_string(), number(0.0)))
     .into();
     vars.push(("engine".into(), number(1.0)));
-    vars.push(("kept scene".into(), Evaluated::Text(String::new())));
-    for name in ["sea", "red", "down", "go", "push", "kept"] {
+    for name in ["kept scene", "who", "sky", "first", "goal", "mark"] {
+        vars.push((name.into(), Evaluated::Text(String::new())));
+    }
+    for name in ["sea", "red", "down", "go", "aim", "stay", "push", "kept"] {
         vars.extend(AXES.map(|axis| (format!("{name} {axis}"), number(0.0))));
     }
     actor.graph.variables = (vars.into_iter())
@@ -812,7 +1102,7 @@ mod tests {
         let run = Run::new(Arc::new(system()), vec![SEABRIGHT.into(), EMBER.into()]).unwrap();
         let next = |at| next_eclipse(&run, SEABRIGHT, at, 400.0, u64::MAX / 8).unwrap();
         let eclipse = next(LANDING).unwrap();
-        assert!((250.0..320.0).contains(&eclipse.begins), "{eclipse:?}");
+        assert!((eclipse.begins - FIRST).abs() < 1.0, "{eclipse:?}");
         assert_eq!(eclipse.left, 0.0);
         assert_eq!(next(FAR_SHORE), None);
     }

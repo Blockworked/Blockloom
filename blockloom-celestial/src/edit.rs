@@ -141,7 +141,7 @@ pub fn edit(system: &System, edit: &Edit) -> Result<(System, String), String> {
         }
         Edit::Region { region } => {
             if next.regions.iter().any(|r| r.region == region.region) {
-                return Err(format!("{} hears of it already", region.region));
+                return Err("That living region gets its light from here already".into());
             }
             made = region.region.clone();
             next.regions.push(region.clone());
@@ -228,25 +228,37 @@ pub fn edit(system: &System, edit: &Edit) -> Result<(System, String), String> {
             if let Some(id) = at.strip_prefix("bodies.")
                 && !id.contains('.')
             {
-                if let Some(moon) = (system.bodies.iter())
-                    .find(|b| matches!(&b.start, Start::Orbit(o) if o.around == id))
-                {
-                    return Err(format!(
-                        "{} goes round it: change what that goes round first",
-                        moon.name
-                    ));
+                let moons = (system.bodies.iter())
+                    .filter(|b| matches!(&b.start, Start::Orbit(o) if o.around == id))
+                    .map(|b| b.name.as_str());
+                let posts = (system.posts.iter())
+                    .filter(|p| p.body == id)
+                    .map(|p| p.name.as_str());
+                let mut first = Vec::new();
+                for (names, what) in [
+                    (moons.collect::<Vec<_>>(), "have something else to go round"),
+                    (posts.collect(), "be taken out"),
+                ] {
+                    if !names.is_empty() {
+                        first.push(format!("{} has to {what}", names.join(" and ")));
+                    }
                 }
-                if let Some(post) = system.posts.iter().find(|p| p.body == id) {
-                    return Err(format!("{} stands on it: take that out first", post.name));
+                if !first.is_empty() {
+                    return Err(format!("It can't go yet: first {}", first.join(", and ")));
                 }
             }
-            if let Some(id) = at.strip_prefix("posts.")
-                && let Some(region) = system.regions.iter().find(|r| r.post == id)
-            {
-                return Err(format!(
-                    "{} hears from it: take that out first",
-                    region.region
-                ));
+            if let Some(id) = at.strip_prefix("posts.") {
+                let count = system.regions.iter().filter(|r| r.post == id).count();
+                if count > 0 {
+                    return Err(format!(
+                        "It can't go yet: {count} living {} light from it. Give them another post, or take them out",
+                        if count == 1 {
+                            "region gets its"
+                        } else {
+                            "regions get their"
+                        }
+                    ));
+                }
             }
             let mut whole = serde_json::to_value(system).map_err(|e| e.to_string())?;
             let (here, last) = reach(&mut whole, at)?;
@@ -384,7 +396,18 @@ mod tests {
     fn what_others_lean_on_stays() {
         let old = system();
         let remove = |at: &str| edit(&old, &Edit::Remove { at: at.into() });
-        assert!(remove("bodies.home").is_err());
+        // Everything that is in the way is said at once.
+        let why = remove("bodies.home").unwrap_err();
+        assert!(
+            why.contains("Moon has to") && why.contains("be taken out"),
+            "{why}"
+        );
+        // And who goes round in a ring, by name.
+        let why = set(&old, "bodies.home.start.orbit.around", json!("moon")).unwrap_err();
+        assert!(
+            why.contains("Home, Moon") || why.contains("Moon, Home"),
+            "{why}"
+        );
         assert!(remove("posts.post-2").is_ok());
         let (gone, _) = remove("bodies.moon").unwrap();
         assert_eq!(gone.bodies.len(), 2);

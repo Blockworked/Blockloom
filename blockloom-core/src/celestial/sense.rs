@@ -164,6 +164,9 @@ pub struct SystemSense {
 
 type Point = [f32; 3];
 
+/// So many radii over the ground there is no level ground to speak of.
+const LEVEL: f64 = 0.05;
+
 impl SystemSense {
     /// A point of the scene in the system.
     pub fn place(&self, at: Point) -> Option<(Place, DVec3)> {
@@ -198,13 +201,19 @@ impl SystemSense {
         Some(frame.turn * (here.turn.inverse() * past))
     }
 
-    /// Light on level ground under an actor, as it is and with nothing
-    /// before the stars. Out in the open over no ground it faces them.
+    /// Light where an actor is, as it is and with nothing before the stars:
+    /// on level ground, or high over it on whatever faces the star, where
+    /// its planet is one more thing that can stand before it.
     pub fn light(&self, at: Point) -> [f64; 2] {
         let found = || {
             let (place, up) = self.place(at)?;
-            let (home, _) = self.home.as_ref()?;
-            self.now.as_ref()?.light(&place, Some(up), Some(home))
+            let (now, (home, frame)) = (self.now.as_ref()?, self.home.as_ref()?);
+            let radius = now.bodies[now.index(home)?].about.radius;
+            let high = frame.local(at.map(f64::from).into()).length() - radius;
+            if high > (radius * LEVEL).max(50.0) {
+                return now.light(&place, None, None);
+            }
+            now.light(&place, Some(up), Some(home))
         };
         found().unwrap_or_default()
     }

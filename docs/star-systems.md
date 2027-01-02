@@ -7,7 +7,8 @@ and can be changed while the game runs. The sky, the ground, the light and
 your blocks all show one moment of it.
 
 Try **Star system** in the New project list. A moon covers the whole sun over
-the landing 285 seconds in, and a pod flies to that moon and back.
+the landing a minute in, and a pod flies to that moon and back: hold Space to
+take off and E until it is over the moon's pad, then C to land. J saves.
 
 It is off unless you make one. A project without one, and one where it is
 turned off, runs as it always did.
@@ -42,10 +43,14 @@ stand on it, how fast one has to go to leave it, and how long once round takes.
 ## Look ahead
 
 The picture shows where everybody goes from the start if nobody does
-anything, seen from above. **Seen from** puts one body in the middle, which is
-how a moon's path looks like one. Under it stands the next eclipse each light
-post sees. All of that is a **forecast**: it changes nothing, and it is thrown
-away when you change the system.
+anything, seen from above, with a length to read it by. Each dot is where a
+body is at the moment the scene shows, or in the running game, and the one you
+picked has a ring. **Seen from** puts one body in the middle, which is how a
+moon's path looks like one, and a star further out than the picture is named at
+its edge. It looks one orbit ahead until you type another time. Under it stand
+the next eclipses each light post sees. A body that takes less than a
+thousandth of the light is no eclipse. All of that is a **forecast**: it
+changes nothing, and it is thrown away when you change the system.
 
 **Show the scene at** has the scene view stand at a moment you pick, sun, moon
 and shadows included. Press Play and the game still begins at the start.
@@ -63,11 +68,12 @@ slower and the panel says how fast it got to. When two bodies meet, the system
 stands still at that moment, or the smaller one goes into the larger one,
 whichever you picked under **The whole system**. That second choice is an idea
 of a collision and no model of what rock does: the heat of it is on the books
-and warms no climate, and a star that is swallowed shines no more. Nobody can swallow a planet you
-can stand on.
+and warms no climate, and a star that is swallowed shines no more. Nobody can
+swallow a planet you can stand on.
 
-A run goes on next time from where it was, in the same save slot. Change the
-system in the editor and the next Play starts it over and says so.
+A run goes on next time from where it was, in the same save slot, and at the
+system's own speed however fast it went before. Change the system in the editor
+and the next Play starts it over and says so in the panel.
 
 ## Gravity
 
@@ -115,7 +121,7 @@ time, so crops grow at 600 times as they do at 1, wherever the player is.
 | **seconds, speed, state, last event of the star system** | |
 | **mass, radius, power, warmth, distance, speed towards here of body _** | |
 | **x / y / z of body _**, **speed x / y / z of body _** | In this scene |
-| **light / share of the sun at _** | Watts a square metre, and 0 to 1 |
+| **light / share of the sun / share kept off at _** | Watts a square metre, and 0 to 1. On the ground it is what level ground gets, high over it what faces the star gets. At night nothing is kept off |
 | **warmth at _** | Degrees Celsius by latitude |
 
 ## In another project

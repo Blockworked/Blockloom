@@ -6,6 +6,7 @@ mod fields;
 
 use crate::{
     Editor, frame,
+    graph_canvas::paint_text,
     workspace::{PanelId, tool_with_id},
 };
 use blockloom_core::celestial::view::{Kind as Whose, Report};
@@ -20,6 +21,8 @@ use std::rc::Rc;
 
 /// Narrower than this, buttons lose their words.
 const WIDE: f64 = 560.;
+/// And from here on the picture stands beside the numbers, not over them.
+const SIDE: f64 = 1000.;
 /// How fast the running game's system can be set to go.
 const SPEEDS: [u32; 5] = [1, 10, 60, 600, 3600];
 
@@ -60,6 +63,14 @@ impl Pick {
     }
 }
 
+/// Why something wasn't done, and the field it was typed into. What was
+/// typed stays there to be put right.
+#[derive(Clone, Debug, PartialEq)]
+struct Refused {
+    at: Option<(String, String)>,
+    why: String,
+}
+
 struct Input {
     control: Entity<StitchControl>,
     owner: String,
@@ -77,7 +88,9 @@ pub(super) struct SystemsPanel {
     regions: Vec<(String, String)>,
     pick: Pick,
     inputs: HashMap<String, Input>,
-    refused: Option<String>,
+    refused: Option<Refused>,
+    /// The field and the words that were sent last.
+    tried: Option<(String, String)>,
     look: Value,
     /// The last forecast, and the system it is of.
     ahead: Value,
@@ -85,6 +98,8 @@ pub(super) struct SystemsPanel {
     ahead_failed: Option<String>,
     /// Seconds to look ahead, whom from, and the moment the scene shows.
     far: f64,
+    /// Nobody typed how far: it is once round for whoever goes slowest.
+    far_open: bool,
     from: Option<String>,
     moment: f64,
     waits: HashMap<u64, Wait>,
@@ -162,6 +177,27 @@ fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
 }
 
+/// One body in the picture.
+struct Line {
+    /// Whether the picture is made large enough for all of it.
+    sizes: bool,
+    color: Hsla,
+    name: String,
+    star: bool,
+    picked: bool,
+    points: Vec<[f32; 2]>,
+    /// Where it is at the moment that is shown.
+    now: Option<[f32; 2]>,
+}
+
+/// 1, 2 or 5 times a power of ten, not longer than `most`.
+fn round_length(most: f64) -> f64 {
+    let power = 10f64.powf(most.max(1e-9).log10().floor());
+    let times = most / power;
+    let step = [5.0, 2.0, 1.0].into_iter().find(|s| *s <= times);
+    step.unwrap_or(1.0) * power
+}
+
 /// A time as people say it.
 fn clock(seconds: f64) -> String {
     let s = seconds.abs();
@@ -189,11 +225,13 @@ impl SystemsPanel {
             pick: Pick::System,
             inputs: HashMap::new(),
             refused: None,
+            tried: None,
             look: Value::Null,
             ahead: Value::Null,
             ahead_of: Value::Null,
             ahead_failed: None,
             far: 1200.0,
+            far_open: true,
             from: None,
             moment: 0.0,
             waits: HashMap::new(),
@@ -346,6 +384,39 @@ impl SystemsPanel {
         })
     }
 
+    fn refuse(&mut self, why: impl Into<String>) {
+        let (at, why) = (self.tried.take(), why.into());
+        self.refused = Some(Refused { at, why });
+    }
+
+    /// Looks as far ahead as the longest orbit in the picture takes, until
+    /// somebody types something else.
+    fn look_once_round(&mut self, cx: &mut Context<Self>) {
+        if !self.far_open {
+            return;
+        }
+        let near = self.near();
+        let round = (self.look["facts"].as_array().into_iter().flatten())
+            .filter(|f| near.contains(&text(&f["id"])))
+            .filter_map(|f| f["round"].as_f64())
+            .fold(0.0, f64::max);
+        if round > 0.0 {
+            self.far = round.ceil().clamp(10.0, 1e9);
+            self.look_again(cx);
+        }
+    }
+
+    /// Who goes round the one in the middle, or everybody.
+    fn near(&self) -> Vec<String> {
+        (self.all("bodies").iter())
+            .filter(|b| match &self.from {
+                Some(from) => b["start"]["orbit"]["around"] == json!(from),
+                None => true,
+            })
+            .map(|b| text(&b["id"]))
+            .collect()
+    }
+
     /// Has the numbers and the orbits worked out again, one at a time.
     fn look_again(&mut self, cx: &mut Context<Self>) {
         if !self.shown || self.system.is_null() {
@@ -376,6 +447,7 @@ impl SystemsPanel {
             (Some(Wait::Look(of)), result) => {
                 if of == self.system {
                     self.look = result.unwrap_or_default();
+                    self.look_once_round(cx);
                 } else {
                     self.look_again(cx);
                 }
@@ -394,6 +466,12 @@ impl SystemsPanel {
             }
             (Some(Wait::Change), Ok(made)) => {
                 self.refused = None;
+                // The box shows what the document made of it.
+                if let Some((path, _)) = self.tried.take()
+                    && let Some(input) = self.inputs.get_mut(&path)
+                {
+                    input.value.clear();
+                }
                 if let Some(id) = made["made"][0].as_str() {
                     self.pick = if self.body(id).is_some() {
                         Pick::Body(id.into())
@@ -407,7 +485,7 @@ impl SystemsPanel {
                 }
             }
             (Some(Wait::Play), Ok(_)) => self.refused = None,
-            (Some(Wait::Change | Wait::Play), Err(why)) => self.refused = Some(why),
+            (Some(Wait::Change | Wait::Play), Err(why)) => self.refuse(why),
             (None, _) => {}
         }
         cx.notify();
@@ -468,9 +546,12 @@ impl SystemsPanel {
         if raw == input.value || input.owner != owner {
             return;
         }
-        // Put back, and filled again from the document if this goes through.
-        let was = input.value.clone();
-        input.control.update(cx, |c, cx| c.set_text(&was, cx));
+        let now = (path.to_string(), raw.clone());
+        // It was turned down just now and nobody has touched it since.
+        if (self.refused.as_ref()).is_some_and(|r| r.at.as_ref() == Some(&now)) {
+            return;
+        }
+        self.tried = Some(now);
         self.put(path, &raw, cx);
         cx.notify();
     }
@@ -484,14 +565,16 @@ impl SystemsPanel {
         if let Some(what) = path.strip_prefix("view:") {
             match number() {
                 Ok(v) if what == "far" => {
-                    self.far = v.clamp(1.0, 1e9);
+                    (self.far, self.far_open) = (v.clamp(1.0, 1e9), false);
+                    (self.refused, self.tried) = (None, None);
                     self.look_again(cx);
                 }
                 Ok(v) => {
                     self.moment = v.clamp(0.0, 1e9);
+                    (self.refused, self.tried) = (None, None);
                     self.tell(cx);
                 }
-                Err(why) => self.refused = Some(why),
+                Err(why) => self.refuse(why),
             }
             return;
         }
@@ -510,14 +593,14 @@ impl SystemsPanel {
                     };
                     self.play(json!({"change": {"seen": seen, "change": change}}), cx);
                 }
-                Err(why) => self.refused = Some(why),
+                Err(why) => self.refuse(why),
             }
             return;
         }
         if let Some(field) = fields::find(path) {
             match fields::read(field, raw) {
                 Ok(to) => self.change(json!({"do": "set", "at": path, "to": to}), cx),
-                Err(why) => self.refused = Some(why),
+                Err(why) => self.refuse(why),
             }
         }
     }
@@ -552,7 +635,8 @@ impl SystemsPanel {
     ) -> Div {
         let value = fields::at(&self.system, path).clone();
         let shown = fields::show(field.kind, &value);
-        match field.kind {
+        let why = self.why_not(path);
+        let row = match field.kind {
             Kind::Part | Kind::Flag => {
                 let (on, path) = (shown == "true", path.to_string());
                 let mark = self.mark(path.clone(), field.label, on, cx, move |this, cx| {
@@ -585,7 +669,21 @@ impl SystemsPanel {
                 let input = self.input(path, field.label, &shown, 190., window, cx);
                 self.labeled(field.label, input, "")
             }
-        }
+        };
+        row.when_some(why, |row, why| row.child(why))
+    }
+
+    /// Why what is typed into a field wasn't taken, to stand beside it.
+    fn why_not(&self, path: &str) -> Option<Div> {
+        let refused =
+            (self.refused.as_ref()).filter(|r| r.at.as_ref().is_some_and(|(at, _)| at == path))?;
+        Some(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_color(self.kit.c("danger"))
+                .child(refused.why.clone()),
+        )
     }
 
     fn rows(
@@ -763,6 +861,7 @@ impl SystemsPanel {
             "view:from" => {
                 self.from = (index.checked_sub(1))
                     .and_then(|k| self.others(None).get(k).map(|(id, _)| id.clone()));
+                self.look_once_round(cx);
                 self.look_again(cx);
             }
             "body:motion" => {
@@ -774,7 +873,7 @@ impl SystemsPanel {
                     (0, false) => {
                         let others = self.others(Some(&body));
                         let Some((around, _)) = others.first() else {
-                            self.refused = Some("There is nothing to go round: add a body".into());
+                            self.refuse("There is nothing to go round: add a body");
                             return;
                         };
                         let bind = json!({"do": "bind", "body": body, "around": around});
@@ -841,6 +940,7 @@ impl SystemsPanel {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.focus.focus(window, cx);
                 this.finish_fields(cx);
+                this.tried = None;
                 run(this, cx);
                 cx.notify();
             }))
@@ -895,12 +995,16 @@ impl SystemsPanel {
                 ));
         }
         let on = self.system["on"] == true;
+        // A moon for whoever is picked, or for the first planet.
         let near = match &self.pick {
             Pick::Body(id) => id.clone(),
-            _ => self
-                .others(None)
-                .first()
-                .map_or(String::new(), |b| b.0.clone()),
+            _ => {
+                let all = self.others(None);
+                let planet = all.iter().find(|(id, _)| self.grounded(id));
+                planet
+                    .or(all.first())
+                    .map_or(String::new(), |b| b.0.clone())
+            }
         };
         let ground = match &self.pick {
             Pick::Body(id) => Some(id.clone()),
@@ -1043,40 +1147,51 @@ impl SystemsPanel {
 
     /// Who is in it, in a list.
     fn list(&self, cx: &Context<Self>) -> Div {
-        let mut all = vec![(Pick::System, "The whole system".to_string(), "settings-2")];
+        let mut all = vec![(
+            Pick::System,
+            "The whole system".to_string(),
+            "settings-2",
+            "",
+        )];
         for body in self.all("bodies") {
             let id = text(&body["id"]);
-            let glyph = if !body["star"].is_null() {
-                "sun"
+            let (glyph, kind) = if !body["star"].is_null() {
+                ("sun", "star")
             } else if self.grounded(&id) {
-                "globe"
+                // What goes round anything but a star is a moon.
+                let round = body["start"]["orbit"]["around"].as_str();
+                let star = round
+                    .and_then(|r| self.body(r))
+                    .is_none_or(|r| !r["star"].is_null());
+                ("globe", if star { "planet" } else { "moon" })
             } else {
-                "circle"
+                ("circle", "body")
             };
-            all.push((Pick::Body(id), text(&body["name"]), glyph));
+            all.push((Pick::Body(id), text(&body["name"]), glyph, kind));
         }
         for post in self.all("posts") {
             all.push((
                 Pick::Post(text(&post["id"])),
                 text(&post["name"]),
                 "map-pin",
+                "light post",
             ));
         }
         for region in self.all("regions") {
             let id = text(&region["region"]);
             let name = self.regions.iter().find(|(r, _)| *r == id);
             let name = name.map_or(id.clone(), |(_, n)| n.clone());
-            all.push((Pick::Region(id), name, "leaf"));
+            all.push((Pick::Region(id), name, "leaf", "living region"));
         }
         let mut list = div().flex().flex_col().flex_none().gap(px(1.)).p_1();
-        for (pick, name, glyph) in all {
+        for (pick, name, glyph, kind) in all {
             let picked = self.pick == pick;
             let hover = self.kit.c("hover");
             list = list.child(
                 div()
                     .id(SharedString::from(format!("systems-{}", pick.path())))
                     .role(Role::ListItem)
-                    .aria_label(name.clone())
+                    .aria_label(format!("{name} {kind}"))
                     .tab_index(0)
                     .flex()
                     .flex_none()
@@ -1089,10 +1204,12 @@ impl SystemsPanel {
                     .when(picked, |d| d.bg(self.kit.c("selection")))
                     .hover(move |d| d.bg(hover))
                     .child(frame::icon(&self.kit, glyph, 14., "textDim"))
-                    .child(name)
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(name))
+                    .child(div().text_color(self.kit.c("textDim")).child(kind))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.finish_fields(cx);
                         this.pick = pick.clone();
+                        (this.refused, this.tried) = (None, None);
                         cx.notify();
                     })),
             );
@@ -1135,8 +1252,8 @@ impl SystemsPanel {
             ));
         }
         for (id, label, seconds) in [
-            ("systems-step", "1 second on", 1.0),
-            ("systems-step-ten", "1 minute on", 60.0),
+            ("systems-step", "Go 1 second", 1.0),
+            ("systems-step-ten", "Go 1 minute", 60.0),
         ] {
             bar = bar.child(self.button(
                 id,
@@ -1180,6 +1297,9 @@ impl SystemsPanel {
                 "Changes here are for this run. What is below is what every run starts from.",
                 "textDim",
             ));
+            for path in ["live:mass", "live:power"] {
+                say = say.children(self.why_not(path));
+            }
         }
         out = out.child(say);
         out
@@ -1256,21 +1376,9 @@ impl SystemsPanel {
                 out = out.child(self.line(format!("After {at}: {}", text(&happens[1])), "text"));
             }
             for one in self.ahead["eclipses"].as_array().into_iter().flatten() {
-                let name = text(&one["name"]);
-                let words = if let Some(why) = one["unknown"].as_str() {
-                    format!("{name}: the next eclipse is unknown, {why}")
-                } else if let Some(next) = one["next"].as_object() {
-                    let of = |k: &str| next[k].as_f64().unwrap_or_default();
-                    format!(
-                        "{name}: eclipse after {}, for {}, {:.0}% of the light left",
-                        clock(of("begins")),
-                        clock(of("ends") - of("begins")),
-                        of("left") * 100.0
-                    )
-                } else {
-                    format!("{name}: no eclipse in that time")
-                };
-                out = out.child(self.line(words, "text"));
+                for words in eclipses(one) {
+                    out = out.child(self.line(words, "text"));
+                }
             }
         }
         out
@@ -1278,52 +1386,59 @@ impl SystemsPanel {
 
     fn orbits(&self, stale: bool) -> Div {
         let (dim, back) = (self.kit.c("textDim"), self.kit.c("panelRaised"));
+        let (strong, sunny) = (self.kit.c("text"), self.kit.c("warning"));
         let palette = ["warning", "accent", "text", "danger", "textDim"].map(|c| self.kit.c(c));
         // Seen from a body, what goes round it says how large the picture is.
-        let near: Vec<String> = (self.all("bodies").iter())
-            .filter(|b| match &self.from {
-                Some(from) => b["start"]["orbit"]["around"] == json!(from),
-                None => true,
-            })
-            .map(|b| text(&b["id"]))
-            .collect();
-        let lines: Vec<(bool, Hsla, Vec<[f32; 2]>)> = (self.ahead["ahead"]["lines"].as_array())
-            .into_iter()
+        let near = self.near();
+        let seconds = self.ahead["ahead"]["seconds"].as_f64().unwrap_or_default();
+        let bodies = self.all("bodies");
+        let played = (self.report.as_ref()).filter(|r| r.kind == Whose::Played);
+        // The running game's bodies are told from the first one; here they
+        // are from whoever is in the middle.
+        let middle = played.map(|r| {
+            (self.from.as_ref())
+                .and_then(|id| r.bodies.iter().find(|b| b.id == *id))
+                .map_or([0.0; 3], |b| b.at)
+        });
+        let paths: Vec<Line> = (self.ahead["ahead"]["lines"].as_array().into_iter())
             .flatten()
             .enumerate()
             .map(|(k, line)| {
                 let id = text(&line["body"]);
-                let points = (line["points"].as_array().into_iter().flatten())
+                let points: Vec<[f32; 2]> = (line["points"].as_array().into_iter().flatten())
                     .map(|p| [0, 2].map(|k| p[k].as_f64().unwrap_or_default() as f32))
                     .collect();
-                (
-                    near.is_empty() || near.contains(&id),
-                    palette[k % palette.len()],
+                let now = match (played, middle) {
+                    (Some(r), Some(middle)) => (r.bodies.iter())
+                        .find(|b| b.id == id)
+                        .map(|b| [0, 2].map(|k| (b.at[k] - middle[k]) as f32)),
+                    // Where the scene shows it, as far as that was worked out.
+                    _ => {
+                        let share = (self.moment / seconds.max(1e-9)).clamp(0.0, 1.0);
+                        let at = (share * points.len().saturating_sub(1) as f64).round();
+                        points.get(at as usize).copied()
+                    }
+                };
+                let body = bodies.iter().find(|b| b["id"] == json!(id));
+                Line {
+                    sizes: near.is_empty() || near.contains(&id),
+                    color: palette[k % palette.len()],
+                    name: body.map_or(String::new(), |b| text(&b["name"])),
+                    star: body.is_some_and(|b| !b["star"].is_null()),
+                    picked: self.pick == Pick::Body(id),
                     points,
-                )
+                    now,
+                }
             })
             .collect();
-        // The running game's bodies are told from the first one; here they
-        // are from whoever is in the middle.
-        let now: Vec<[f32; 2]> = (self.report.as_ref())
-            .filter(|r| r.kind == Whose::Played)
-            .map(|r| {
-                let middle = (self.from.as_ref())
-                    .and_then(|id| r.bodies.iter().find(|b| b.id == *id))
-                    .map_or([0.0; 3], |b| b.at);
-                (r.bodies.iter())
-                    .map(|b| [0, 2].map(|k| (b.at[k] - middle[k]) as f32))
-                    .collect()
-            })
-            .unwrap_or_default();
         let paint = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| {
-                let reach = (lines.iter().filter(|l| l.0))
-                    .flat_map(|l| &l.2)
+            move |bounds, _, window, cx| {
+                let reach = (paths.iter().filter(|l| l.sizes))
+                    .flat_map(|l| &l.points)
                     .fold(1.0f32, |far, p| far.max(p[0].hypot(p[1])));
                 let (w, h): (f32, f32) = (bounds.size.width.into(), bounds.size.height.into());
-                let scale = (w.min(h) / 2. - 10.) / reach;
+                let scale = (w.min(h) / 2. - 16.) / reach;
                 // North is up, so east is right and +Z comes down.
                 let at = |p: &[f32; 2]| {
                     let far = 1e5;
@@ -1331,34 +1446,89 @@ impl SystemsPanel {
                     let y = (h / 2. + p[1] * scale).clamp(-far, far);
                     bounds.origin + point(px(x), px(y))
                 };
-                let dot = |window: &mut Window, p: &[f32; 2], size: f32, color: Hsla| {
-                    let corner = at(p) - point(px(size / 2.), px(size / 2.));
+                let dot = |window: &mut Window, at: Point<Pixels>, size: f32, color: Hsla| {
+                    let corner = at - point(px(size / 2.), px(size / 2.));
                     let square = Bounds::new(corner, gpui::size(px(size), px(size)));
                     window.paint_quad(fill(square, color).corner_radii(px(size / 2.)));
                 };
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    for (_, color, points) in &lines {
-                        let color = if stale { dim.opacity(0.4) } else { *color };
-                        if let Some(first) = points.first() {
-                            let mut path = PathBuilder::stroke(px(1.5));
-                            path.move_to(at(first));
-                            points[1..].iter().for_each(|p| path.line_to(at(p)));
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, color.opacity(0.8));
-                            }
-                            dot(window, first, 7., color);
+                    for line in &paths {
+                        let color = if stale { dim.opacity(0.4) } else { line.color };
+                        let Some(first) = line.points.first() else {
+                            continue;
+                        };
+                        let mut path = PathBuilder::stroke(px(1.5));
+                        path.move_to(at(first));
+                        line.points[1..].iter().for_each(|p| path.line_to(at(p)));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color.opacity(0.8));
                         }
                     }
-                    for p in &now {
-                        dot(window, p, 5., dim);
+                    for line in &paths {
+                        let Some(p) = line.now else { continue };
+                        let (mut spot, color) = (at(&p), line.color);
+                        let out = !bounds.contains(&spot);
+                        if out && !line.star {
+                            continue;
+                        }
+                        let mut name = line.name.clone();
+                        if out {
+                            // Which way the light comes from, at the edge.
+                            let far = p[0].hypot(p[1]).max(1e-9);
+                            let edge = w.min(h) / 2. - 12.;
+                            let way = [p[0] / far * edge, p[1] / far * edge];
+                            spot = bounds.origin + point(px(w / 2. + way[0]), px(h / 2. + way[1]));
+                            name = format!("{name} is this way");
+                        }
+                        if line.picked {
+                            dot(window, spot, 15., strong);
+                            dot(window, spot, 11., back);
+                        }
+                        let color = if line.star { sunny } else { color };
+                        dot(window, spot, 7., color);
+                        // To the left of it where the right has no room.
+                        let room = f32::from(bounds.right() - spot.x);
+                        let (x, right) = if room < 110. {
+                            (px(0.), Some(spot.x - px(9.)))
+                        } else {
+                            (spot.x + px(9.), None)
+                        };
+                        paint_text(
+                            &name,
+                            point(x, spot.y - px(7.)),
+                            11.,
+                            strong,
+                            right,
+                            window,
+                            cx,
+                        );
                     }
+                    // A length to read the picture by.
+                    let long = round_length(f64::from(w / 4. / scale)) as f32;
+                    let (left, low) = (bounds.left() + px(10.), bounds.bottom() - px(10.));
+                    let bar = Bounds::new(point(left, low), gpui::size(px(long * scale), px(2.)));
+                    window.paint_quad(fill(bar, strong));
+                    let said = if long >= 1000. {
+                        format!("{} km", short(f64::from(long) / 1000.))
+                    } else {
+                        format!("{} m", short(f64::from(long)))
+                    };
+                    paint_text(
+                        &said,
+                        point(left, low - px(17.)),
+                        11.,
+                        strong,
+                        None,
+                        window,
+                        cx,
+                    );
                 });
             },
         )
         .size_full();
         div()
             .flex_none()
-            .h(px(240.))
+            .h(px(280.))
             .w_full()
             .rounded(px(5.))
             .bg(back)
@@ -1445,12 +1615,12 @@ impl SystemsPanel {
         {
             let of = |k: &str| facts[k].as_f64().unwrap_or_default();
             let mut words = format!(
-                "Pulls at {} m/s² on its surface. {} m/s leaves it for good.",
-                short(of("surface")),
+                "Pulls at {} m/s² on its surface. Escape speed {} m/s.",
+                short((of("surface") * 100.0).round() / 100.0),
                 short(of("escape").round())
             );
             if let Some(round) = facts["round"].as_f64() {
-                words += &format!(" Once round takes {}.", clock(round));
+                words += &format!(" One orbit takes {}.", clock(round));
             }
             out = out.child(self.line(words, "textDim"));
         }
@@ -1510,6 +1680,24 @@ impl SystemsPanel {
         if !life.is_null() {
             out = self.rows(out, prefix, fields::LIFE, window, cx);
         }
+        let any = life["phases"].as_array().is_some_and(|p| !p.is_empty());
+        if any {
+            out = out.child(self.line(
+                "These rows say how it shines and how large it is, in place of the power, heat and radius above. Between two rows it changes evenly.",
+                "textDim",
+            ));
+            let heads = ["Age, s", "Power, W", "Radius, m", "Heat, K"];
+            let heads = heads.map(|h| div().w(px(84.)).flex_none().child(h));
+            out = out.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap_1()
+                    .pl_3()
+                    .text_color(self.kit.c("textDim"))
+                    .children(heads),
+            );
+        }
         for (k, phase) in life["phases"].as_array().into_iter().flatten().enumerate() {
             let at = format!("{prefix}star.life.phases.{k}");
             let name = text(&phase["name"]);
@@ -1534,16 +1722,16 @@ impl SystemsPanel {
                     .items_center()
                     .gap_1()
                     .pl_3();
-                for (key, label, unit) in [
-                    ("age", "Age", "s"),
-                    ("power", "Power", "W"),
-                    ("radius", "Radius", "m"),
-                    ("heat", "Heat", "K"),
+                for (key, label) in [
+                    ("age", "Age"),
+                    ("power", "Power"),
+                    ("radius", "Radius"),
+                    ("heat", "Heat"),
                 ] {
                     let path = format!("{at}.rows.{r}.{key}");
                     let value = short(row[key].as_f64().unwrap_or_default());
                     let input = self.input(&path, label, &value, 84., window, cx);
-                    line = line.child(input).child(self.line(unit, "textDim"));
+                    line = line.child(input).children(self.why_not(&path));
                 }
                 out = out.child(line);
             }
@@ -1600,9 +1788,9 @@ impl SystemsPanel {
         for post in &r.posts {
             let words = match post.light {
                 Some([now, clear]) if clear > 0.0 => format!(
-                    "{}: {now:.0} W/m² of light, {:.0}% kept off",
+                    "{}: {now:.0} W/m², {:.0}% of the light is left",
                     post.name,
-                    (1.0 - now / clear) * 100.0
+                    now / clear * 100.0
                 ),
                 Some(_) => format!("{}: night", post.name),
                 None => format!("{}: unknown", post.name),
@@ -1611,8 +1799,8 @@ impl SystemsPanel {
         }
         out = out.child(self.line(
             format!(
-                "Energy its books can't explain: {:.1e} of all of it. {} solver steps. {} pairs in the last tick.",
-                r.amiss, r.steps, r.work
+                "Rounding error so far: {:.1e} of its energy. {} solver steps.",
+                r.amiss, r.steps
             ),
             "textDim",
         ));
@@ -1621,6 +1809,39 @@ impl SystemsPanel {
         }
         out
     }
+}
+
+/// A field with a row of its own, which says itself why it wasn't taken.
+fn is_row(at: &str) -> bool {
+    at.starts_with("live:") || fields::find(at).is_some()
+}
+
+/// The next eclipses of one light post in words.
+fn eclipses(one: &Value) -> Vec<String> {
+    let name = text(&one["name"]);
+    if let Some(why) = one["unknown"].as_str() {
+        return vec![format!("{name}: the next eclipse is unknown, {why}")];
+    }
+    let all: Vec<String> = (one["next"].as_array().into_iter().flatten())
+        .map(|next| {
+            let of = |k: &str| next[k].as_f64().unwrap_or_default();
+            let left = of("left") * 100.0;
+            let how = if left < 0.05 {
+                "the whole sun is covered".to_string()
+            } else {
+                format!("at its darkest {left:.0}% of the light is left")
+            };
+            format!(
+                "{name}: eclipse after {}, for {}, {how}",
+                clock(of("begins")),
+                clock(of("ends") - of("begins")),
+            )
+        })
+        .collect();
+    if all.is_empty() {
+        return vec![format!("{name}: no eclipse in that time")];
+    }
+    all
 }
 
 /// What a running system is doing, in words that need no color.
@@ -1657,10 +1878,9 @@ fn state_of(r: &Report) -> Vec<(String, &'static str)> {
     if r.owed > 0.0 {
         all.push((format!("{} still to get through", clock(r.owed)), "textDim"));
     }
-    all.push((
-        format!("Revision {}. It goes up with every change.", r.generation),
-        "textDim",
-    ));
+    if !r.answer.is_empty() {
+        all.push((r.answer.clone(), "warning"));
+    }
     all
 }
 
@@ -1673,7 +1893,10 @@ impl Focusable for SystemsPanel {
 impl Render for SystemsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = self.bar(cx);
-        let refused = (self.refused.clone()).map(|why| self.line(why, "danger").px_2().py_1());
+        // What was typed has its answer beside it, if that field is in view.
+        let refused = (self.refused.clone())
+            .filter(|r| (r.at.as_ref()).is_none_or(|(at, _)| !at.contains('.') && !is_row(at)))
+            .map(|r| self.line(r.why, "danger").px_2().py_1());
         let mut all = div().flex().flex_col().child(bar).children(refused);
         if self.system.is_null() {
             all = all.child(
@@ -1689,6 +1912,7 @@ impl Render for SystemsPanel {
             }
             all = all.child(self.troubles());
             let list = self.list(cx);
+            let map = self.map(window, cx);
             let details = self.details(window, cx);
             let wide = self.width >= WIDE;
             all = all.child(
@@ -1696,10 +1920,15 @@ impl Render for SystemsPanel {
                     .flex()
                     .when(!wide, |d| d.flex_col())
                     .child(div().when(wide, |d| d.w(px(190.))).flex_none().child(list))
-                    .child(details),
+                    .child(div().flex().flex_1().min_w(px(0.)).map(|d| {
+                        if self.width >= SIDE {
+                            d.child(details).child(map.w(relative(0.5)))
+                        } else {
+                            d.flex_col().child(map).child(details)
+                        }
+                    })),
             );
-            let map = self.map(window, cx);
-            all = all.child(map).child(self.numbers());
+            all = all.child(self.numbers());
         }
         div()
             .id("systems-panel")
@@ -1720,6 +1949,23 @@ mod tests {
     use std::prelude::v1::test;
 
     #[test]
+    fn eclipses_are_told_one_by_one() {
+        let one = json!({"name": "Camp", "next": [
+            {"begins": 60.0, "ends": 108.0, "deepest": 80.0, "left": 0.0},
+            {"begins": 1300.0, "ends": 1340.0, "deepest": 1320.0, "left": 0.35},
+        ]});
+        assert_eq!(
+            eclipses(&one),
+            [
+                "Camp: eclipse after 60 s, for 48 s, the whole sun is covered",
+                "Camp: eclipse after 21 min 40 s, for 40 s, at its darkest 35% of the light is left",
+            ]
+        );
+        let none = json!({"name": "Camp", "next": []});
+        assert_eq!(eclipses(&none), ["Camp: no eclipse in that time"]);
+    }
+
+    #[test]
     fn what_runs_is_said_in_words() {
         let mut r = Report::default();
         r.pace.speed = 60;
@@ -1734,5 +1980,10 @@ mod tests {
         r.trouble = "the save is newer".into();
         assert_eq!(state_of(&r)[0].0, "Unknown: the save is newer");
         assert_eq!(clock(4000.0), "66 min 40 s");
+        r.trouble.clear();
+        r.answer = "Not done: it changed since".into();
+        assert!(state_of(&r).iter().any(|l| l.0.starts_with("Not done")));
+        assert_eq!(round_length(1300.0), 1000.0);
+        assert_eq!(round_length(7.0e4), 5.0e4);
     }
 }

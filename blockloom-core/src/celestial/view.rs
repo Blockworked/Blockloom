@@ -95,6 +95,9 @@ pub struct Report {
     pub events: Vec<(f64, String)>,
     /// Why it isn't running at all, or was set aside.
     pub trouble: String,
+    /// What became of the last thing that was asked, when that was not done,
+    /// or of a save that no longer fits.
+    pub answer: String,
 }
 
 /// An event in words.
@@ -142,7 +145,7 @@ pub fn report(run: &Run, pace: Pace, kind: Kind) -> Report {
                 at: (sample.at.from(&from, f64::MAX)).map_or([0.0; 3], |v| v.to_array()),
                 speed: (sample.velocity - past).length(),
                 mass: matter.mass,
-                radius: shine.map_or(matter.radius, |s| s.radius),
+                radius: matter.radius,
                 power: shine.map(|s| s.power),
                 phase: (entry.course.as_ref()).map_or(String::new(), |c| c.name(at).into()),
                 warm: climate.map(|c| c.mean()),

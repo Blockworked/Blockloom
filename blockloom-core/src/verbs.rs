@@ -2551,12 +2551,12 @@ pub static VERBS: &[VerbSpec] = &[
     system(
         "system_light",
         "{what} at {actor}",
-        "Starlight on level ground under an actor, in watts a square metre, or the share of it that gets past moons and planets: 1 in the open, 0 in a whole eclipse or at night.",
+        "Starlight on level ground under an actor, in watts a square metre, or high over it on what faces the star. Or the share of it that gets past moons and planets: 1 in the open, 0 in a whole eclipse or at night. Or the share they keep off, which is 0 at night too.",
         "eclipse",
         &[
             VerbArg {
                 name: "what",
-                ty: ArgType::Choice(&["light", "share of the sun"]),
+                ty: ArgType::Choice(&["light", "share of the sun", "share kept off"]),
                 default: "light",
             },
             ACTOR,
@@ -3009,7 +3009,7 @@ fn read_body_number(me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
                 let here = DVec3::from_array(me.position.map(f64::from));
                 let way = s.system.seen(body)?.at - here;
                 if what == "distance" {
-                    way.length() - about.radius
+                    (way.length() - about.radius).max(0.0)
                 } else {
                     let mine = DVec3::from_array(me.velocity.map(f64::from));
                     (mine - s.system.speed(body)?).dot(way.try_normalize()?)
@@ -3052,13 +3052,15 @@ fn on_body(
 }
 
 fn read_system_light(_me: &str, args: &[Evaluated]) -> Result<Evaluated, String> {
-    let share = args[0].as_text() != "light";
+    let what = args[0].as_text();
     in_system(&args[1], |s, at| {
         let [light, clear] = s.light(at);
-        Evaluated::Number(match share {
-            true if clear > 0.0 => light / clear,
-            true => 0.0,
-            false => light,
+        Evaluated::Number(match what.as_str() {
+            "light" => light,
+            // At night nothing is there to be kept off.
+            _ if clear <= 0.0 => 0.0,
+            "share kept off" => 1.0 - light / clear,
+            _ => light / clear,
         })
     })
 }

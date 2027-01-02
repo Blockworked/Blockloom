@@ -239,7 +239,7 @@ fn paint_stroke(stroke: &Stroke, origin: Point<Pixels>, color: Hsla, window: &mu
     }
 }
 
-fn paint_text(
+pub(crate) fn paint_text(
     text: &str,
     at: Point<Pixels>,
     size: f32,

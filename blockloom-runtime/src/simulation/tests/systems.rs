@@ -16,7 +16,7 @@ use blockloom_core::planet::kernel::place::Place;
 use blockloom_core::planet::kernel::sphere::from_lat_lon;
 use blockloom_core::save::SaveData;
 use blockloom_core::sense;
-use blockloom_core::vm::Effect;
+use blockloom_core::vm::{Effect, Event};
 use std::sync::Arc;
 
 fn sample() -> Project {
@@ -400,7 +400,7 @@ fn whoever_follows_has_the_same_system_and_never_half_of_two() {
 #[test]
 fn an_eclipse_is_seen_where_it_falls_and_ends_with_the_moon() {
     let mut app = run(adrift(), |_| {});
-    ask(&mut app, Ask::Step(292.0));
+    ask(&mut app, Ask::Step(67.0));
     settle(&mut app, 60);
     ask(&mut app, Ask::Pause(true));
     settle(&mut app, 2);
@@ -605,6 +605,62 @@ fn the_pod_of_the_sample_flies_by_its_keys() {
         settle(&mut app, 1);
     }
     assert!(high(&app) > low + 15.0, "{low} {}", high(&app));
+}
+
+/// With no key held it stays where it is in the air, and after a save and a
+/// restart it is back there, with its system going on.
+#[test]
+fn the_pod_of_the_sample_stays_put_and_comes_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("slot.json");
+    let project = sample();
+    let open = |save: SaveData| {
+        let path = file.clone();
+        run(project.clone(), move |engine| {
+            engine.save_path = path;
+            save.apply(&engine.project, &engine.variables);
+            engine.save_data = save;
+        })
+    };
+    let mut app = open(SaveData::default());
+    settle(&mut app, 30);
+    for _ in 0..300 {
+        let mut all = sense::read(|s| s.clone());
+        all.keys.insert("space".into());
+        sense::publish(all);
+        settle(&mut app, 1);
+    }
+    let mut all = sense::read(|s| s.clone());
+    all.keys.clear();
+    sense::publish(all);
+    settle(&mut app, 360);
+    let (left, _) = pose(&app, "Pod");
+    settle(&mut app, 600);
+    let (later, speed) = pose(&app, "Pod");
+    let drift = later.translation.distance(left.translation);
+    assert!(
+        drift < 0.3 && speed.linear.length() < 0.1,
+        "{drift} {}",
+        speed.linear
+    );
+    {
+        let mut engine = app.world_mut().non_send_mut::<Engine>();
+        engine.fire(Event::Key("j".into()));
+    }
+    settle(&mut app, 10);
+    let was = seconds(&app);
+    // Long enough for the system to write itself down too.
+    settle(&mut app, 300);
+    drop(app);
+    let saved = blockloom_core::save::read(&file).unwrap();
+    let kept = saved.actors.values().any(|v| v.contains_key("kept scene"));
+    assert!(kept, "{:?}", saved.actors.keys());
+    let mut again = open(saved);
+    settle(&mut again, 300);
+    let (back, _) = pose(&again, "Pod");
+    assert!(seconds(&again) >= was, "{} {was}", seconds(&again));
+    let off = back.translation.distance(later.translation);
+    assert!(off < 0.5, "{off}");
 }
 
 #[test]

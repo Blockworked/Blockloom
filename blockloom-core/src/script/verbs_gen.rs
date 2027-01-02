@@ -752,7 +752,7 @@ impl Actor {
         self.verb_number("body_speed", &[PluginArg::from(axis), PluginArg::from(body)])
     }
 
-    /// Starlight on level ground under an actor, in watts a square metre, or the share of it that gets past moons and planets: 1 in the open, 0 in a whole eclipse or at night.
+    /// Starlight on level ground under an actor, in watts a square metre, or high over it on what faces the star. Or the share of it that gets past moons and planets: 1 in the open, 0 in a whole eclipse or at night. Or the share they keep off, which is 0 at night too.
     pub fn system_light(&self, what: &str, actor: &str) -> Option<f64> {
         self.verb_number("system_light", &[PluginArg::from(what), PluginArg::from(actor)])
     }

@@ -44,9 +44,9 @@ const fn share(at: &'static str, label: &'static str) -> Field {
 
 pub(super) const SYSTEM: &[Field] = &[
     field("name", "Name", Kind::Text),
-    number("speed", "Goes as fast as play, times", ""),
+    number("speed", "Speed, times play", ""),
     number("beat", "A beat lasts", "s"),
-    number("brightness", "Starlight in the picture, times", ""),
+    number("brightness", "Starlight on screen, times", ""),
     field(
         "touch",
         "When two bodies meet",
@@ -57,7 +57,7 @@ pub(super) const SYSTEM: &[Field] = &[
     ),
     field("saves", "Goes on where the save was", Kind::Flag),
     field("calendar", "The living world goes by its time", Kind::Flag),
-    field("centered", "Its middle of mass stays put", Kind::Flag),
+    field("centered", "The center of mass stays put", Kind::Flag),
 ];
 pub(super) const EVEN: &[Field] = &[number("solver.even.seconds", "One step", "s")];
 pub(super) const BODY: &[Field] = &[
@@ -69,22 +69,22 @@ pub(super) const PLAIN: &[Field] = &[
     field("color", "Color", Kind::Color),
 ];
 pub(super) const ORBIT: &[Field] = &[
-    number("start.orbit.size", "Half the long way across", "m"),
+    number("start.orbit.size", "Orbit size, its mean radius", "m"),
     number("start.orbit.stretch", "Stretch, 0 for a circle", ""),
     number("start.orbit.tilt", "Tilt", "°"),
-    number("start.orbit.node", "Tilted towards", "°"),
-    number("start.orbit.nearest", "Nearest point at", "°"),
+    number("start.orbit.node", "Tilt climbs north at", "°"),
+    number("start.orbit.nearest", "Nearest point, on from there", "°"),
     share("start.orbit.along", "Gone round already"),
 ];
 pub(super) const PLACED: &[Field] = &[
-    number("start.placed.at.0", "East", "m"),
-    number("start.placed.at.1", "North", "m"),
-    number("start.placed.at.2", "South in the picture", "m"),
-    number("start.placed.velocity.0", "Speed east", "m/s"),
-    number("start.placed.velocity.1", "Speed north", "m/s"),
+    number("start.placed.at.0", "Right in the picture", "m"),
+    number("start.placed.at.1", "Up out of the picture", "m"),
+    number("start.placed.at.2", "Down in the picture", "m"),
+    number("start.placed.velocity.0", "Speed right", "m/s"),
+    number("start.placed.velocity.1", "Speed out of the picture", "m/s"),
     number(
         "start.placed.velocity.2",
-        "Speed south in the picture",
+        "Speed down in the picture",
         "m/s",
     ),
 ];
@@ -151,9 +151,9 @@ pub(super) const POST: &[Field] = &[
     number("at.1", "Longitude", "°"),
 ];
 pub(super) const REGION: &[Field] = &[
-    field("light", "Joules a square metre go to", Kind::Text),
-    field("warmth", "Hundredths of a °C go to", Kind::Text),
-    field("shade", "Thousandths kept off go to", Kind::Text),
+    field("light", "Field for light, in J/m²", Kind::Text),
+    field("warmth", "Field for warmth, in 0.01 °C", Kind::Text),
+    field("shade", "Field for shade, 0 to 1000", Kind::Text),
 ];
 
 /// The field a whole path ends in.

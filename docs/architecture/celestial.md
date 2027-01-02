@@ -84,8 +84,9 @@ does nothing twice. A change worked out from an older generation is refused.
 is shown. Going on from it gives the same bits as never having stopped.
 `Unfit::Another` says the author changed the system since.
 
-`forecast.rs` runs a copy ahead for orbit lines and the next eclipse. What it
-says holds for one generation.
+`forecast.rs` runs a copy ahead for orbit lines and the next eclipses, without
+those that take less than a thousandth of the light. What it says holds for
+one generation.
 
 ## In the document
 
@@ -173,7 +174,8 @@ made from.
 
 `physics/sample/star_system.rs`: the planet and moon of Round worlds with a
 star and a small body to watch from. `blockloom-runtime --try-planet
-sample:star-system scripts/star-trip.json DIR` films it without a window.
+sample:star-system scripts/star-trip.json DIR` films it without a window, and
+`scripts/star-flight.json` flies the pod to the moon and back by its keys.
 
 ## Not here yet
 

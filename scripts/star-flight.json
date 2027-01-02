@@ -3,12 +3,12 @@
  {"name":"takeoff","seconds":8,"keys":["space"],"picture":true},
  {"name":"transfer","seconds":240,"keys":["e"],"untilScene":"Ember","picture":true},
  {"name":"arrive","seconds":1,"settle":true,"picture":true},
- {"name":"down","seconds":240,"keys":["e"],"untilLow":250},
+ {"name":"down","seconds":240,"keys":["e"],"untilLow":24},
  {"name":"land","seconds":90,"keys":["c"],"untilLow":4,"picture":true},
  {"name":"stand","seconds":3,"picture":true},
  {"name":"leave","seconds":12,"keys":["space"]},
  {"name":"return","seconds":240,"keys":["q"],"untilScene":"Seabright","picture":true},
- {"name":"home","seconds":240,"settle":true,"keys":["q"],"untilLow":250},
+ {"name":"home","seconds":240,"settle":true,"keys":["q"],"untilLow":24},
  {"name":"home-land","seconds":90,"keys":["c"],"untilLow":4,"picture":true},
  {"name":"end","seconds":2,"picture":true}
 ]}

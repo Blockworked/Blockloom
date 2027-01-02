@@ -22,6 +22,8 @@ const NO_PROJECT: &str = "No project is open: open or create one on the Dashboar
 const NO_SYSTEM: &str = "This project has no star system: make one with create-star-system";
 /// Pairs of bodies a look ahead works out at most, some seconds of it.
 const LOOK: u64 = 60_000_000;
+/// Eclipses told of one post.
+const ECLIPSES: usize = 4;
 
 /// For the Problems panel.
 pub(crate) fn problems(project: &Project) -> Vec<(&'static str, String)> {
@@ -228,7 +230,7 @@ impl Default for Far {
     }
 }
 
-/// Where everybody would go if nobody did anything, and the next eclipse at
+/// Where everybody would go if nobody did anything, and the next eclipses at
 /// each post. Takes a while, so the project stays free meanwhile; an edit in
 /// that time makes the answer worth nothing and it is turned down.
 pub(crate) fn preview(state: &SharedState, far: Far) -> Result<Value, String> {
@@ -241,16 +243,17 @@ pub(crate) fn preview(state: &SharedState, far: Far) -> Result<Value, String> {
     let ahead = forecast::ahead(&run, around, far.seconds, far.points, LOOK);
     let eclipses: Vec<Value> = (system.posts.iter())
         .map(|post| {
-            let found = forecast::next_eclipse(
+            let found = forecast::eclipses(
                 &run,
                 &post.body,
                 post.at,
                 far.seconds,
+                ECLIPSES,
                 LOOK / system.posts.len().max(1) as u64,
             );
             let (next, why) = match found {
                 Ok(next) => (next, None),
-                Err(why) => (None, Some(why)),
+                Err(why) => (Vec::new(), Some(why)),
             };
             json!({"post": post.id, "name": post.name, "next": next, "unknown": why})
         })
