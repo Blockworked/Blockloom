@@ -165,6 +165,12 @@ finite materials, and holds the recipe of everybody who was born, so editing a
 family never changes who is alive. A project without creatures is saved, sent
 and packed as before.
 
+Protocol 60 carries the limits and the edits of [streamed models](detail.md) and
+what the Detail panel sees of them. Rebuild the editor and player together. A
+built game brings its own player, so its pack version stays. Android players and
+export platforms from before it are turned away, because they would leave the
+streamed models out: add the platform again in Blockloom Hub.
+
 LAN schema 14 tells a guest the solid of every part besides its look. It covers games
 without creatures too, because every actor's entry has the new field. Schema 13
 and 14 refuse each other when they connect, so rebuild the host and every guest. A family

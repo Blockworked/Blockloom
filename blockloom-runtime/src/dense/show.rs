@@ -3,7 +3,7 @@
 //! picture isn't finer. It can also colour the pieces by any of that.
 
 use super::load::Pack;
-use super::{Cameras, DenseModel, DensePiece, Detail, NotStreamed, Paint as Laid, Swatch};
+use super::{Cameras, DenseModel, DensePiece, Detail, Eyes, NotStreamed, Paint as Laid, Swatch};
 use super::{lay, stand_of, view_of, want};
 use crate::engine::{ActorId, Engine};
 use bevy::prelude::*;
@@ -164,7 +164,11 @@ fn middle(
     let (away, n, out) = best?;
     let (_, model, key, pack, at, _, cluster, eye, way) = boxes[n];
     let row = &pack.head.graph.clusters[cluster as usize];
-    let (error, pixels) = off(pack, cluster, &stand_of(at), std::slice::from_ref(view));
+    let eyes = Eyes {
+        views: vec![*view],
+        suns: Vec::new(),
+    };
+    let (error, pixels) = off(pack, cluster, &stand_of(at), &eyes);
     let level = pack.level(cluster);
     Some(Middle {
         actor: model.id.clone(),
@@ -190,7 +194,7 @@ fn middle(
 
 /// How far a cluster can be from the real surface: in the world, and on the
 /// screen.
-fn off(pack: &Pack, cluster: u32, stand: &Stand, views: &[View]) -> (f32, f32) {
+fn off(pack: &Pack, cluster: u32, stand: &Stand, eyes: &Eyes) -> (f32, f32) {
     let maker = pack.head.graph.clusters[cluster as usize].maker;
     let step = pack.head.about.lattice.size();
     match maker {
@@ -201,7 +205,7 @@ fn off(pack: &Pack, cluster: u32, stand: &Stand, views: &[View]) -> (f32, f32) {
         maker => {
             let row = &pack.head.graph.groups[maker as usize];
             let error = (row.error * step) as f32 * stand.stretch;
-            let pixels = want(&pack.head, maker, stand, views).pixels;
+            let pixels = want(&pack.head, maker, stand, eyes).pixels;
             (error, pixels.min(MOST_PIXELS))
         }
     }
@@ -282,7 +286,7 @@ pub fn paint(
             Paint::Off => continue,
             Paint::Level => LEVELS[(pack.level(piece.cluster) as usize).min(LEVELS.len() - 1)],
             Paint::Error => {
-                let share = off(pack, piece.cluster, &stand_of(at), &detail.views).1 / limit;
+                let share = off(pack, piece.cluster, &stand_of(at), &detail.eyes).1 / limit;
                 let step = ERRORS.iter().find(|(most, _)| share <= *most);
                 step.unwrap_or(&ERRORS[ERRORS.len() - 1]).1
             }

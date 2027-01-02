@@ -877,6 +877,7 @@ dependencies = [
  "aho-corasick",
  "base64 0.22.1",
  "blockloom-corridor",
+ "blockloom-geometry",
  "blockloom-plugin-api",
  "blockloom-plugin-gpu",
  "blockloom-schema-derive",
@@ -929,6 +930,17 @@ name = "blockloom-example-palette"
 version = "0.0.1"
 dependencies = [
  "blockloom-plugin-sdk",
+]
+
+[[package]]
+name = "blockloom-geometry"
+version = "0.0.1"
+dependencies = [
+ "flate2",
+ "glam 0.32.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

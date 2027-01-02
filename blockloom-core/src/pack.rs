@@ -30,7 +30,9 @@ use std::path::{Path, PathBuf};
 pub const PACK_VERSION: u32 = 13;
 /// What Android and foreign desktop kits play. A build refuses a checkpoint
 /// room for them before it looks at any kit.
-pub(crate) const CROSS_PACK_VERSION: u32 = PACK_CREATURES;
+pub(crate) const CROSS_PACK_VERSION: u32 = KIT_STREAMS;
+/// Kits whose players draw streamed models. An older one would leave them out.
+const KIT_STREAMS: u32 = 16;
 const PACK_MATERIALS: u32 = 11;
 
 /// A living world with creatures, alone or with anything above. An older

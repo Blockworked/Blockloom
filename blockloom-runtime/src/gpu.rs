@@ -27,6 +27,10 @@ const SLOTS: usize = 3;
 /// Render frames between two memory samples.
 const MEMORY_EVERY: u32 = 30;
 
+/// Times frames although no editor or profile asks for it.
+#[derive(Resource)]
+pub struct TimeFrames;
+
 pub fn register(app: &mut App) {
     let shared = GpuShared::default();
     app.register_diagnostic(Diagnostic::new(FRAME_GPU).with_suffix("ms"))
@@ -199,6 +203,7 @@ pub struct GpuMemory {
 fn sync(
     shared: Res<GpuShared>,
     scaling: Option<Res<crate::quality::Scaling>>,
+    wanted: Option<Res<TimeFrames>>,
     mut profiler: Option<ResMut<crate::profile::Profiler>>,
     mut memory: ResMut<GpuMemory>,
     mut diagnostics: Diagnostics,
@@ -207,6 +212,7 @@ fn sync(
     pending.timed = cfg!(test)
         || profiler.is_some()
         || crate::bridge::attached()
+        || wanted.is_some()
         || scaling.is_some_and(|s| s.settings.dynamic_resolution || s.settings.auto_drop);
     for ms in pending.frames.drain(..) {
         diagnostics.add_measurement(&FRAME_GPU, || ms);

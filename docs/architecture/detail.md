@@ -50,7 +50,7 @@ with the frame that last used them.
 
 Each frame it picks groups by how many pixels their error shows, most first, for
 as long as they fit. Groups out of the picture count for a quarter of that and
-come last. A group opens when its whole page is ready and closes at once, since
+come last, or for half and sooner when their shadow can fall into it. A group opens when its whole page is ready and closes at once, since
 the coarse side it goes back to is still loaded. Detail that is on show stays
 until its error is down to 0.6 of the limit, so that nothing flickers.
 
@@ -66,8 +66,10 @@ the pages that are the same.
 
 The limit holds on the card as well. `patches/bevy-render/mesh-pools.patch` puts
 these meshes in slabs of one size and makes no more of them than the limit
-allows. A page with no place side by side is refused. Then spare pages go, and if
-there were none the plan asks for a little less, until pages leave.
+allows. A page with no place side by side is refused, which is rare as long as a
+twentieth is free, so pages nobody wants go before that. After one the rest of
+them go, and if there were none the plan asks for a little less, until pages
+leave.
 
 ## In a project
 

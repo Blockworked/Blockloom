@@ -54,6 +54,9 @@ const HELD: f32 = 1.3;
 /// The share of the GPU's bytes a plan may fill. The rest is for pages on
 /// their way in while others are on their way out.
 const PLAN: f64 = 0.9;
+/// Spare pages stay for as long as no more than this share is taken. Past it
+/// there are gaps in between, but seldom a place side by side.
+const EASY: f64 = 0.95;
 /// How much less a plan may fill each time the GPU had no place for a page,
 /// and how much of what leaves is added to it again.
 const TIGHTER: f64 = 0.04;
@@ -62,6 +65,8 @@ const LOOSER: f64 = 0.25;
 pub const MOST_PIXELS: f32 = 99_999.0;
 /// Frames before a page that failed is asked for again, doubled each time.
 const AGAIN: u64 = 30;
+/// Frames until the places of spare pages that had to go are free.
+const SOON: u64 = 4;
 /// Times a page may fail before it is given up on.
 const TRIES: u32 = 4;
 /// Frames a new bake of a model may take to catch up with the old one's
@@ -292,6 +297,8 @@ pub struct Keeper {
     tight: f64,
     /// No page is asked for before this frame.
     hold: u64,
+    /// The GPU had no place for a page since the last plan.
+    full: bool,
     /// Groups the last plan chose, and what it left out.
     chosen: HashMap<ModelKey, Vec<Pick>>,
     /// The chosen groups in the order they were picked.
@@ -511,6 +518,12 @@ impl Keeper {
         if self.packs.get(&pack).is_some_and(|p| p.models == 0) {
             self.leave_pack(pack);
         }
+    }
+
+    /// Whether a model shows one pack while another gets ready.
+    pub fn changing(&self, model: ModelKey) -> bool {
+        (self.models.get(&model))
+            .is_some_and(|e| e.shown.as_ref().is_some_and(|s| s.pack != e.wanted))
     }
 
     pub fn knows(&self, model: ModelKey) -> bool {
@@ -926,8 +939,17 @@ impl Keeper {
     /// Lets spare pages go for as long as more is held than may be, as after
     /// the limit was lowered. All of them go when no model is left.
     fn shed(&mut self) {
-        if self.models.is_empty() {
-            return self.evict_some(u64::MAX);
+        let full = std::mem::take(&mut self.full);
+        if self.models.is_empty() || full {
+            // Spare pages may be all that is in the way. If there are none,
+            // what the plan chose doesn't go in side by side, and it has to
+            // choose less.
+            if self.evict_some(u64::MAX) {
+                self.hold = self.hold.min(self.frame + SOON);
+            } else if full {
+                self.tight = (self.tight + TIGHTER).min(0.5);
+            }
+            return;
         }
         let over = (self.ledger.gpu() - self.ledger.leaving).saturating_sub(self.limits.gpu);
         self.evict_some(over);
@@ -938,11 +960,9 @@ impl Keeper {
         if self.to_come() + size.path() > self.limits.cpu {
             return false;
         }
-        if self.ledger.gpu() + size.gpu <= self.limits.gpu {
-            return true;
-        }
         // What is leaving already will make room without any help.
-        let need = (self.ledger.gpu() + size.gpu).saturating_sub(self.limits.gpu);
+        let easy = (self.limits.gpu as f64 * EASY) as u64;
+        let need = (self.ledger.gpu() + size.gpu).saturating_sub(easy);
         self.evict_some(need.saturating_sub(self.ledger.leaving));
         self.ledger.gpu() + size.gpu <= self.limits.gpu
     }
@@ -960,9 +980,10 @@ impl Keeper {
     }
 
     /// Spare pages worth `need` bytes go, the longest unwanted first.
-    fn evict_some(&mut self, mut need: u64) {
+    /// False if there were none.
+    fn evict_some(&mut self, mut need: u64) -> bool {
         if need == 0 {
-            return;
+            return false;
         }
         let mut spare: Vec<(u64, PageKey, u64)> = self
             .pages
@@ -973,6 +994,7 @@ impl Keeper {
             .map(|(&key, p)| (p.wanted, key, p.size.gpu))
             .collect();
         spare.sort_unstable();
+        let any = !spare.is_empty();
         for (_, key, bytes) in spare {
             if need == 0 {
                 break;
@@ -980,6 +1002,7 @@ impl Keeper {
             self.evict(key);
             need = need.saturating_sub(bytes);
         }
+        any
     }
 
     fn evict(&mut self, key: PageKey) {
@@ -1247,19 +1270,10 @@ impl Keeper {
             self.ledger.leaving += bytes;
             self.totals.refused += 1;
             self.frees.push(key);
-            self.hold = self.frame + AGAIN;
-            // Spare pages may be all that is in the way. If there are none,
-            // what the plan chose doesn't go in side by side, and it has to
-            // choose less.
-            let spare: Vec<PageKey> = (self.pages.iter())
-                .filter(|(_, p)| p.leases == 0 && p.wanted != self.frame && p.state == State::Ready)
-                .map(|(&key, _)| key)
-                .collect();
-            for &key in &spare {
-                self.evict(key);
-            }
-            if spare.is_empty() {
-                self.tight = (self.tight + TIGHTER).min(0.5);
+            // More that was on its way then tells nothing new.
+            if self.frame >= self.hold {
+                self.full = true;
+                self.hold = self.frame + AGAIN;
             }
         }
     }

@@ -337,6 +337,8 @@ fn nothing_breaks_whatever_goes_wrong() {
                 6 if player.dice.next() < 0.1 => {
                     player.keeper.lost();
                     player.drawn.clear();
+                    player.card.clear();
+                    player.leaving.clear();
                 }
                 _ => {}
             }
@@ -736,4 +738,34 @@ fn loading_stays_within_its_memory_to_the_last_byte() {
         }
         assert_eq!(player.behind(), 0, "{room}");
     }
+}
+
+/// Many pages are on their way when the card is full. That is one reason to
+/// plan for less, not one each.
+#[test]
+fn a_burst_with_no_place_costs_little_detail() {
+    let head = &PACKS[0];
+    let limits = Limits {
+        upload: 4 << 20,
+        reads: 32,
+        ..limits(head, 0.5)
+    };
+    let wanted = |full: f64| {
+        let mut player = Player::new(limits, 21);
+        let pack = player.keeper.add_pack(head.clone()).unwrap();
+        let model = player.stand(pack, DVec3::X * 1.1);
+        player.settle();
+        // Turning round asks for much at once, and none of it has a place.
+        player.eyes.insert(model, DVec3::X * -1.1);
+        player.full = full;
+        for _ in 0..20 {
+            player.step();
+        }
+        let refused = player.keeper.totals().refused;
+        (player.keeper.standing(model).wanted, refused)
+    };
+    let (calm, (burst, refused)) = (wanted(0.0).0, wanted(1.0));
+    println!("{calm} groups wanted, {burst} after {refused} had no place");
+    assert!(refused > 5);
+    assert!(burst * 10 > calm * 8);
 }

@@ -47,6 +47,10 @@ use std::time::{Duration, SystemTime};
 /// times too coarse, and after everything that is in it.
 const ASIDE: f32 = 4.0;
 const ASIDE_RANK: f32 = 0.05;
+/// Out of the picture but with a shadow in it: coarser than what is seen, and
+/// after it.
+const SHADE: f32 = 2.0;
+const SHADE_RANK: f32 = 0.4;
 
 pub fn register(app: &mut App) {
     gpu::register(app);
@@ -229,7 +233,7 @@ pub struct Detail {
     pub took: Duration,
     pub longest: Duration,
     /// Views the last plan was made for.
-    views: Vec<View>,
+    eyes: Eyes,
     pub adapter: String,
 }
 
@@ -253,7 +257,7 @@ impl FromWorld for Detail {
             most_held: 0,
             took: Duration::ZERO,
             longest: Duration::ZERO,
-            views: Vec::new(),
+            eyes: Eyes::default(),
             adapter: String::new(),
         }
     }
@@ -667,8 +671,16 @@ fn stand_of(at: &GlobalTransform) -> Stand {
     ))
 }
 
+/// Everybody who looks at the world, and the way each light's shadows fall,
+/// as long as they are drawn.
+#[derive(Default)]
+struct Eyes {
+    views: Vec<View>,
+    suns: Vec<Vec3>,
+}
+
 /// How much one group of a model matters to everybody looking.
-fn want(head: &Head, group: u32, stand: &Stand, views: &[View]) -> Want {
+fn want(head: &Head, group: u32, stand: &Stand, eyes: &Eyes) -> Want {
     let row = &head.graph.groups[group as usize];
     let lattice = &head.about.lattice;
     let step = lattice.size();
@@ -677,7 +689,7 @@ fn want(head: &Head, group: u32, stand: &Stand, views: &[View]) -> Want {
     let error = (row.error * step + lattice.rounding()).max(row.slide * step * 0.5);
     let error = error as f32 * stand.stretch;
     let mut best = Want::default();
-    for view in views {
+    for view in &eyes.views {
         let seen = view.sees(&ball);
         let (pixels, rank) = match seen {
             true => {
@@ -685,8 +697,13 @@ fn want(head: &Head, group: u32, stand: &Stand, views: &[View]) -> Want {
                 (pixels, pixels)
             }
             false => {
-                let pixels = view.pixels_if_faced(&ball, error) / ASIDE;
-                (pixels, pixels * ASIDE_RANK)
+                let shown = |way: &Vec3| view.sees_shadow(&ball, glam::Vec3::from(way.to_array()));
+                let (less, after) = match eyes.suns.iter().any(shown) {
+                    true => (SHADE, SHADE_RANK),
+                    false => (ASIDE, ASIDE_RANK),
+                };
+                let pixels = view.pixels_if_faced(&ball, error) / less;
+                (pixels, pixels * after)
             }
         };
         // So close that nothing bounds it: nearest first.
@@ -715,6 +732,16 @@ type Cameras<'w, 's> = Query<
     With<Camera3d>,
 >;
 
+type Suns<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static GlobalTransform,
+        &'static DirectionalLight,
+        &'static bevy::light::CascadeShadowConfig,
+    ),
+>;
+
 #[allow(clippy::too_many_arguments)]
 fn stream(
     mut commands: Commands,
@@ -725,6 +752,7 @@ fn stream(
     gltfs: Res<Assets<Gltf>>,
     mut meshes: ResMut<Assets<Mesh>>,
     cameras: Cameras,
+    suns: Suns,
     mut models: Query<(Entity, &mut DenseModel, &GlobalTransform)>,
     paints: Query<Paint, With<Swatch>>,
     mut lods: Query<&mut crate::culling::LodGroup>,
@@ -744,9 +772,18 @@ fn stream(
     detail.hear(&said, &mut commands, &mut models);
     detail.stand(&mut commands, &server, &gltfs, &mut models, &mut lods);
 
-    detail.views.clear();
+    detail.eyes.suns.clear();
+    detail
+        .eyes
+        .suns
+        .extend((suns.iter()).filter_map(|(at, sun, reach)| {
+            let far = reach.bounds.last().copied().unwrap_or(0.0);
+            sun.shadow_maps_enabled.then(|| at.forward() * far)
+        }));
+    detail.eyes.views.clear();
     let active = cameras.iter().filter(|(camera, ..)| camera.is_active);
     detail
+        .eyes
         .views
         .extend(active.filter_map(|(camera, at, lens)| view_of(camera, at, lens)));
     let stands: HashMap<ModelKey, Stand> = (models.iter())
@@ -754,11 +791,11 @@ fn stream(
         .collect();
     let frozen = detail.trial.is_none() && engine.detail_watch.on && engine.detail_watch.frozen;
     if !frozen {
-        let views = &detail.views;
+        let eyes = &detail.eyes;
         detail
             .keeper
             .plan(&|model, head, group| match stands.get(&model) {
-                Some(stand) => want(head, group, stand, views),
+                Some(stand) => want(head, group, stand, eyes),
                 None => Want::default(),
             });
     }

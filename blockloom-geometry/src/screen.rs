@@ -92,6 +92,37 @@ impl View {
         }
     }
 
+    /// Whether the shadow of `ball` can be in the picture, with the light going
+    /// along `way` and nothing past its end counting.
+    pub fn sees_shadow(&self, ball: &Ball, way: Vec3) -> bool {
+        // Everything the ball passes through is between its two ends, so what
+        // one side of the picture keeps both of them out of, it is out of.
+        let ends = [ball.centre, ball.centre + way].map(|p| {
+            let at = p - self.eye;
+            [self.right, self.up, self.forward].map(|axis| at.dot(axis))
+        });
+        let r = ball.radius;
+        let any = |inside: &dyn Fn([f32; 3]) -> bool| ends.iter().any(|end| inside(*end));
+        if !any(&|[_, _, z]| z + r >= self.near) || !any(&|[_, _, z]| z - r <= self.far) {
+            return false;
+        }
+        let (right, up, slant) = match self.lens {
+            Lens::Perspective { right, up, .. } => (right, up, true),
+            Lens::Flat { right, up, .. } => (right, up, false),
+        };
+        [(0, right), (1, up)].into_iter().all(|(axis, side)| {
+            [1.0, -1.0].into_iter().all(|sign| {
+                any(&|end| {
+                    let off = end[axis] * sign;
+                    match slant {
+                        true => off - end[2] * side <= r * (1.0 + side * side).sqrt(),
+                        false => off - r <= side,
+                    }
+                })
+            })
+        })
+    }
+
     /// The most pixels anything inside `ball` and in the picture moves when it
     /// is moved by `error` in the world. Infinite when the ball is so close
     /// that there is no such bound.
@@ -250,6 +281,29 @@ mod tests {
             naive_wrong > 100,
             "the plain estimate falls short: {naive_wrong}"
         );
+    }
+
+    #[test]
+    fn a_shadow_in_the_picture_is_never_missed() {
+        let mut dice = Dice(11);
+        let (mut seen, mut passed) = (0, 0);
+        for round in 0..20_000 {
+            let view = view(&mut dice, round % 5 == 0);
+            let ball = Ball {
+                centre: dice.way() * 60.0,
+                radius: 0.1 + dice.next() * 2.0,
+            };
+            let way = dice.way() * 80.0;
+            let told = view.sees_shadow(&ball, way);
+            passed += !told as usize;
+            let falls = (0..=20).any(|i| {
+                let on = ball.centre + way * (i as f32 / 20.0);
+                view.sees(&Ball { centre: on, ..ball })
+            });
+            seen += falls as usize;
+            assert!(told || !falls);
+        }
+        assert!(seen > 1000 && passed > 5000, "{seen} {passed}");
     }
 
     #[test]

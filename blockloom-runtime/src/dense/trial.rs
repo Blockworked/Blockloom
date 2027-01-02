@@ -20,7 +20,7 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::renderer::{RenderAdapter, RenderAdapterInfo};
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::time::TimeUpdateStrategy;
-use blockloom_geometry::budget::{Ledger, Limits, Standing, Totals};
+use blockloom_geometry::budget::{Ledger, Limits, PackKey, Standing, Totals};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -173,6 +173,8 @@ struct Run {
     draws: usize,
     audit: Option<String>,
     shots: Vec<String>,
+    /// What was on show when a step put a new bake there, until that changes.
+    before: Option<Vec<PackKey>>,
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -366,6 +368,7 @@ fn play(game: &str, track: &str, out: &str, way: Force) -> Result<(), String> {
         });
     }
     let now = Instant::now();
+    app.insert_resource(crate::gpu::TimeFrames);
     app.insert_resource(Run {
         track,
         out: out.into(),
@@ -393,6 +396,7 @@ fn play(game: &str, track: &str, out: &str, way: Force) -> Result<(), String> {
         draws: 0,
         audit: None,
         shots: Vec::new(),
+        before: None,
     })
     .add_systems(First, step)
     .add_systems(
@@ -471,6 +475,15 @@ fn look(mut run: ResMut<Run>, mut cameras: Query<&mut Transform, With<WorldCamer
     }
 }
 
+/// The packs the models show.
+fn on_show(detail: &Detail, models: &Query<&DenseModel>) -> Vec<PackKey> {
+    let mut packs: Vec<PackKey> = (models.iter())
+        .filter_map(|model| Some(detail.keeper.shown(model.key?)?.0))
+        .collect();
+    packs.sort_unstable();
+    packs
+}
+
 /// Whether every model is on show with all it wants.
 fn settled(
     detail: &Detail,
@@ -484,7 +497,9 @@ fn settled(
                 && models.iter().all(|model| {
                     model.key.is_some_and(|key| {
                         let standing = detail.keeper.standing(key);
-                        detail.keeper.shown(key).is_some() && standing.open >= standing.wanted
+                        detail.keeper.shown(key).is_some()
+                            && !detail.keeper.changing(key)
+                            && standing.open >= standing.wanted
                     })
                 })
         }
@@ -528,7 +543,13 @@ fn step(
             .any(|image| {
                 !server.is_loaded_with_dependencies(image) && server.get_load_state(image).is_some()
             });
-    let calm = !loading && settled(&detail, &models, run.way, &lods);
+    if run.before.as_ref() == Some(&on_show(&detail, &models)) {
+        // The bake that was put there hasn't been noticed yet.
+        run.calm = 0;
+    } else {
+        run.before = None;
+    }
+    let calm = !loading && run.before.is_none() && settled(&detail, &models, run.way, &lods);
     run.calm = if calm { run.calm + 1 } else { 0 };
     let mut quiet = run.calm > 8;
     if std::mem::take(&mut run.over) {
@@ -567,6 +588,7 @@ fn step(
         quiet = false;
         run.from = run.eye;
         if let Some(folder) = &step.bake {
+            run.before = (run.way == Force::Streamed).then(|| on_show(&detail, &models));
             let to = run.dir.join(blockloom_core::dense::DIR);
             // The packs before the shelf that names them, as a bake does it.
             let mut files: Vec<PathBuf> = (std::fs::read_dir(run.dir.join(folder))
