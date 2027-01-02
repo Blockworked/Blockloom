@@ -1026,10 +1026,12 @@ impl Following {
 /// Whether this world runs its game on an integrated server: every game
 /// does, on a thread or, on the web, in the page's worker (a page that
 /// started none plays directly). `BLOCKLOOM_SERVER=direct` runs the
-/// simulation in this world instead, to compare.
+/// simulation in this world instead, to compare. A film does too: a server
+/// keeps its own time, and a film's frames each stand for the same slice.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn integrated() -> bool {
-    std::env::var("BLOCKLOOM_SERVER").map_or(true, |v| v != "direct")
+    let filming = std::env::var_os("BLOCKLOOM_FILM").is_some();
+    !filming && std::env::var("BLOCKLOOM_SERVER").map_or(true, |v| v != "direct")
 }
 
 #[cfg(target_arch = "wasm32")]
