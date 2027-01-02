@@ -66,7 +66,7 @@ VIEWS = [
 ]
 EDIT = [
     step("before", *FACE, picture=True),
-    step("edited", *FACE, bake="edited", picture=True, sudden=True),
+    step("edited", *FACE, bake="rebaked", picture=True, sudden=True),
     step("after", [9, 7, 12], [2, 8.5, 2], 1, picture=True),
 ]
 
@@ -182,7 +182,8 @@ def main():
             trial.play("holes streamed", project, "streamed", VIEWS, cover=True, gpuMb=256, cpuMb=96)
             trial.compare("holes stock", "holes streamed")
         if wanted("tiny"):
-            trial.play("tiny", project, "streamed", WALK, gpuMb=8, cpuMb=8, slowReads=60, brokenPages=11)
+            trial.play("tiny", project, "streamed", WALK, gpuMb=8, cpuMb=8, slowReads=60, brokenPages=11,
+                       wait=120)
         if wanted("edit"):
             copy = work / "edited coast"
             shutil.copytree(project, copy)
@@ -190,8 +191,8 @@ def main():
             shell.run(f"edit-dense path={CLIFF} at=[-2,8.5,-5.5] radius=3.4 push=[0,0,-1.6] wait=true")
             baked = work / "playing coast"
             shutil.copytree(project, baked)
-            shutil.copytree(copy / ".blockloom" / "geometry", baked / "edited")
-            shutil.copy(copy / "assets.index", baked / "edited" / "assets.index")
+            shutil.copytree(copy / ".blockloom" / "geometry", baked / "rebaked")
+            shutil.copy(copy / "assets.index", baked / "rebaked" / "assets.index")
             trial.play("edit", baked, "streamed", EDIT, still=True)
             shell.run(f'open-project path="{project}" other_editor=true')
         if wanted("export"):

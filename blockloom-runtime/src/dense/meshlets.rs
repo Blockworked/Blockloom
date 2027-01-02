@@ -40,7 +40,7 @@ fn no_samples(mut cameras: Query<&mut Msaa>) {
 /// Meshes made into meshlets, and whether all of them are.
 #[derive(Resource, Default)]
 pub struct Made {
-    of: HashMap<AssetId<Mesh>, Handle<MeshletMesh>>,
+    of: HashMap<AssetId<Mesh>, Option<Handle<MeshletMesh>>>,
     pub ready: bool,
 }
 
@@ -63,11 +63,18 @@ fn swap(
                 let start = bevy::platform::time::Instant::now();
                 let whole = meshes.get(&mesh.0).expect("a loaded scene has its meshes");
                 let factor = MESHLET_DEFAULT_VERTEX_POSITION_QUANTIZATION_FACTOR;
-                let out = MeshletMesh::from_mesh(&plain(whole), factor)
-                    .unwrap_or_else(|why| panic!("a model can't be made into meshlets: {why:?}"));
+                let whole = plain(whole);
+                // The engine's builder stops the program when its own checks
+                // fail, as they do on some models. Those are drawn whole.
+                let made = std::panic::catch_unwind(|| MeshletMesh::from_mesh(&whole, factor));
+                let Ok(Ok(out)) = made else {
+                    eprintln!("The engine couldn't make meshlets of a model: it is drawn whole");
+                    return None;
+                };
                 println!("Made meshlets in {:.1} s", start.elapsed().as_secs_f32());
-                meshlets.add(out)
+                Some(meshlets.add(out))
             });
+            let Some(made) = made else { continue };
             commands
                 .entity(part)
                 .remove::<Mesh3d>()

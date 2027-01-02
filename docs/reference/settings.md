@@ -9,6 +9,7 @@ Settings for the whole game, saved in the project index: `set-property target=se
 - [Sound](#sound)
 - [Display](#display)
 - [Interface theme](#style)
+- [Streamed detail](#detail)
 
 ## quality
 
@@ -120,4 +121,15 @@ A `.blockstyle` every interface starts from; a screen's own stylesheets still wi
 | Field | Type | Default | About |
 |---|---|---|---|
 | `style` | any asset |  | **Interface theme** A `.blockstyle` every interface starts from; a screen's own stylesheets still win. |
+
+## detail
+
+What streamed models may take, and how much detail they show.
+
+| Field | Type | Default | About |
+|---|---|---|---|
+| `detail.gpu_mb` | whole number 1 to 65536 |  | **Graphics memory (MiB)** Triangles on the graphics card, in MiB. Includes what is on its way in and what is on its way out. |
+| `detail.cpu_mb` | whole number 1 to 65536 |  | **Loading memory (MiB)** Everything being loaded, in MiB, with the tables of what there is. |
+| `detail.upload_mb` | number 0.25 to 1024 |  | **Sent per frame (MiB)** The most that is sent to the graphics card in one frame, in MiB. |
+| `detail.pixels` | number 0.25 to 64 |  | **Error (pixels)** How far a surface may be from the real one, in pixels. |
 

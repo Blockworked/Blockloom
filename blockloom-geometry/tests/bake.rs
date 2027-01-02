@@ -31,7 +31,7 @@ fn any_legal_cut_covers_the_model_once_without_a_crack() {
         "{} groups, {finest} triangles down to {coarsest}",
         graph.groups.len()
     );
-    assert!(coarsest * 50 < finest, "{coarsest} of {finest}");
+    assert!(coarsest * 20 < finest, "{coarsest} of {finest}");
     let mut dice = Dice(11);
     let mut mixed = 0;
     for _ in 0..60 {

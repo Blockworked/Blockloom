@@ -40,10 +40,10 @@ struct Floor {
     faces: usize,
 }
 
-/// The coarsest level is off by a twentieth of the model's size at most, when
+/// The coarsest level is off by a fiftieth of the model's size at most, when
 /// that takes no more faces than this in all.
-const SIZE: f64 = 0.05;
-const FLOOR: usize = 4096;
+const SIZE: f64 = 0.02;
+const FLOOR: usize = 12288;
 const SECTION_FLOOR: usize = 512;
 
 /// A ball.

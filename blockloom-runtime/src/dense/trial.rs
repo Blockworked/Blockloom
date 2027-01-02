@@ -248,7 +248,8 @@ fn card() -> Result<(), String> {
         "kind": format!("{:?}", info.device_type),
         "frameTimes": features.contains(Has::TIMESTAMP_QUERY),
         "manyDrawsAtOnce": features.contains(Has::MULTI_DRAW_INDIRECT_COUNT),
-        "meshletsLack": format!("{:?}", needs.difference(features)),
+        "meshletsLack": (!features.contains(needs))
+            .then(|| format!("{:?}", needs.difference(features))),
         "meshlets": features.contains(needs),
         "meshletsBuiltIn": cfg!(feature = "meshlet-trial"),
     });

@@ -768,7 +768,7 @@ impl DetailPanel {
                 out = out.child(self.row(
                     "Coarsest level",
                     format!(
-                        "off by {} at most, {}",
+                        "off by {} m at most, {}",
                         tidy(bake.coarsest_error as f32),
                         mib(made.coarsest_bytes)
                     ),

@@ -35,9 +35,10 @@ feature is only for the editor, so a player can't bake.
 - `budget.rs`: the `Keeper`. See below.
 - `gltf.rs`: reads a model, and refuses what can't stream with a way out.
 
-The coarsest level is off by a twentieth of the model's size at most, or has more
-than 4096 triangles in all. Going on from there saved no memory worth having and
-lost whole stones of a wall. A model that stays heavy at its coarsest says so in
+The coarsest level is off by a fiftieth of the model's size at most, unless that
+takes more than 12288 triangles: then it goes on until it has no more than those.
+Going on for the others saved no memory worth having and lost whole stones of a
+wall. A model that stays heavy at its coarsest says so in
 the panel, and so does one with faces thinner than the grid.
 
 ## Memory
